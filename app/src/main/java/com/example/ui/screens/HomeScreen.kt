@@ -42,10 +42,18 @@ fun HomeScreen(
     onOpenBook: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val books by viewModel.repository.allBooks.collectAsState(emptyList())
-    val totalBooksCount by viewModel.totalBooks.collectAsState(0)
-    val totalChaptersCount by viewModel.totalChapters.collectAsState(0)
-    val bookStatsMap by viewModel.allBookStatsMap.collectAsState()
+    val books by viewModel.repository.allBooks.collectAsStateWithLifecycle(emptyList())
+    val totalBooksCount by viewModel.totalBooks.collectAsStateWithLifecycle(0)
+    val totalChaptersCount by viewModel.totalChapters.collectAsStateWithLifecycle(0)
+    val bookStatsMap by viewModel.allBookStatsMap.collectAsStateWithLifecycle()
+
+    val totalDownloadedChapters = remember(bookStatsMap) {
+        bookStatsMap.values.sumOf { it.downloadedCount }
+    }
+    val offlineSyncPercent = remember(totalChaptersCount, totalDownloadedChapters) {
+        if (totalChaptersCount <= 0) 100
+        else ((totalDownloadedChapters.toFloat() / totalChaptersCount.toFloat()) * 100f).toInt().coerceIn(0, 100)
+    }
 
     LazyColumn(
         modifier = modifier
@@ -135,7 +143,7 @@ fun HomeScreen(
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.Normal,
                                     letterSpacing = 1.sp,
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                                    color = Color(0xFFD0E4FF).copy(alpha = 0.85f)
                                 ),
                                 modifier = Modifier.padding(top = 2.dp)
                             )
@@ -154,7 +162,7 @@ fun HomeScreen(
                         Text(
                             text = "Offline Database",
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                color = Color(0xFF909194),
+                                color = Color(0xFFB0B4C0),
                                 fontWeight = FontWeight.Medium,
                                 letterSpacing = 0.5.sp
                             )
@@ -164,7 +172,7 @@ fun HomeScreen(
                             modifier = Modifier.padding(bottom = 8.dp)
                         ) {
                             Text(
-                                text = "100",
+                                text = "$offlineSyncPercent",
                                 style = MaterialTheme.typography.displayMedium.copy(
                                     fontWeight = FontWeight.Light,
                                     color = Color.White
@@ -173,22 +181,26 @@ fun HomeScreen(
                             Text(
                                 text = "%",
                                 style = MaterialTheme.typography.titleLarge.copy(
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = Color(0xFFFFD700),
                                     fontWeight = FontWeight.Bold
                                 ),
                                 modifier = Modifier.padding(bottom = 8.dp, start = 2.dp)
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = "Synced Local Cache",
+                                text = if (totalChaptersCount > 0) {
+                                    "$totalDownloadedChapters / $totalChaptersCount Chapters Offline"
+                                } else {
+                                    "Ready for Offline Storage"
+                                },
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    color = Color(0xFF909194)
+                                    color = Color(0xFFB0B4C0)
                                 ),
                                 modifier = Modifier.padding(bottom = 8.dp)
                             )
                         }
 
-                        // Progress bar mimicking the mockup
+                        // Real offline coverage progress bar
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -199,8 +211,8 @@ fun HomeScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
-                                    .fillMaxWidth() // 100% cache active
-                                    .background(MaterialTheme.colorScheme.primary)
+                                    .fillMaxWidth((offlineSyncPercent / 100f).coerceIn(0f, 1f))
+                                    .background(Color(0xFFFFD700))
                             )
                         }
                     }
@@ -208,7 +220,7 @@ fun HomeScreen(
             }
         }
 
-        // 3. Statistics Cards (Horizontal)
+        // 3. Statistics Cards (Horizontal, Theme-Aware)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -220,10 +232,10 @@ fun HomeScreen(
                         .weight(1f)
                         .height(96.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = Color(0xFF1C1E21)
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
                     ),
                     shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, Color(0xFF2D2F31))
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                 ) {
                     Column(
                         modifier = Modifier
@@ -234,7 +246,7 @@ fun HomeScreen(
                         Text(
                             text = "Saved Novels",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                color = Color(0xFF909194),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.Medium
                             )
                         )
@@ -242,7 +254,7 @@ fun HomeScreen(
                             text = "$totalBooksCount",
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         )
                     }
@@ -254,10 +266,10 @@ fun HomeScreen(
                         .weight(1f)
                         .height(96.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = Color(0xFF1C1E21)
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
                     ),
                     shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, Color(0xFF2D2F31))
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                 ) {
                     Column(
                         modifier = Modifier
@@ -268,7 +280,7 @@ fun HomeScreen(
                         Text(
                             text = "Total Chapters",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                color = Color(0xFF909194),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.Medium
                             )
                         )
@@ -276,7 +288,7 @@ fun HomeScreen(
                             text = "$totalChaptersCount",
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         )
                     }

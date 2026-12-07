@@ -1,7 +1,10 @@
 package com.example
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -32,6 +36,7 @@ import com.example.viewmodel.MainViewModel
 
 class MainActivity : ComponentActivity() {
     private val pendingRoute = mutableStateOf<String?>(null)
+    private val pendingEpubUri = mutableStateOf<Uri?>(null)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -39,16 +44,40 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
     }
 
+    @Suppress("DEPRECATION")
     private fun handleIntent(intent: Intent?) {
-        val openBookId = intent?.getStringExtra("open_reader_book")
+        if (intent == null) return
+
+        val openBookId = intent.getStringExtra("open_reader_book")
         if (!openBookId.isNullOrEmpty()) {
             val openChapterId = intent.getStringExtra("open_reader_chapter")
-            val targetRoute = if (!openChapterId.isNullOrEmpty()) {
-                "reader/$openBookId?chapterId=$openChapterId"
-            } else {
-                "reader/$openBookId"
+            val openParaIndex = intent.getIntExtra("open_reader_para", -1)
+            val targetRoute = when {
+                !openChapterId.isNullOrEmpty() && openParaIndex >= 0 ->
+                    "reader/$openBookId?chapterId=$openChapterId&paraIndex=$openParaIndex"
+                !openChapterId.isNullOrEmpty() ->
+                    "reader/$openBookId?chapterId=$openChapterId"
+                else ->
+                    "reader/$openBookId"
             }
             pendingRoute.value = targetRoute
+            return
+        }
+
+        // Handle EPUB files opened via "Open with" (ACTION_VIEW) or "Share to" (ACTION_SEND)
+        val epubUri: Uri? = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+            }
+            else -> null
+        }
+        if (epubUri != null) {
+            pendingEpubUri.value = epubUri
         }
     }
 
@@ -57,7 +86,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
             }
@@ -68,36 +97,78 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: MainViewModel = viewModel()
             val navController = rememberNavController()
+            val context = LocalContext.current
 
             // Handle incoming intents (e.g. from TTS media notifications)
             val currentPendingRoute by pendingRoute
             LaunchedEffect(currentPendingRoute) {
                 currentPendingRoute?.let { route ->
-                    navController.navigate(route)
+                    navController.navigate(route) {
+                        // Avoid stacking duplicate reader screens when tapping notification repeatedly
+                        val currentRoute = navController.currentDestination?.route
+                        if (currentRoute != null && currentRoute.startsWith("reader") && route.startsWith("reader")) {
+                            popUpTo(currentRoute) { inclusive = true }
+                        }
+                        launchSingleTop = true
+                    }
                     pendingRoute.value = null
                 }
             }
 
-            // Resume reading session or last screen automatically upon launch
+            // Handle incoming EPUB files from system "Open with" / "Share" intents
+            val currentPendingEpub by pendingEpubUri
+            LaunchedEffect(currentPendingEpub) {
+                currentPendingEpub?.let { uri ->
+                    pendingEpubUri.value = null
+                    Toast.makeText(context, "Importing EPUB...", Toast.LENGTH_SHORT).show()
+                    viewModel.library.importLocalFileWithProgress(
+                        context = context,
+                        uri = uri,
+                        onProgress = {},
+                        onComplete = { success, msg, result ->
+                            Toast.makeText(context, msg.lineSequence().firstOrNull() ?: msg, Toast.LENGTH_LONG).show()
+                            if (success && result != null) {
+                                viewModel.progress.setActiveReaderSession(result.book.id)
+                                navController.navigate("reader/${result.book.id}") {
+                                    launchSingleTop = true
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+
+            // Resume active TTS playback, reading session, or last screen automatically upon launch
             var hasRestoredSession by rememberSaveable { mutableStateOf(false) }
             LaunchedEffect(Unit) {
                 if (!hasRestoredSession) {
                     hasRestoredSession = true
-                    if (pendingRoute.value == null) {
-                        val activeBookId = viewModel.progress.getActiveReaderBookId()
-                        if (!activeBookId.isNullOrEmpty()) {
-                            val activeChapterId = viewModel.progress.getActiveReaderChapterId()
-                            val activeParaIndex = viewModel.progress.getActiveReaderParaIndex()
-                            val route = if (!activeChapterId.isNullOrEmpty()) {
-                                "reader/$activeBookId?chapterId=$activeChapterId&paraIndex=$activeParaIndex"
-                            } else {
-                                "reader/$activeBookId"
+                    if (pendingRoute.value == null && pendingEpubUri.value == null) {
+                        val ttsBook = viewModel.ttsPlayingBook
+                        val ttsChapter = viewModel.ttsPlayingChapter
+                        if (ttsBook != null && ttsChapter != null && (viewModel.ttsIsPlaying || viewModel.ttsIsPaused)) {
+                            val ttsPara = (viewModel.ttsActiveParagraphIndex ?: 0).coerceAtLeast(0)
+                            navController.navigate("reader/${ttsBook.id}?chapterId=${ttsChapter.id}&paraIndex=$ttsPara") {
+                                launchSingleTop = true
                             }
-                            navController.navigate(route)
                         } else {
-                            val lastTab = viewModel.progress.getLastActiveTab()
-                            if (lastTab != "home" && (lastTab == "library" || lastTab == "scrape")) {
-                                navController.navigate(lastTab)
+                            val activeBookId = viewModel.progress.getActiveReaderBookId()
+                            if (!activeBookId.isNullOrEmpty()) {
+                                val activeChapterId = viewModel.progress.getActiveReaderChapterId()
+                                val activeParaIndex = viewModel.progress.getActiveReaderParaIndex()
+                                val route = if (!activeChapterId.isNullOrEmpty()) {
+                                    "reader/$activeBookId?chapterId=$activeChapterId&paraIndex=$activeParaIndex"
+                                } else {
+                                    "reader/$activeBookId"
+                                }
+                                navController.navigate(route) {
+                                    launchSingleTop = true
+                                }
+                            } else {
+                                val lastTab = viewModel.progress.getLastActiveTab()
+                                if (lastTab != "home" && (lastTab == "library" || lastTab == "scrape")) {
+                                    navController.navigate(lastTab)
+                                }
                             }
                         }
                     }
@@ -108,7 +179,10 @@ class MainActivity : ComponentActivity() {
                 val navBackStackEntry by navController.currentBackStackEntryAsState()
                 val currentRoute = navBackStackEntry?.destination?.route ?: "home"
 
-                val isFullScreen = currentRoute.startsWith("reader") || currentRoute == "settings" || currentRoute == "plugins"
+                val isFullScreen = currentRoute.startsWith("reader") ||
+                    currentRoute == "settings" ||
+                    currentRoute == "plugins" ||
+                    currentRoute == "discover"
 
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
@@ -126,6 +200,14 @@ class MainActivity : ComponentActivity() {
                                     )
                                 },
                                 actions = {
+                                    IconButton(onClick = { navController.navigate("discover") }) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = "AI Discover",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+
                                     IconButton(onClick = { navController.navigate("plugins") }) {
                                         Icon(
                                             imageVector = Icons.Default.Extension,
@@ -317,6 +399,36 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
 
+                            composable("discover") {
+                                Scaffold(
+                                    topBar = {
+                                        TopAppBar(
+                                            title = { Text("AI Novel Discovery", fontWeight = FontWeight.Bold) },
+                                            navigationIcon = {
+                                                IconButton(onClick = { navController.popBackStack() }) {
+                                                    Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                                                }
+                                            },
+                                            colors = TopAppBarDefaults.topAppBarColors(
+                                                containerColor = MaterialTheme.colorScheme.surface
+                                            )
+                                        )
+                                    }
+                                ) { discoverPadding ->
+                                    DiscoverScreen(
+                                        viewModel = viewModel,
+                                        onNavigateToScrape = {
+                                            viewModel.progress.setLastActiveTab("scrape")
+                                            navController.navigate("scrape") {
+                                                popUpTo("home") { saveState = true }
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        modifier = Modifier.padding(discoverPadding)
+                                    )
+                                }
+                            }
+
                             composable(
                                 route = "reader/{bookId}?chapterId={chapterId}&paraIndex={paraIndex}",
                                 arguments = listOf(
@@ -341,7 +453,9 @@ class MainActivity : ComponentActivity() {
                                     initialChapterId = chapterId,
                                     initialParaIndex = paraIndex,
                                     onBack = {
-                                        viewModel.progress.clearActiveReaderSession()
+                                        if (!(viewModel.ttsPlayingBook?.id == bookId && viewModel.ttsIsPlaying)) {
+                                            viewModel.progress.clearActiveReaderSession()
+                                        }
                                         navController.popBackStack()
                                     }
                                 )
@@ -352,7 +466,14 @@ class MainActivity : ComponentActivity() {
                             viewModel = viewModel,
                             onNavigateToReader = { bookId, chapterId, paraIndex ->
                                 viewModel.progress.setActiveReaderSession(bookId, chapterId, paraIndex)
-                                navController.navigate("reader/$bookId?chapterId=$chapterId&paraIndex=$paraIndex")
+                                val target = "reader/$bookId?chapterId=$chapterId&paraIndex=$paraIndex"
+                                navController.navigate(target) {
+                                    val currentDest = navController.currentDestination?.route
+                                    if (currentDest != null && currentDest.startsWith("reader")) {
+                                        popUpTo(currentDest) { inclusive = true }
+                                    }
+                                    launchSingleTop = true
+                                }
                             },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)

@@ -66,20 +66,18 @@ fun LibraryScreen(
     onNavigateToSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val books by viewModel.repository.allBooks.collectAsState(emptyList())
-    val deletedBooks by viewModel.deletedBooks.collectAsState(emptyList())
-    val deletedChapters by viewModel.deletedChapters.collectAsState(emptyList())
+    val books by viewModel.repository.allBooks.collectAsStateWithLifecycle(emptyList())
+    val deletedBooks by viewModel.deletedBooks.collectAsStateWithLifecycle(emptyList())
+    val deletedChapters by viewModel.deletedChapters.collectAsStateWithLifecycle(emptyList())
     val context = LocalContext.current
 
     var currentMainTab by remember { mutableStateOf(0) } // 0 = Library, 1 = Deleted Items (Trash)
     var trashSubTab by remember { mutableStateOf(0) } // 0 = Novels, 1 = Chapters
     var showEmptyTrashDialog by remember { mutableStateOf(false) }
 
-    // Search, Filter, Sort, Batch state
+    // Search, Filter, Sort, Batch state (unified with MainViewModel)
     var searchQuery by remember { mutableStateOf("") }
     var sortBy by remember { mutableStateOf("Title A-Z") } // "Title A-Z", "Title Z-A", "Total Chapters", "Unread Chapters", "Last Updated"
-    var isBatchMode by remember { mutableStateOf(false) }
-    var selectedBookIds by remember { mutableStateOf(emptySet<String>()) }
 
     var showImportProgressDialog by remember { mutableStateOf(false) }
     var importProgressMessage by remember { mutableStateOf("") }
@@ -87,7 +85,7 @@ fun LibraryScreen(
     var importStatusMessage by remember { mutableStateOf("") }
 
     // Batch book stats map from Room (No N+1 queries)
-    val bookStatsMap by viewModel.allBookStatsMap.collectAsState()
+    val bookStatsMap by viewModel.allBookStatsMap.collectAsStateWithLifecycle()
 
     // Category / Shelf state
     val categories = listOf("All", "Reading", "Plan to Read", "Waiting", "Completed", "Favorites")
@@ -124,14 +122,43 @@ fun LibraryScreen(
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
-        if (uris.isNotEmpty()) {
+        if (uris.size == 1) {
             val firstUri = uris.first()
-            val isEpub = firstUri.toString().endsWith(".epub", ignoreCase = true) || 
-                         (context.contentResolver.getType(firstUri)?.contains("epub") == true)
+            val isEpub = firstUri.toString().endsWith(".epub", ignoreCase = true) ||
+                (context.contentResolver.getType(firstUri)?.contains("epub") == true)
             pendingImportUri = firstUri
             pendingImportIsEpub = isEpub
             importCustomUrl = ""
             showConfigureImportDialog = true
+        } else if (uris.size > 1) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                var imported = 0
+                var failed = 0
+                val details = mutableListOf<String>()
+                uris.forEachIndexed { idx, uri ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        importProgressMessage = "Importing file ${idx + 1} of ${uris.size}..."
+                        showImportProgressDialog = true
+                    }
+                    val importRes = com.example.util.EpubImporter.import(context, uri)
+                    if (importRes != null) {
+                        val bookWithCover = com.example.util.EpubImporter.saveCoverAndBuildBook(
+                            context, importRes.book, importRes.coverBytes
+                        )
+                        viewModel.repository.insertBookAndChapters(bookWithCover, importRes.chapters)
+                        imported++
+                        details.add("• ${bookWithCover.title} (${importRes.chapters.size} ch)")
+                    } else {
+                        failed++
+                    }
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    showImportProgressDialog = false
+                    val header = "Batch import complete: $imported imported" + if (failed > 0) ", $failed failed." else "."
+                    importStatusMessage = (listOf(header) + details).joinToString("\n")
+                    showImportStatusDialog = true
+                }
+            }
         }
     }
 
@@ -592,14 +619,14 @@ fun LibraryScreen(
 
                         IconButton(
                             onClick = { 
-                                isBatchMode = !isBatchMode 
-                                selectedBookIds = emptySet()
+                                viewModel.isLibraryMultiSelectMode = !viewModel.isLibraryMultiSelectMode
+                                viewModel.selectedLibraryBookIds = emptySet()
                             }
                         ) {
                             Icon(
-                                imageVector = if (isBatchMode) Icons.Default.Close else Icons.Default.Checklist,
+                                imageVector = if (viewModel.isLibraryMultiSelectMode) Icons.Default.Close else Icons.Default.Checklist,
                                 contentDescription = "Batch Actions",
-                                tint = if (isBatchMode) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                tint = if (viewModel.isLibraryMultiSelectMode) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                             )
                         }
 
@@ -649,7 +676,8 @@ fun LibraryScreen(
                     }
                 }
 
-                if (isBatchMode) {
+                if (viewModel.isLibraryMultiSelectMode) {
+                    val selectedBookIds = viewModel.selectedLibraryBookIds
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -688,8 +716,6 @@ fun LibraryScreen(
                                                 showBatchCategoryMenu = false
                                                 viewModel.library.bulkUpdateCategory(selectedBookIds, cat) { msg ->
                                                     android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-                                                    isBatchMode = false
-                                                    selectedBookIds = emptySet()
                                                 }
                                             }
                                         )
@@ -702,8 +728,6 @@ fun LibraryScreen(
                                     if (selectedBookIds.isNotEmpty()) {
                                         viewModel.library.bulkReScrapeBooks(selectedBookIds) { msg ->
                                             android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
-                                            isBatchMode = false
-                                            selectedBookIds = emptySet()
                                         }
                                     }
                                 },
@@ -720,8 +744,6 @@ fun LibraryScreen(
                                 onClick = {
                                     if (selectedBookIds.isNotEmpty()) {
                                         viewModel.library.bulkDeleteBooks(selectedBookIds)
-                                        isBatchMode = false
-                                        selectedBookIds = emptySet()
                                     }
                                 },
                                 enabled = selectedBookIds.isNotEmpty(),
@@ -946,13 +968,13 @@ fun LibraryScreen(
                             }
                         },
                         isCheckingNewChapters = viewModel.isCheckingNewChapters && viewModel.checkingNewChaptersBookId == book.id,
-                        isBatchMode = isBatchMode,
-                        isSelected = selectedBookIds.contains(book.id),
+                        isBatchMode = viewModel.isLibraryMultiSelectMode,
+                        isSelected = viewModel.selectedLibraryBookIds.contains(book.id),
                         onToggleSelect = {
-                            selectedBookIds = if (selectedBookIds.contains(book.id)) {
-                                selectedBookIds - book.id
+                            viewModel.selectedLibraryBookIds = if (viewModel.selectedLibraryBookIds.contains(book.id)) {
+                                viewModel.selectedLibraryBookIds - book.id
                             } else {
-                                selectedBookIds + book.id
+                                viewModel.selectedLibraryBookIds + book.id
                             }
                         },
                         unreadCount = bookStatsMap[book.id]?.unreadCount ?: 0,

@@ -578,14 +578,9 @@ class LibraryManager(
     fun scheduleChapterUpdatesCheck() {
         val context = application.applicationContext
         try {
-            val workRequest = androidx.work.PeriodicWorkRequestBuilder<com.example.background.ChapterUpdateWorker>(
-                6, java.util.concurrent.TimeUnit.HOURS
-            ).build()
-            androidx.work.WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                "chapter_updates_work",
-                androidx.work.ExistingPeriodicWorkPolicy.KEEP,
-                workRequest
-            )
+            // Cancel legacy duplicate work name so only the settings-driven periodic worker runs
+            androidx.work.WorkManager.getInstance(context).cancelUniqueWork("chapter_updates_work")
+            com.example.background.ChapterUpdateWorker.schedulePeriodicUpdates(context)
         } catch (e: Exception) {
             e.printStackTrace()
         }

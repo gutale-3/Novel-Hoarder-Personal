@@ -249,7 +249,13 @@ object ChapterSubdivisionHelper {
         val colonIdx = title.indexOf(':')
         if (colonIdx != -1 && colonIdx < 30) {
             val prefix = title.substring(0, colonIdx).trim()
-            if (prefix.contains("vol", ignoreCase = true) || prefix.contains("volume", ignoreCase = true) || prefix.contains("book", ignoreCase = true)) {
+            val hasVolumePrefix = prefix.contains("vol", ignoreCase = true) ||
+                prefix.contains("volume", ignoreCase = true) ||
+                prefix.contains("book", ignoreCase = true)
+            val hasChapterSuffix = prefix.contains("chapter", ignoreCase = true) ||
+                prefix.contains("ch.", ignoreCase = true) ||
+                Regex("""\bch\s*\d+""", RegexOption.IGNORE_CASE).containsMatchIn(prefix)
+            if (hasVolumePrefix && !hasChapterSuffix) {
                 return prefix
             }
         }

@@ -178,6 +178,17 @@ class ReadingProgressManager(
         return prefs.getInt("progress_para_${bookId}_${chapterId}", 0)
     }
 
+    fun getSavedChapterId(bookId: String): String? {
+        val id = prefs.getString("progress_chapter_$bookId", null)
+        return if (id.isNullOrBlank()) null else id
+    }
+
+    fun saveChapterParagraphOnly(bookId: String, chapterId: String, paragraphIndex: Int) {
+        prefs.edit()
+            .putInt("progress_para_${bookId}_${chapterId}", paragraphIndex.coerceAtLeast(0))
+            .apply()
+    }
+
     fun saveReadingProgress(bookId: String, chapterId: String, paragraphIndex: Int) {
         prefs.edit()
             .putInt("progress_para_${bookId}_${chapterId}", paragraphIndex)

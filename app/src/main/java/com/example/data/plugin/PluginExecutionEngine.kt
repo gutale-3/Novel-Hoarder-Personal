@@ -24,15 +24,19 @@ class PluginExecutionEngine(val config: PluginConfig) : NovelSource {
         var progressListener: ((Int) -> Unit)? = null
     }
 
+    /** Optional instance-level progress callback; overrides the global listener when set. */
+    @Volatile
+    var onTocProgress: ((Int) -> Unit)? = null
+
     override val sourceName: String = config.name
 
     override fun parseBookId(url: String): String? {
-        val clean = url.substringBefore("#").substringBefore("?")
+        val clean = url.substringBefore("#").substringBefore("?").trimEnd('/')
         return if (clean.isNotBlank()) "${config.id}_" + clean.hashCode().toString() else null
     }
 
     override fun parseChapterId(url: String): String? {
-        val clean = url.substringBefore("#").substringBefore("?")
+        val clean = url.substringBefore("#").substringBefore("?").trimEnd('/')
         return if (clean.isNotBlank()) "${config.id}_ch_" + clean.hashCode().toString() else null
     }
 
@@ -96,7 +100,7 @@ class PluginExecutionEngine(val config: PluginConfig) : NovelSource {
                 val progressVal = evaluateJs(webView, progressScript)
                 val count = try { progressVal?.replace("\"", "")?.trim()?.toIntOrNull() ?: 0 } catch (e: Exception) { 0 }
                 if (count > 0) {
-                    progressListener?.invoke(count)
+                    (onTocProgress ?: progressListener)?.invoke(count)
                 }
 
                 delay(500)

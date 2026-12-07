@@ -87,6 +87,12 @@ interface BookDao {
     @Query("DELETE FROM chapter_recaps WHERE bookId = :bookId")
     suspend fun deleteRecapsByBookId(bookId: String)
 
+    @Query("DELETE FROM replacement_rules WHERE bookId = :bookId")
+    suspend fun deleteReplacementRulesByBookId(bookId: String)
+
+    @Query("DELETE FROM chapter_history WHERE bookId = :bookId")
+    suspend fun deleteChapterHistoryByBookId(bookId: String)
+
     @Transaction
     suspend fun deleteBookFully(bookId: String) {
         deleteBookById(bookId)
@@ -95,6 +101,9 @@ interface BookDao {
         deleteBookmarksByBookId(bookId)
         deletePolishedChaptersByBookId(bookId)
         deleteRecapsByBookId(bookId)
+        deleteReadingSessionsForBook(bookId)
+        deleteReplacementRulesByBookId(bookId)
+        deleteChapterHistoryByBookId(bookId)
     }
 
     @Query("DELETE FROM books WHERE isDeleted = 1")
@@ -259,14 +268,60 @@ interface BookDao {
     @Query("SELECT * FROM glossaries")
     suspend fun getAllGlossaries(): List<GlossaryEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertBooks(books: List<BookEntity>)
+    @Query("SELECT * FROM polished_chapters")
+    suspend fun getAllPolishedChapters(): List<PolishedChapterEntity>
+
+    @Query("SELECT * FROM chapter_recaps")
+    suspend fun getAllChapterRecaps(): List<ChapterRecapEntity>
+
+    @Query("SELECT * FROM chapter_history")
+    suspend fun getAllChapterHistories(): List<ChapterHistoryEntity>
+
+    @Transaction
+    suspend fun insertBooks(books: List<BookEntity>) {
+        // Use IGNORE + UPDATE (never REPLACE) so ForeignKey.CASCADE does not wipe existing chapters
+        for (book in books) {
+            insertBook(book)
+        }
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertGlossaries(glossaries: List<GlossaryEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBookmarks(bookmarks: List<BookmarkEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPolishedChapters(polished: List<PolishedChapterEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertChapterRecaps(recaps: List<ChapterRecapEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertChapterHistories(histories: List<ChapterHistoryEntity>)
+
+    @Transaction
+    suspend fun restoreFullBackupData(
+        books: List<BookEntity>,
+        chapters: List<ChapterEntity>,
+        bookmarks: List<BookmarkEntity>,
+        glossaries: List<GlossaryEntity>,
+        sessions: List<ReadingSessionEntity>,
+        rules: List<TextReplacementRuleEntity>,
+        polishedChapters: List<PolishedChapterEntity>,
+        chapterRecaps: List<ChapterRecapEntity>,
+        chapterHistories: List<ChapterHistoryEntity>
+    ) {
+        if (books.isNotEmpty()) insertBooks(books)
+        if (chapters.isNotEmpty()) insertChapters(chapters)
+        if (bookmarks.isNotEmpty()) insertBookmarks(bookmarks)
+        if (glossaries.isNotEmpty()) insertGlossaries(glossaries)
+        if (sessions.isNotEmpty()) insertReadingSessions(sessions)
+        if (rules.isNotEmpty()) insertReplacementRules(rules)
+        if (polishedChapters.isNotEmpty()) insertPolishedChapters(polishedChapters)
+        if (chapterRecaps.isNotEmpty()) insertChapterRecaps(chapterRecaps)
+        if (chapterHistories.isNotEmpty()) insertChapterHistories(chapterHistories)
+    }
 
     // --- Reading Sessions & Stats ---
     @Insert(onConflict = OnConflictStrategy.REPLACE)

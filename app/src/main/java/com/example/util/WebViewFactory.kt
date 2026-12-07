@@ -110,12 +110,10 @@ object WebViewFactory {
         }
 
         override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-            // Avoid freezing or crashing on minor SSL/CDN chain quirks on novel sites
+            Log.w(TAG, "Blocked untrusted SSL certificate (${error?.primaryError}) for ${error?.url}")
             try {
-                handler?.proceed()
-            } catch (_: Throwable) {
-                try { handler?.cancel() } catch (_: Throwable) {}
-            }
+                handler?.cancel()
+            } catch (_: Throwable) {}
         }
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {

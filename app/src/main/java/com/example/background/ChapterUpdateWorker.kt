@@ -93,8 +93,15 @@ class ChapterUpdateWorker(
 
         for ((index, book) in books.withIndex()) {
             try {
-                val scraper = SourceManager.getSourceForUrl(book.url)
-                val bookUrl = book.url
+                val bookUrl = book.url.trim()
+                if (!bookUrl.startsWith("http://", ignoreCase = true) && !bookUrl.startsWith("https://", ignoreCase = true)) {
+                    continue
+                }
+                val scraper = SourceManager.getSourceForUrl(bookUrl)
+                // Suppress foreground progressListener updates during background worker runs
+                if (scraper is com.example.data.plugin.PluginExecutionEngine) {
+                    scraper.onTocProgress = {}
+                }
 
                 val chapterUrls = withContext(Dispatchers.Main) {
                     val webView = com.example.util.WebViewFactory.create(context, null)
@@ -104,7 +111,7 @@ class ChapterUpdateWorker(
                     } catch (e: Exception) {
                         e.printStackTrace()
                     } finally {
-                        try { webView.destroy() } catch (_: Exception) {}
+                        com.example.util.WebViewFactory.destroySafely(webView)
                     }
                     urls
                 }
@@ -115,7 +122,7 @@ class ChapterUpdateWorker(
                     }
                     val maxChapNum = localChapters.maxOfOrNull { it.chapterNumber } ?: 0
 
-                    var newCount = 0
+                    var startIndex = 0
                     var nextChapterStart = 1
                     if (maxChapNum > 0) {
                         val sortedLocals = localChapters.sortedByDescending { it.chapterNumber }
@@ -129,28 +136,102 @@ class ChapterUpdateWorker(
                                 break
                             }
                         }
-                        val startIndex = if (matchedIdx >= 0) matchedIdx + 1 else maxChapNum.coerceAtMost(chapterUrls.size)
+                        startIndex = if (matchedIdx >= 0) matchedIdx + 1 else maxChapNum.coerceAtMost(chapterUrls.size)
                         nextChapterStart = if (matchedIdx >= 0) matchedNum + 1 else maxChapNum + 1
-                        newCount = (chapterUrls.size - startIndex).coerceAtLeast(0)
-                    } else {
-                        newCount = chapterUrls.size
-                        nextChapterStart = 1
                     }
+
+                    val newChapterUrls = if (startIndex < chapterUrls.size) {
+                        chapterUrls.subList(startIndex, chapterUrls.size)
+                    } else {
+                        emptyList()
+                    }
+                    val newCount = newChapterUrls.size
 
                     if (newCount > 0) {
                         val autoGrab = prefs.getBoolean("auto_grab_new_chapters", false)
-                        val openAppIntent = Intent(context, com.example.MainActivity::class.java)
+                        var downloadedCount = 0
+
+                        if (autoGrab) {
+                            // Cap per-book downloads per WorkManager run to respect OS execution limits
+                            val batchToGrab = newChapterUrls.take(10)
+                            val webView = withContext(Dispatchers.Main) {
+                                com.example.util.WebViewFactory.create(context, null)
+                            }
+                            try {
+                                batchToGrab.forEachIndexed { offset, chUrl ->
+                                    val chNum = nextChapterStart + offset
+                                    try {
+                                        val (rawTitle, rawBody) = scraper.scrapeChapterContent(webView, chUrl) { false }
+                                        if (rawBody.isNotBlank()) {
+                                            val chId = scraper.parseChapterId(chUrl) ?: "ch_$chNum"
+                                            val hash = try {
+                                                val md = java.security.MessageDigest.getInstance("MD5")
+                                                md.digest(rawBody.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+                                            } catch (_: Exception) {
+                                                rawBody.hashCode().toString()
+                                            }
+                                            val entity = com.example.data.local.ChapterEntity(
+                                                id = "${book.id}_$chId",
+                                                bookId = book.id,
+                                                chapterId = chId,
+                                                chapterNumber = chNum,
+                                                title = rawTitle.ifBlank { "Chapter $chNum" },
+                                                url = chUrl,
+                                                content = rawBody,
+                                                hash = hash
+                                            )
+                                            withContext(Dispatchers.IO) {
+                                                bookDao.insertChapter(entity)
+                                            }
+                                            downloadedCount++
+                                        }
+                                    } catch (e: Exception) {
+                                        android.util.Log.w("ChapterUpdateWorker", "Failed auto-grabbing ch $chNum for ${book.title}: ${e.message}")
+                                    }
+                                    delay(1500L)
+                                }
+                                if (downloadedCount > 0) {
+                                    withContext(Dispatchers.IO) {
+                                        val freshCount = bookDao.getChapterCountForBook(book.id)
+                                        val freshBook = bookDao.getBookById(book.id)
+                                        if (freshBook != null) {
+                                            bookDao.updateBook(
+                                                freshBook.copy(
+                                                    totalChapters = maxOf(freshBook.totalChapters, freshCount),
+                                                    updatedAt = System.currentTimeMillis()
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            } finally {
+                                withContext(Dispatchers.Main) {
+                                    com.example.util.WebViewFactory.destroySafely(webView)
+                                }
+                            }
+                        }
+
+                        val openAppIntent = Intent(context, com.example.MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            putExtra("open_reader_book", book.id)
+                        }
                         val openAppPendingIntent = PendingIntent.getActivity(
                             context, index, openAppIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                         )
 
+                        val bodyText = when {
+                            autoGrab && downloadedCount > 0 && downloadedCount < newCount ->
+                                "Downloaded $downloadedCount of $newCount new chapters (from Ch. $nextChapterStart)."
+                            autoGrab && downloadedCount > 0 ->
+                                "Downloaded $downloadedCount new chapter(s) starting at Ch. $nextChapterStart!"
+                            else ->
+                                "Found $newCount new chapter(s) (from Ch. $nextChapterStart) available to download!"
+                        }
+
                         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
                             .setSmallIcon(android.R.drawable.ic_popup_sync)
                             .setContentTitle("New Chapters for ${book.title}")
-                            .setContentText(
-                                if (autoGrab) "Auto-grabbing $newCount new chapters from Ch. $nextChapterStart!"
-                                else "Found $newCount new chapters (from Ch. $nextChapterStart) available to download!"
-                            )
+                            .setContentText(bodyText)
                             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                             .setContentIntent(openAppPendingIntent)
                             .setAutoCancel(true)

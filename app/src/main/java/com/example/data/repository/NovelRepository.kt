@@ -198,9 +198,33 @@ class NovelRepository(private val bookDao: BookDao) {
     // --- Bulk Backup Helpers ---
     suspend fun getAllBookmarks(): List<BookmarkEntity> = bookDao.getAllBookmarks()
     suspend fun getAllGlossaries(): List<GlossaryEntity> = bookDao.getAllGlossaries()
+    suspend fun getAllPolishedChapters(): List<PolishedChapterEntity> = bookDao.getAllPolishedChapters()
+    suspend fun getAllChapterRecaps(): List<ChapterRecapEntity> = bookDao.getAllChapterRecaps()
+    suspend fun getAllChapterHistories(): List<ChapterHistoryEntity> = bookDao.getAllChapterHistories()
     suspend fun insertBooks(books: List<BookEntity>) = bookDao.insertBooks(books)
     suspend fun insertGlossaries(glossaries: List<GlossaryEntity>) = bookDao.insertGlossaries(glossaries)
     suspend fun insertBookmarks(bookmarks: List<BookmarkEntity>) = bookDao.insertBookmarks(bookmarks)
+    suspend fun restoreFullBackupData(
+        books: List<BookEntity>,
+        chapters: List<ChapterEntity>,
+        bookmarks: List<BookmarkEntity>,
+        glossaries: List<GlossaryEntity>,
+        sessions: List<ReadingSessionEntity>,
+        rules: List<TextReplacementRuleEntity>,
+        polishedChapters: List<PolishedChapterEntity> = emptyList(),
+        chapterRecaps: List<ChapterRecapEntity> = emptyList(),
+        chapterHistories: List<ChapterHistoryEntity> = emptyList()
+    ) = bookDao.restoreFullBackupData(
+        books = books,
+        chapters = chapters,
+        bookmarks = bookmarks,
+        glossaries = glossaries,
+        sessions = sessions,
+        rules = rules,
+        polishedChapters = polishedChapters,
+        chapterRecaps = chapterRecaps,
+        chapterHistories = chapterHistories
+    )
 
     // --- Reading Sessions & Stats ---
     suspend fun recordReadingSession(bookId: String, chapterId: String, durationSeconds: Long, wordsRead: Int) {

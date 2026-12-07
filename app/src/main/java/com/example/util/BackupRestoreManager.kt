@@ -65,15 +65,19 @@ object BackupRestoreManager {
         val allChapters = mutableListOf<ChapterEntity>()
         for (book in books) {
             allChapters.addAll(repository.getChapters(book.id))
+            allChapters.addAll(repository.getArchivedChapters(book.id))
         }
         val bookmarks = repository.getAllBookmarks()
         val glossaries = repository.getAllGlossaries()
         val readingSessions = repository.getAllReadingSessions()
         val replacementRules = repository.getAllReplacementRules()
+        val polishedChapters = repository.getAllPolishedChapters()
+        val chapterRecaps = repository.getAllChapterRecaps()
+        val chapterHistories = repository.getAllChapterHistories()
 
         val root = JSONObject().apply {
             put("format", "novel_hoarder_archive")
-            put("version", 2)
+            put("version", 3)
             put("exportedAt", System.currentTimeMillis())
 
             // Books
@@ -88,8 +92,10 @@ object BackupRestoreManager {
                     put("coverUrl", book.coverUrl ?: "")
                     put("coverLocalPath", book.coverLocalPath ?: "")
                     put("lastReadChapterId", book.lastReadChapterId ?: "")
+                    put("lastReadChapterNumber", book.lastReadChapterNumber)
                     put("totalChapters", book.totalChapters)
                     put("autoArchiveHours", book.autoArchiveHours)
+                    put("category", book.category)
                     put("isDeleted", book.isDeleted)
                     put("updatedAt", book.updatedAt)
                 })
@@ -174,6 +180,45 @@ object BackupRestoreManager {
                 })
             }
             put("replacementRules", rulesArray)
+
+            // Polished Chapters
+            val polishedArray = JSONArray()
+            for (pc in polishedChapters) {
+                polishedArray.put(JSONObject().apply {
+                    put("chapterId", pc.chapterId)
+                    put("bookId", pc.bookId)
+                    put("content", pc.content)
+                    put("createdAt", pc.createdAt)
+                })
+            }
+            put("polishedChapters", polishedArray)
+
+            // Chapter Recaps
+            val recapsArray = JSONArray()
+            for (rc in chapterRecaps) {
+                recapsArray.put(JSONObject().apply {
+                    put("chapterId", rc.chapterId)
+                    put("bookId", rc.bookId)
+                    put("summary", rc.summary)
+                    put("createdAt", rc.createdAt)
+                })
+            }
+            put("chapterRecaps", recapsArray)
+
+            // Chapter Revision History
+            val historyArray = JSONArray()
+            for (h in chapterHistories) {
+                historyArray.put(JSONObject().apply {
+                    put("id", h.id)
+                    put("chapterId", h.chapterId)
+                    put("bookId", h.bookId)
+                    put("content", h.content)
+                    put("description", h.description)
+                    put("timestamp", h.timestamp)
+                    put("isRedo", h.isRedo)
+                })
+            }
+            put("chapterHistories", historyArray)
         }
 
         root.toString(2)
@@ -225,7 +270,7 @@ object BackupRestoreManager {
                 return@withContext Result.failure(IllegalArgumentException("Invalid or empty backup file"))
             }
 
-            val importedCount = importJsonString(repository, jsonString!!)
+            val importedCount = importJsonString(repository, jsonString!!, coversDir)
             Result.success(importedCount)
         } catch (e: Exception) {
             e.printStackTrace()
@@ -233,7 +278,11 @@ object BackupRestoreManager {
         }
     }
 
-    suspend fun importJsonString(repository: NovelRepository, jsonString: String): Int = withContext(Dispatchers.IO) {
+    suspend fun importJsonString(
+        repository: NovelRepository,
+        jsonString: String,
+        coversDir: File? = null
+    ): Int = withContext(Dispatchers.IO) {
         val root = JSONObject(jsonString)
         val booksArray = root.optJSONArray("books") ?: JSONArray()
         var importedBooksCount = 0
@@ -244,10 +293,20 @@ object BackupRestoreManager {
         val bookmarksList = mutableListOf<BookmarkEntity>()
         val sessionsList = mutableListOf<ReadingSessionEntity>()
         val rulesList = mutableListOf<TextReplacementRuleEntity>()
+        val polishedList = mutableListOf<PolishedChapterEntity>()
+        val recapsList = mutableListOf<ChapterRecapEntity>()
+        val historiesList = mutableListOf<ChapterHistoryEntity>()
 
         for (i in 0 until booksArray.length()) {
             val b = booksArray.getJSONObject(i)
             val bookId = b.getString("id")
+            val rawCoverLocalPath = b.optString("coverLocalPath", "").takeIf { it.isNotEmpty() }
+            val resolvedCoverPath = if (rawCoverLocalPath != null && coversDir != null) {
+                val remapped = File(coversDir, File(rawCoverLocalPath).name)
+                if (remapped.exists()) remapped.absolutePath else rawCoverLocalPath
+            } else {
+                rawCoverLocalPath
+            }
             val book = BookEntity(
                 id = bookId,
                 url = b.optString("url", ""),
@@ -255,10 +314,12 @@ object BackupRestoreManager {
                 author = b.optString("author", "Unknown Author"),
                 synopsis = b.optString("synopsis", ""),
                 coverUrl = b.optString("coverUrl", "").takeIf { it.isNotEmpty() },
-                coverLocalPath = b.optString("coverLocalPath", "").takeIf { it.isNotEmpty() },
+                coverLocalPath = resolvedCoverPath,
                 lastReadChapterId = b.optString("lastReadChapterId", "").takeIf { it.isNotEmpty() },
+                lastReadChapterNumber = b.optInt("lastReadChapterNumber", 0),
                 totalChapters = b.optInt("totalChapters", 0),
                 autoArchiveHours = b.optInt("autoArchiveHours", 0),
+                category = b.optString("category", "Reading").ifBlank { "Reading" },
                 isDeleted = b.optBoolean("isDeleted", false),
                 updatedAt = b.optLong("updatedAt", System.currentTimeMillis())
             )
@@ -403,13 +464,69 @@ object BackupRestoreManager {
             }
         }
 
-        // Bulk insert to repository
-        if (booksList.isNotEmpty()) repository.insertBooks(booksList)
-        if (chaptersList.isNotEmpty()) repository.insertChapters(chaptersList)
-        if (bookmarksList.isNotEmpty()) repository.insertBookmarks(bookmarksList)
-        if (glossariesList.isNotEmpty()) repository.insertGlossaries(glossariesList)
-        if (sessionsList.isNotEmpty()) repository.insertReadingSessions(sessionsList)
-        if (rulesList.isNotEmpty()) repository.insertReplacementRules(rulesList)
+        // Top-level polished chapters
+        val topPolished = root.optJSONArray("polishedChapters")
+        if (topPolished != null) {
+            for (i in 0 until topPolished.length()) {
+                val pc = topPolished.getJSONObject(i)
+                polishedList.add(
+                    PolishedChapterEntity(
+                        chapterId = pc.getString("chapterId"),
+                        bookId = pc.getString("bookId"),
+                        content = pc.getString("content"),
+                        createdAt = pc.optLong("createdAt", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
+
+        // Top-level chapter recaps
+        val topRecaps = root.optJSONArray("chapterRecaps")
+        if (topRecaps != null) {
+            for (i in 0 until topRecaps.length()) {
+                val rc = topRecaps.getJSONObject(i)
+                recapsList.add(
+                    ChapterRecapEntity(
+                        chapterId = rc.getString("chapterId"),
+                        bookId = rc.getString("bookId"),
+                        summary = rc.getString("summary"),
+                        createdAt = rc.optLong("createdAt", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
+
+        // Top-level chapter revision history
+        val topHistories = root.optJSONArray("chapterHistories")
+        if (topHistories != null) {
+            for (i in 0 until topHistories.length()) {
+                val h = topHistories.getJSONObject(i)
+                historiesList.add(
+                    ChapterHistoryEntity(
+                        id = h.getString("id"),
+                        chapterId = h.getString("chapterId"),
+                        bookId = h.getString("bookId"),
+                        content = h.getString("content"),
+                        description = h.optString("description", ""),
+                        timestamp = h.optLong("timestamp", System.currentTimeMillis()),
+                        isRedo = h.optBoolean("isRedo", false)
+                    )
+                )
+            }
+        }
+
+        // Atomic, cascade-safe transactional restore
+        repository.restoreFullBackupData(
+            books = booksList,
+            chapters = chaptersList,
+            bookmarks = bookmarksList,
+            glossaries = glossariesList,
+            sessions = sessionsList,
+            rules = rulesList,
+            polishedChapters = polishedList,
+            chapterRecaps = recapsList,
+            chapterHistories = historiesList
+        )
 
         importedBooksCount
     }

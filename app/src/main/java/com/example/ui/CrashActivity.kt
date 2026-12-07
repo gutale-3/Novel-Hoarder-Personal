@@ -72,8 +72,10 @@ class CrashActivity : ComponentActivity() {
                                 .edit()
                                 .remove("reading_book_id")
                                 .remove("reading_chapter_id")
+                                .remove("active_reading_book_id")
+                                .remove("active_reading_chapter_id")
+                                .remove("active_reading_para_index")
                                 .apply()
-                            deleteDatabase("novel_hoarder_db")
                         } catch (_: Exception) {}
                         val restartIntent = Intent(this, MainActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
@@ -236,7 +238,7 @@ private fun CrashScreen(
             ) {
                 Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Clear Corrupted State & Restart")
+                Text("Clear Cache & Reset Session")
             }
         }
     }
