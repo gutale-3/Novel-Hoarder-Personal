@@ -50,12 +50,12 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: gradle :app:testDebugUnitTest :app:assembleDebug -PsideBySide -PabiSplit -PversionCode=$BUILD_NO --no-configuration-cache
+        run: gradle :app:testDebugUnitTest :app:assembleDebug -PeditionV2 -PabiSplit -PversionCode=$BUILD_NO --no-configuration-cache
 
       - name: Collect APK
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/debug/*arm64-v8a*.apk "out/Inkvault-test-arm64-build$BUILD_NO.apk"
+          cp app/build/outputs/apk/debug/*arm64-v8a*.apk "out/Inkvault-v2-arm64-build$BUILD_NO.apk"
           ls -la out
 
       - name: Publish release

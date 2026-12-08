@@ -135,14 +135,43 @@ fun LibraryScreen(
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
-        if (uris.isNotEmpty()) {
+        if (uris.size == 1) {
             val firstUri = uris.first()
-            val isEpub = firstUri.toString().endsWith(".epub", ignoreCase = true) || 
-                         (context.contentResolver.getType(firstUri)?.contains("epub") == true)
+            val isEpub = firstUri.toString().endsWith(".epub", ignoreCase = true) ||
+                (context.contentResolver.getType(firstUri)?.contains("epub") == true)
             pendingImportUri = firstUri
             pendingImportIsEpub = isEpub
             importCustomUrl = ""
             showConfigureImportDialog = true
+        } else if (uris.size > 1) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                var imported = 0
+                var failed = 0
+                val details = mutableListOf<String>()
+                uris.forEachIndexed { idx, uri ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        importProgressMessage = "Importing file ${idx + 1} of ${uris.size}..."
+                        showImportProgressDialog = true
+                    }
+                    val importRes = com.example.util.EpubImporter.import(context, uri)
+                    if (importRes != null) {
+                        val bookWithCover = com.example.util.EpubImporter.saveCoverAndBuildBook(
+                            context, importRes.book, importRes.coverBytes
+                        )
+                        viewModel.repository.insertBookAndChapters(bookWithCover, importRes.chapters)
+                        imported++
+                        details.add("• ${bookWithCover.title} (${importRes.chapters.size} ch)")
+                    } else {
+                        failed++
+                    }
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    showImportProgressDialog = false
+                    val header = "Batch import complete: $imported imported" + if (failed > 0) ", $failed failed." else "."
+                    importStatusMessage = (listOf(header) + details).joinToString("\n")
+                    showImportStatusDialog = true
+                }
+            }
         }
     }
 

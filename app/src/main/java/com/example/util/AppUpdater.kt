@@ -44,8 +44,12 @@ object AppUpdater {
         return if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
     }
 
-    /** "test" for the side-by-side build, "main" otherwise; APK asset names carry the edition. */
-    fun edition(context: Context): String = if (context.packageName.endsWith(".test")) "test" else "main"
+    /** Edition tag carried in APK asset names so each install stream updates itself cleanly. */
+    fun edition(context: Context): String = when {
+        context.packageName.endsWith(".v2") -> "v2"
+        context.packageName.endsWith(".test") -> "test"
+        else -> "main"
+    }
 
     /** Picks the newest release that has an APK for this edition. Pure, for testing. */
     fun pickRelease(releasesJson: String, edition: String): Release? {

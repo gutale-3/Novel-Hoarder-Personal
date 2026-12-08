@@ -64,9 +64,13 @@ android {
     debug {
       signingConfig = signingConfigs.getByName("debugConfig")
       isDebuggable = false
-      // Opt-in test build that installs next to the normal app instead of replacing it:
-      //   gradle assembleDebug -PsideBySide
-      if (project.hasProperty("sideBySide")) {
+      // Opt-in builds that install cleanly alongside older installs signed with a different key:
+      //   gradle assembleDebug -PeditionV2   -> com.aistudio.novelhoarder.tmtlrd.v2 (persistent CI key)
+      //   gradle assembleDebug -PsideBySide  -> com.aistudio.novelhoarder.tmtlrd.test
+      if (project.hasProperty("editionV2")) {
+        applicationIdSuffix = ".v2"
+        manifestPlaceholders["appLabel"] = "@string/app_name"
+      } else if (project.hasProperty("sideBySide")) {
         applicationIdSuffix = ".test"
         // Same name as the normal build: this is the main app now, it just keeps its own ID so it
         // updates in place without losing the library.
