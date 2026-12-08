@@ -1,7 +1,10 @@
 package com.example
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -17,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -36,6 +40,7 @@ import com.example.viewmodel.MainViewModel
 
 class MainActivity : ComponentActivity() {
     private val pendingRoute = mutableStateOf<String?>(null)
+    private val pendingEpubUri = mutableStateOf<Uri?>(null)
 
     // Device sync: pick up other devices' progress when the app comes forward, publish ours
     // when it goes away.
@@ -77,17 +82,39 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
     }
 
+    @Suppress("DEPRECATION")
     private fun handleIntent(intent: Intent?) {
-        intent?.getStringExtra("open_route")?.takeIf { it.isNotBlank() }?.let { pendingRoute.value = it }
-        val openBookId = intent?.getStringExtra("open_reader_book")
+        if (intent == null) return
+        intent.getStringExtra("open_route")?.takeIf { it.isNotBlank() }?.let { pendingRoute.value = it }
+        val openBookId = intent.getStringExtra("open_reader_book")
         if (!openBookId.isNullOrEmpty()) {
             val openChapterId = intent.getStringExtra("open_reader_chapter")
-            val targetRoute = if (!openChapterId.isNullOrEmpty()) {
-                "reader/$openBookId?chapterId=$openChapterId"
-            } else {
-                "reader/$openBookId"
+            val openParaIndex = intent.getIntExtra("open_reader_para", -1)
+            val targetRoute = when {
+                !openChapterId.isNullOrEmpty() && openParaIndex >= 0 ->
+                    "reader/$openBookId?chapterId=$openChapterId&paraIndex=$openParaIndex"
+                !openChapterId.isNullOrEmpty() ->
+                    "reader/$openBookId?chapterId=$openChapterId"
+                else ->
+                    "reader/$openBookId"
             }
             pendingRoute.value = targetRoute
+            return
+        }
+
+        val epubUri: Uri? = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+            }
+            else -> null
+        }
+        if (epubUri != null) {
+            pendingEpubUri.value = epubUri
         }
     }
 
@@ -96,7 +123,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
             }
@@ -105,11 +132,12 @@ class MainActivity : ComponentActivity() {
         // On rotation/theme change the back stack is restored; handling the same launch intent
         // again would stack a second copy of the screen.
         if (savedInstanceState == null) handleIntent(intent)
-        val launchedForRoute = pendingRoute.value != null
+        val launchedForRoute = pendingRoute.value != null || pendingEpubUri.value != null
 
         setContent {
             val viewModel: MainViewModel = viewModel()
             val navController = rememberNavController()
+            val context = LocalContext.current
 
             /**
              * Switch bottom tab. Always clears back to Home first (so a tab never reopens on top of
@@ -155,27 +183,55 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Resume reading session or last screen automatically upon launch
+            // Handle incoming EPUB files from system "Open with" / "Share"
+            val currentPendingEpub by pendingEpubUri
+            LaunchedEffect(currentPendingEpub) {
+                currentPendingEpub?.let { uri ->
+                    pendingEpubUri.value = null
+                    Toast.makeText(context, "Importing EPUB...", Toast.LENGTH_SHORT).show()
+                    viewModel.library.importLocalFileWithProgress(
+                        context = context,
+                        uri = uri,
+                        onProgress = {},
+                        onComplete = { success, msg, result ->
+                            Toast.makeText(context, msg.lineSequence().firstOrNull() ?: msg, Toast.LENGTH_LONG).show()
+                            if (success && result != null) {
+                                viewModel.progress.setActiveReaderSession(result.book.id)
+                                openReader("reader/${result.book.id}")
+                            }
+                        }
+                    )
+                }
+            }
+
+            // Resume active TTS playback, reading session, or last screen automatically upon launch
             var hasRestoredSession by rememberSaveable { mutableStateOf(false) }
             LaunchedEffect(Unit) {
                 if (!hasRestoredSession) {
                     hasRestoredSession = true
                     // Opened from a notification or the widget: go there, not to the last session.
-                    if (!launchedForRoute && pendingRoute.value == null) {
-                        val activeBookId = viewModel.progress.getActiveReaderBookId()
-                        if (!activeBookId.isNullOrEmpty()) {
-                            val activeChapterId = viewModel.progress.getActiveReaderChapterId()
-                            val activeParaIndex = viewModel.progress.getActiveReaderParaIndex()
-                            val route = if (!activeChapterId.isNullOrEmpty()) {
-                                "reader/$activeBookId?chapterId=$activeChapterId&paraIndex=$activeParaIndex"
-                            } else {
-                                "reader/$activeBookId"
-                            }
-                            navController.navigate(route)
+                    if (!launchedForRoute && pendingRoute.value == null && pendingEpubUri.value == null) {
+                        val ttsBook = viewModel.ttsPlayingBook
+                        val ttsChapter = viewModel.ttsPlayingChapter
+                        if (ttsBook != null && ttsChapter != null && (viewModel.ttsIsPlaying || viewModel.ttsIsPaused)) {
+                            val ttsPara = (viewModel.ttsActiveParagraphIndex ?: 0).coerceAtLeast(0)
+                            openReader("reader/${ttsBook.id}?chapterId=${ttsChapter.id}&paraIndex=$ttsPara")
                         } else {
-                            val lastTab = viewModel.progress.getLastActiveTab()
-                            if (lastTab != "home" && (lastTab == "library" || lastTab == "scrape")) {
-                                goToTab(lastTab)
+                            val activeBookId = viewModel.progress.getActiveReaderBookId()
+                            if (!activeBookId.isNullOrEmpty()) {
+                                val activeChapterId = viewModel.progress.getActiveReaderChapterId()
+                                val activeParaIndex = viewModel.progress.getActiveReaderParaIndex()
+                                val route = if (!activeChapterId.isNullOrEmpty()) {
+                                    "reader/$activeBookId?chapterId=$activeChapterId&paraIndex=$activeParaIndex"
+                                } else {
+                                    "reader/$activeBookId"
+                                }
+                                openReader(route)
+                            } else {
+                                val lastTab = viewModel.progress.getLastActiveTab()
+                                if (lastTab != "home" && (lastTab == "library" || lastTab == "scrape")) {
+                                    goToTab(lastTab)
+                                }
                             }
                         }
                     }
@@ -439,7 +495,9 @@ class MainActivity : ComponentActivity() {
                                     initialChapterId = chapterId,
                                     initialParaIndex = paraIndex,
                                     onBack = {
-                                        viewModel.progress.clearActiveReaderSession()
+                                        if (!(viewModel.ttsPlayingBook?.id == bookId && viewModel.ttsIsPlaying)) {
+                                            viewModel.progress.clearActiveReaderSession()
+                                        }
                                         navController.popBackStack()
                                     }
                                 )

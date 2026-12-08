@@ -706,6 +706,7 @@ class TtsPlaybackManager(
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("open_reader_book", book.id)
             putExtra("open_reader_chapter", chapter.id)
+            putExtra("open_reader_para", (ttsActiveParagraphIndex ?: 0).coerceAtLeast(0))
         }
         val openAppPendingIntent = PendingIntent.getActivity(
             context, 0, openAppIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -1227,6 +1228,9 @@ class TtsPlaybackManager(
                 ttsPlayingChapter = chapter
                 ttsIsPlaying = true
                 ttsIsPaused = false
+                ttsActiveParagraphIndex = if (startFromParagraphIndex < 0) -1 else startFromParagraphIndex
+                saveTtsProgress(notify = false)
+                loadResumableTtsSession()
 
                 if (sleepTimerMinutes > 0 && sleepTimerJob?.isActive != true) {
                     startSleepTimerCountdown()
@@ -1278,7 +1282,7 @@ class TtsPlaybackManager(
                             val now = System.currentTimeMillis()
                             if (now - lastPersistMs >= PERSIST_INTERVAL_MS) {
                                 lastPersistMs = now
-                                saveTtsProgress()
+                                saveTtsProgress(notify = false)
                                 loadResumableTtsSession()
                             }
                             if (now - lastNotificationMs >= NOTIFICATION_INTERVAL_MS) {
@@ -1315,6 +1319,9 @@ class TtsPlaybackManager(
         ttsPlayingChapter = chapter
         ttsIsPlaying = true
         ttsIsPaused = false
+        ttsActiveParagraphIndex = if (startFromParagraphIndex < 0) -1 else startFromParagraphIndex
+        saveTtsProgress(notify = false)
+        loadResumableTtsSession()
 
         if (sleepTimerMinutes > 0 && sleepTimerJob?.isActive != true) {
             startSleepTimerCountdown()
@@ -1393,7 +1400,7 @@ class TtsPlaybackManager(
                                     val now = System.currentTimeMillis()
                                     if (now - lastPersistMs >= PERSIST_INTERVAL_MS) {
                                         lastPersistMs = now
-                                        saveTtsProgress()
+                                        saveTtsProgress(notify = false)
                                         loadResumableTtsSession()
                                     }
                                     if (now - lastNotificationMs >= NOTIFICATION_INTERVAL_MS) {
@@ -1405,7 +1412,7 @@ class TtsPlaybackManager(
                                 coroutineScope.launch(Dispatchers.Main) {
                                     if (!ttsIsPlaying || ttsIsPaused) return@launch
                                     ttsActiveParagraphIndex = -1
-                                    saveTtsProgress()
+                                    saveTtsProgress(notify = false)
                                     loadResumableTtsSession()
                                 }
                             }
@@ -1494,11 +1501,12 @@ class TtsPlaybackManager(
     }
 
     fun playNextChapterTts() {
-        if (!ttsIsPlaying) return
+        if (!ttsIsPlaying && !ttsIsPaused) return
         val book = ttsPlayingBook ?: return
         val currentChapter = ttsPlayingChapter ?: return
 
         coroutineScope.launch(Dispatchers.IO) {
+            val freshBook = repository.getBook(book.id) ?: book
             val chapters = repository.getChapters(book.id)
             val currentIdx = chapters.indexOfFirst { it.id == currentChapter.id }
             if (currentIdx != -1 && currentIdx < chapters.size - 1) {
@@ -1518,7 +1526,7 @@ class TtsPlaybackManager(
                 val text = com.example.NovelHoarderApp.getContainer(application).polisher.contentFor(nextChapter)
                 val shown = nextChapter.copy(content = text)
                 withContext(Dispatchers.Main) {
-                    speak(shown.content, book, shown)
+                    speak(shown.content, freshBook, shown)
                 }
             } else {
                 withContext(Dispatchers.Main) {
@@ -1533,6 +1541,7 @@ class TtsPlaybackManager(
         val currentChapter = ttsPlayingChapter ?: return
 
         coroutineScope.launch(Dispatchers.IO) {
+            val freshBook = repository.getBook(book.id) ?: book
             val chapters = repository.getChapters(book.id)
             val currentIdx = chapters.indexOfFirst { it.id == currentChapter.id }
             if (currentIdx > 0) {
@@ -1541,11 +1550,11 @@ class TtsPlaybackManager(
                     content = com.example.NovelHoarderApp.getContainer(application).polisher.contentFor(prev)
                 )
                 withContext(Dispatchers.Main) {
-                    speak(prevChapter.content, book, prevChapter)
+                    speak(prevChapter.content, freshBook, prevChapter)
                 }
             } else {
                 withContext(Dispatchers.Main) {
-                    speak(currentChapter.content, book, currentChapter, startFromParagraphIndex = -1)
+                    speak(currentChapter.content, freshBook, currentChapter, startFromParagraphIndex = -1)
                 }
             }
         }
@@ -1564,8 +1573,7 @@ class TtsPlaybackManager(
         if (abandonFocus) {
             audioFocusHelper.abandonFocus()
         }
-        showTtsNotification()
-        saveTtsProgress()
+        saveTtsProgress(notify = true)
         loadResumableTtsSession()
 
         // Persistent timer handling:
@@ -1608,6 +1616,26 @@ class TtsPlaybackManager(
     }
 
     fun stopTts() {
+        // Persist final chapter & paragraph BEFORE clearing TTS state so returning to the app
+        // stays right where listening stopped instead of jumping back to an earlier chapter.
+        val finalBook = ttsPlayingBook
+        val finalChapter = ttsPlayingChapter
+        val finalPara = (ttsActiveParagraphIndex ?: 0).coerceAtLeast(0)
+        if (finalBook != null && finalChapter != null) {
+            prefs.edit()
+                .putInt("progress_para_${finalBook.id}_${finalChapter.id}", finalPara)
+                .putString("progress_chapter_${finalBook.id}", finalChapter.id)
+                .putLong("progress_at_${finalBook.id}", System.currentTimeMillis())
+                .putString("active_reading_book_id", finalBook.id)
+                .putString("active_reading_chapter_id", finalChapter.id)
+                .putInt("active_reading_para_index", finalPara)
+                .apply()
+            coroutineScope.launch(Dispatchers.IO) {
+                saveBookPosition(finalBook.id, finalChapter)
+            }
+            runCatching { com.example.background.ContinueReadingWidget.refresh(application) }
+        }
+
         ttsIsPlaying = false
         ttsIsPaused = false
         TtsPlaybackService.updateWakeLock(false)
@@ -1644,22 +1672,29 @@ class TtsPlaybackManager(
         TtsPlaybackService.stop(application)
     }
 
-    fun saveTtsProgress() {
+    fun saveTtsProgress(notify: Boolean = true) {
         val book = ttsPlayingBook ?: return
         val chapter = ttsPlayingChapter ?: return
         val para = ttsActiveParagraphIndex ?: -1
+        val clampedPara = para.coerceAtLeast(0)
+        val prevActiveChapter = prefs.getString("active_reading_chapter_id", null)
+
         prefs.edit()
             .putString("tts_resume_book_id", book.id)
             .putString("tts_resume_chapter_id", chapter.id)
             .putInt("tts_resume_para", para)
             .putBoolean("tts_was_playing", ttsIsPlaying)
-            .apply()
-
-        prefs.edit()
-            .putInt("progress_para_${book.id}_${chapter.id}", if (para < 0) 0 else para)
+            .putInt("progress_para_${book.id}_${chapter.id}", clampedPara)
             .putString("progress_chapter_${book.id}", chapter.id)
             .putLong("progress_at_${book.id}", System.currentTimeMillis()) // listening counts as reading
+            .putString("active_reading_book_id", book.id)
+            .putString("active_reading_chapter_id", chapter.id)
+            .putInt("active_reading_para_index", clampedPara)
             .apply()
+
+        if (prevActiveChapter != chapter.id) {
+            runCatching { com.example.background.ContinueReadingWidget.refresh(application) }
+        }
 
         if (lastSavedPositionChapterId != chapter.id) {
             lastSavedPositionChapterId = chapter.id
@@ -1668,7 +1703,9 @@ class TtsPlaybackManager(
             }
         }
 
-        showTtsNotification()
+        if (notify) {
+            showTtsNotification()
+        }
     }
 
     fun clearTtsProgress() {

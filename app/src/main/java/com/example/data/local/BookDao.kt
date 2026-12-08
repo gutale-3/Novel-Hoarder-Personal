@@ -97,6 +97,12 @@ interface BookDao {
     @Query("DELETE FROM chapter_recaps WHERE bookId = :bookId")
     suspend fun deleteRecapsByBookId(bookId: String)
 
+    @Query("DELETE FROM replacement_rules WHERE bookId = :bookId")
+    suspend fun deleteReplacementRulesByBookId(bookId: String)
+
+    @Query("DELETE FROM chapter_history WHERE bookId = :bookId")
+    suspend fun deleteChapterHistoryByBookId(bookId: String)
+
     @Transaction
     suspend fun deleteBookFully(bookId: String) {
         deleteBookById(bookId)
@@ -105,6 +111,9 @@ interface BookDao {
         deleteBookmarksByBookId(bookId)
         deletePolishedChaptersByBookId(bookId)
         deleteRecapsByBookId(bookId)
+        deleteReadingSessionsForBook(bookId)
+        deleteReplacementRulesByBookId(bookId)
+        deleteChapterHistoryByBookId(bookId)
     }
 
     @Query("DELETE FROM books WHERE isDeleted = 1")

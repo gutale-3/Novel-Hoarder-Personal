@@ -74,6 +74,9 @@ class CrashActivity : ComponentActivity() {
                                 .edit()
                                 .remove("reading_book_id")
                                 .remove("reading_chapter_id")
+                                .remove("active_reading_book_id")
+                                .remove("active_reading_chapter_id")
+                                .remove("active_reading_para_index")
                                 .apply()
                         } catch (_: Exception) {}
                         val restartIntent = Intent(this, MainActivity::class.java).apply {

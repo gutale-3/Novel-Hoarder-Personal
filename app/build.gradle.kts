@@ -38,9 +38,9 @@ android {
       // CI restores the persistent key from a secret into SIGNING_KEYSTORE_PATH; one key across
       // builds is what lets a new APK install over the old one as an update.
       storeFile = file(System.getenv("SIGNING_KEYSTORE_PATH") ?: "${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
+      storePassword = System.getenv("SIGNING_STORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
+      keyAlias = System.getenv("SIGNING_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "androiddebugkey"
+      keyPassword = System.getenv("SIGNING_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
     }
   }
 
@@ -116,7 +116,6 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   implementation("androidx.work:work-runtime-ktx:2.9.1")
-  implementation("com.google.code.gson:gson:2.11.0")
   implementation(libs.coil.compose)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
