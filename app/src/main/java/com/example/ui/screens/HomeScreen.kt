@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.*
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
@@ -42,18 +43,12 @@ fun HomeScreen(
     onOpenBook: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val books by viewModel.repository.allBooks.collectAsStateWithLifecycle(emptyList())
-    val totalBooksCount by viewModel.totalBooks.collectAsStateWithLifecycle(0)
-    val totalChaptersCount by viewModel.totalChapters.collectAsStateWithLifecycle(0)
-    val bookStatsMap by viewModel.allBookStatsMap.collectAsStateWithLifecycle()
-
-    val totalDownloadedChapters = remember(bookStatsMap) {
-        bookStatsMap.values.sumOf { it.downloadedCount }
-    }
-    val offlineSyncPercent = remember(totalChaptersCount, totalDownloadedChapters) {
-        if (totalChaptersCount <= 0) 100
-        else ((totalDownloadedChapters.toFloat() / totalChaptersCount.toFloat()) * 100f).toInt().coerceIn(0, 100)
-    }
+    val books by viewModel.repository.allBooks.collectAsState(emptyList())
+    val totalBooksCount by viewModel.totalBooks.collectAsState(0)
+    val totalChaptersCount by viewModel.totalChapters.collectAsState(0)
+    val bookStatsMap by viewModel.allBookStatsMap.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val recent = remember(books, bookStatsMap) { books.sortedByDescending { LibraryPrefs.lastReadAt(context, it.id) } }
 
     LazyColumn(
         modifier = modifier
@@ -61,239 +56,92 @@ fun HomeScreen(
             .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp + com.example.ui.components.LocalPlayerOverlayPadding.current)
     ) {
-        // 1. Offline Mode Indicator
         item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .background(Color(0xFF34D399), RoundedCornerShape(50))
-                )
+            com.example.ui.components.InterruptedDownloadCard(viewModel.scraping, onResumed = onNavigateToScrape)
+        }
+
+        item {
+            com.example.ui.components.CrashReportCard()
+        }
+
+        // Reading streak at a glance (details in Reading Stats)
+        if (viewModel.settings.enableReadingStats &&
+            (viewModel.stats.currentStreakDays > 0 || viewModel.stats.todayReadingSeconds >= 60)
+        ) {
+            item {
+                val streak = viewModel.stats.currentStreakDays
+                val todayMin = (viewModel.stats.todayReadingSeconds / 60).toInt()
                 Text(
-                    text = "OFFLINE MODE ACTIVE",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        color = Color(0xFF34D399),
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.5.sp
-                    )
+                    buildString {
+                        if (streak > 0) append("🔥 $streak-day streak")
+                        if (streak > 0 && todayMin > 0) append("  ·  ")
+                        if (todayMin > 0) append("$todayMin min today")
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }
 
-        // 2. Hero Section / Immersive Storage Card
         item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(200.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                Color(0xFF1B1D2F),
-                                Color(0xFF0F101A)
-                            )
-                        )
-                    )
-                    .border(
-                        BorderStroke(
-                            1.5.dp,
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    Color(0xFFFFE885).copy(alpha = 0.6f),
-                                    Color(0xFFD4AF37).copy(alpha = 0.2f),
-                                    Color(0xFFFFE885).copy(alpha = 0.5f)
-                                )
-                            )
-                        ),
-                        RoundedCornerShape(28.dp)
-                    )
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
+            com.example.ui.components.AppUpdateCard(alwaysShow = false)
+        }
+
+        // Continue reading: the novel you were last in, one tap away.
+        recent.firstOrNull()?.takeIf { LibraryPrefs.lastReadAt(context, it.id) > 0 }?.let { last ->
+            item {
+                val progress = com.example.util.ReadingProgress.of(last, bookStatsMap[last.id])
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable { onOpenBook(last.id) },
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = "NOVEL HOARDER",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 2.sp,
-                                    color = Color(0xFFFFD700)
-                                ),
-                                modifier = Modifier.testTag("app_hero_title")
-                            )
-                            Text(
-                                text = "OFFLINE VAULT",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Normal,
-                                    letterSpacing = 1.sp,
-                                    color = Color(0xFFD0E4FF).copy(alpha = 0.85f)
-                                ),
-                                modifier = Modifier.padding(top = 2.dp)
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val cover: Any? = last.coverLocalPath?.takeIf { it.isNotEmpty() && File(it).exists() }?.let { File(it) }
+                            ?: last.coverUrl?.takeIf { it.isNotEmpty() }
+                        if (cover != null) {
+                            AsyncImage(
+                                model = cover, contentDescription = null,
+                                modifier = Modifier.size(width = 60.dp, height = 84.dp).clip(RoundedCornerShape(10.dp)),
+                                contentScale = ContentScale.Crop
                             )
                         }
-                        Icon(
-                            painter = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                            contentDescription = "App logo",
-                            tint = Color.Unspecified,
-                            modifier = Modifier.size(56.dp)
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Offline Database",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                color = Color(0xFFB0B4C0),
-                                fontWeight = FontWeight.Medium,
-                                letterSpacing = 0.5.sp
-                            )
-                        )
-                        Row(
-                            verticalAlignment = Alignment.Bottom,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        ) {
+                        Column(Modifier.weight(1f).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "$offlineSyncPercent",
-                                style = MaterialTheme.typography.displayMedium.copy(
-                                    fontWeight = FontWeight.Light,
-                                    color = Color.White
-                                )
+                                "Continue reading", style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
                             )
                             Text(
-                                text = "%",
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    color = Color(0xFFFFD700),
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                modifier = Modifier.padding(bottom = 8.dp, start = 2.dp)
+                                last.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 2, overflow = TextOverflow.Ellipsis
                             )
-                            Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = if (totalChaptersCount > 0) {
-                                    "$totalDownloadedChapters / $totalChaptersCount Chapters Offline"
-                                } else {
-                                    "Ready for Offline Storage"
-                                },
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    color = Color(0xFFB0B4C0)
-                                ),
-                                modifier = Modifier.padding(bottom = 8.dp)
+                                progress.label, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                            LinearProgressIndicator(
+                                progress = { progress.fraction },
+                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
                             )
                         }
-
-                        // Real offline coverage progress bar
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(Color(0xFF2D2F31))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth((offlineSyncPercent / 100f).coerceIn(0f, 1f))
-                                    .background(Color(0xFFFFD700))
-                            )
+                        FilledIconButton(onClick = { onOpenBook(last.id) }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Continue reading ${last.title}")
                         }
                     }
                 }
             }
         }
 
-        // 3. Statistics Cards (Horizontal, Theme-Aware)
+        // Library at a glance
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Book Count Card
-                Card(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(96.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant
-                    ),
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Saved Novels",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.Medium
-                            )
-                        )
-                        Text(
-                            text = "$totalBooksCount",
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        )
-                    }
-                }
-
-                // Chapter Count Card
-                Card(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(96.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant
-                    ),
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Total Chapters",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.Medium
-                            )
-                        )
-                        Text(
-                            text = "$totalChaptersCount",
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        )
-                    }
-                }
-            }
+            Text(
+                "$totalBooksCount novels · $totalChaptersCount chapters saved",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         // Quick Actions Row
@@ -339,89 +187,6 @@ fun HomeScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Open Library", fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        // Continue Listening Card
-        if (viewModel.hasResumableSession) {
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { viewModel.progress.resumeLastSession() }
-                        .testTag("home_continue_listening_card"),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                    ),
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        // Play Icon Button
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = "Play",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "CONTINUE LISTENING",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 1.sp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = viewModel.resumeBookName,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = viewModel.resumeChapterTitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        // Close button to clear progress
-                        IconButton(
-                            onClick = {
-                                viewModel.progress.clearTtsProgress()
-                                viewModel.progress.loadResumableTtsSession()
-                            },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Clear session",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -482,10 +247,10 @@ fun HomeScreen(
                 }
             }
         } else {
-            items(books.take(5)) { book ->
+            items(recent.take(5), key = { it.id }) { book ->
                 RecentBookRow(
                     book = book,
-                    unreadCount = bookStatsMap[book.id]?.unreadCount ?: 0,
+                    stats = bookStatsMap[book.id],
                     onClick = { onOpenBook(book.id) }
                 )
             }
@@ -496,16 +261,11 @@ fun HomeScreen(
 @Composable
 fun RecentBookRow(
     book: BookEntity,
-    unreadCount: Int,
+    stats: com.example.data.local.BookStats?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val readChapters = (book.totalChapters - unreadCount).coerceAtLeast(0)
-    val progressPercent = if (book.totalChapters > 0) {
-        (readChapters.toFloat() / book.totalChapters * 100).toInt().coerceIn(0, 100)
-    } else {
-        0
-    }
+    val progress = remember(book, stats) { com.example.util.ReadingProgress.of(book, stats) }
 
     Card(
         modifier = modifier
@@ -521,7 +281,7 @@ fun RecentBookRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Elegant Cover Image with text fallback
@@ -531,7 +291,7 @@ fun RecentBookRow(
                     model = File(book.coverLocalPath!!),
                     contentDescription = "${book.title} Cover",
                     modifier = Modifier
-                        .size(width = 52.dp, height = 72.dp)
+                        .size(width = 42.dp, height = 58.dp)
                         .clip(RoundedCornerShape(10.dp)),
                     contentScale = ContentScale.Crop
                 )
@@ -540,14 +300,14 @@ fun RecentBookRow(
                     model = book.coverUrl,
                     contentDescription = "${book.title} Cover",
                     modifier = Modifier
-                        .size(width = 52.dp, height = 72.dp)
+                        .size(width = 42.dp, height = 58.dp)
                         .clip(RoundedCornerShape(10.dp)),
                     contentScale = ContentScale.Crop
                 )
             } else {
                 Box(
                     modifier = Modifier
-                        .size(width = 52.dp, height = 72.dp)
+                        .size(width = 42.dp, height = 58.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(
                             Brush.linearGradient(
@@ -585,41 +345,14 @@ fun RecentBookRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Author: ${book.author}",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    text = progress.label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (progress.caughtUp) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
                 )
-                
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "$progressPercent% Read",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    )
-                    Text(
-                        text = "$readChapters/${book.totalChapters} Chs",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                        )
-                    )
-                }
-                
                 LinearProgressIndicator(
-                    progress = if (book.totalChapters > 0) readChapters.toFloat() / book.totalChapters else 0f,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp)),
-                    color = MaterialTheme.colorScheme.primary,
+                    progress = { progress.fraction },
+                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
                     trackColor = MaterialTheme.colorScheme.outlineVariant
                 )
             }

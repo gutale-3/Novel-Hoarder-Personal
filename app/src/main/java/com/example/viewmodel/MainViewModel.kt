@@ -256,7 +256,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         container.aiFeatures.aggressiveCleanProvider = { container.scraping.aggressiveClean }
         container.library.scheduleChapterUpdatesCheck()
-        container.tts.onSpeakStarted = { isTtsPlayerBarMinimized = false }
+        // The player stays the size the user left it (small by default) instead of
+        // jumping open over the page each time playback starts.
     }
 
     // --- Stats state (Optimized Reactive Flows) ---
@@ -287,7 +288,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun purgeReadChaptersContent() = com.example.util.StorageMaintenanceManager.purgeReadChaptersContent(repository)
 
     // --- TTS Minimize State ---
-    var isTtsPlayerBarMinimized by mutableStateOf(false)
+    var isTtsPlayerBarMinimized by mutableStateOf(true)
 
     // --- Text To Speech (TTS) System ---
     var isTtsReady: Boolean
@@ -387,7 +388,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val discoveryError: String get() = aiFeatures.discoveryError
 
     // --- Chapter Recap ---
-    suspend fun getChapterRecap(chapter: ChapterEntity, force: Boolean = false): String? {
+    suspend fun getChapterRecap(passed: ChapterEntity, force: Boolean = false): String? {
+        // Always summarise the stored text (list rows in the reader carry no text).
+        val chapter = repository.getChapter(passed.id) ?: passed
         if (!force) {
             val cached = repository.getChapterRecap(chapter.id)
             if (cached != null) return cached.summary
@@ -395,9 +398,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         _chapterRecapLoading.update { it + (chapter.id to true) }
         try {
-            val provider = aiRegistry.localProvider
+            val provider = aiRegistry.best()
             if (!provider.isAvailable()) {
-                return "No on-device model installed. Import one in Settings → On-device AI."
+                return "No AI set up yet. Add a free Gemini key or import an on-device model in Settings → AI."
             }
 
             val basePrompt = settings.recapPrompt.ifBlank {
@@ -410,7 +413,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 Chapter Title: ${chapter.title}
                 
                 Chapter Content:
-                ${chapter.content.take(3000)}
+                ${recapExcerpt(chapter.content)}
             """.trimIndent()
 
             val response = provider.generate(prompt, jsonMode = false)
@@ -434,12 +437,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return null
     }
 
+    /** The start and, most importantly, the end of the chapter (where "previously" left off). */
+    private fun recapExcerpt(text: String): String =
+        if (text.length <= 6000) text else text.take(2000) + "\n…\n" + text.takeLast(4000)
+
     // --- Ask About Selection ---
     suspend fun askAboutSelection(selection: String, question: String): String {
         try {
-            val provider = aiRegistry.localProvider
+            val provider = aiRegistry.best()
             if (!provider.isAvailable()) {
-                return "No on-device model installed. Import one in Settings → On-device AI."
+                return "No AI set up yet. Add a free Gemini key or import an on-device model in Settings → AI."
             }
 
             val prompt = """

@@ -7,6 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -37,7 +38,9 @@ fun ReaderTopBar(
     onOpenTapZones: () -> Unit,
     onOpenSourceMigration: () -> Unit,
     onOpenTags: () -> Unit = {},
-    onOpenRevisionHistory: () -> Unit = {}
+    onOpenRevisionHistory: () -> Unit = {},
+    onOpenPolish: () -> Unit = {},
+    polishActive: Boolean = false
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -61,7 +64,7 @@ fun ReaderTopBar(
                         val activeTags = viewModel.chapterTags.getTagsForChapter(activeChapter.id)
                         val tagSnippet = if (activeTags.isNotEmpty()) " ${activeTags.joinToString("") { it.icon }}" else ""
                         Text(
-                            text = "${activeChapter.title}$tagSnippet",
+                            text = "${com.example.viewmodel.ChapterNumbering.label(context, activeChapter)}$tagSnippet",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall.copy(
@@ -123,6 +126,15 @@ fun ReaderTopBar(
                         Icons.Default.RecordVoiceOver
                     }
                     Icon(imageVector = icon, contentDescription = if (isCurrentChapterPlaying) "Pause narration" else "Listen to Chapter")
+                }
+
+                // AI polish (lit when this novel shows polished text)
+                IconButton(onClick = onOpenPolish) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = "Polish translation",
+                        tint = if (polishActive) MaterialTheme.colorScheme.primary else barContentColor.copy(alpha = 0.7f)
+                    )
                 }
 
                 // Open TOC drawer (Always visible)
@@ -190,6 +202,35 @@ fun ReaderTopBar(
                         expanded = showMenu,
                         onDismissRequest = { showMenu = false }
                     ) {
+                        var brightnessSwipe by remember { mutableStateOf(ReaderBrightness.swipeEnabled(context)) }
+                        DropdownMenuItem(
+                            text = { Text(if (brightnessSwipe) "Brightness swipe (left edge): On" else "Brightness swipe (left edge): Off") },
+                            leadingIcon = { Icon(Icons.Default.BrightnessMedium, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                            onClick = {
+                                brightnessSwipe = !brightnessSwipe
+                                ReaderBrightness.setSwipeEnabled(context, brightnessSwipe)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Mark earlier chapters read") },
+                            leadingIcon = { Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                            onClick = {
+                                showMenu = false
+                                val ch = activeChapter
+                                val bk = bookState
+                                if (ch != null && bk != null) {
+                                    com.example.NovelHoarderApp.getContainer(context.applicationContext as android.app.Application)
+                                        .appScope.launch {
+                                            val n = viewModel.repository.markChaptersReadBefore(bk.id, ch.chapterNumber)
+                                            viewModel.repository.getBook(bk.id)?.let {
+                                                viewModel.repository.updateBook(it.copy(lastReadChapterNumber = maxOf(it.lastReadChapterNumber, ch.chapterNumber)))
+                                            }
+                                            android.widget.Toast.makeText(context, "Marked $n earlier chapters read", android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                }
+                            }
+                        )
+
                         DropdownMenuItem(
                             text = { Text("Milestone Tags") },
                             leadingIcon = { Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) },

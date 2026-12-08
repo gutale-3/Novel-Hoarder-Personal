@@ -38,6 +38,24 @@ class NovelRepository(private val bookDao: BookDao) {
 
     suspend fun getChapters(bookId: String): List<ChapterEntity> = bookDao.getChaptersForBook(bookId)
 
+    suspend fun getChapterSyncRows(bookId: String): List<ChapterEntity> = bookDao.getChapterSyncRows(bookId)
+    suspend fun setChapterText(id: String, content: String, hash: String, downloadedAt: Long) =
+        bookDao.setChapterText(id, content, hash, downloadedAt)
+
+    /** Hidden and trashed chapters too. */
+    suspend fun getAllChaptersIncludingHidden(bookId: String): List<ChapterEntity> =
+        bookDao.getAllChaptersForBookIncludingHidden(bookId)
+
+    suspend fun getDeletedBooks(): List<BookEntity> = bookDao.getDeletedBooks()
+
+    suspend fun getDeletedChapters(): List<ChapterEntity> = bookDao.getDeletedChapters()
+
+    /** Inserts [chapter] at its chapterNumber, moving that slot and everything after it down one. */
+    suspend fun insertChapterAt(chapter: ChapterEntity) {
+        bookDao.shiftChaptersFrom(chapter.bookId, chapter.chapterNumber)
+        bookDao.insertChapter(chapter)
+    }
+
     fun getArchivedChaptersFlow(bookId: String): Flow<List<ChapterEntity>> = bookDao.getArchivedChaptersForBookFlow(bookId)
 
     suspend fun getArchivedChapters(bookId: String): List<ChapterEntity> = bookDao.getArchivedChaptersForBook(bookId)
@@ -46,7 +64,15 @@ class NovelRepository(private val bookDao: BookDao) {
 
     fun getChapterFlow(id: String): Flow<ChapterEntity?> = bookDao.getChapterByIdFlow(id)
 
+    /** Light chapter lists for display (no text); see BookDao.getChapterOutlineFlow. */
+    fun getChapterOutlineFlow(bookId: String): Flow<List<ChapterEntity>> = bookDao.getChapterOutlineFlow(bookId)
+    fun getArchivedChapterOutlineFlow(bookId: String): Flow<List<ChapterEntity>> = bookDao.getArchivedChapterOutlineFlow(bookId)
+
     suspend fun insertChapter(chapter: ChapterEntity) = bookDao.insertChapter(chapter)
+
+    suspend fun updateChapterTitle(id: String, title: String) = bookDao.updateChapterTitle(id, title)
+
+    suspend fun updateChapterNumber(id: String, number: Int) = bookDao.updateChapterNumber(id, number)
 
     suspend fun insertChapters(chapters: List<ChapterEntity>) = bookDao.insertChapters(chapters)
 
@@ -113,6 +139,10 @@ class NovelRepository(private val bookDao: BookDao) {
         }
     }
 
+    /** "I've read everything up to here": marks every earlier chapter read. Returns how many changed. */
+    suspend fun markChaptersReadBefore(bookId: String, number: Int): Int =
+        bookDao.markChaptersReadBefore(bookId, number, System.currentTimeMillis())
+
     suspend fun updateChapterReadStatus(chapterId: String, isRead: Boolean, readAt: Long? = if (isRead) System.currentTimeMillis() else null) = bookDao.updateChapterReadStatus(chapterId, isRead, readAt)
 
     suspend fun updateChaptersReadStatus(chapterIds: List<String>, isRead: Boolean, readAt: Long? = if (isRead) System.currentTimeMillis() else null) = bookDao.updateChaptersReadStatus(chapterIds, isRead, readAt)
@@ -136,8 +166,9 @@ class NovelRepository(private val bookDao: BookDao) {
     suspend fun deleteChapters(ids: List<String>) = bookDao.deleteChaptersByIds(ids)
 
     // Trash management
+    /** Also removes trashed novels' bookmarks, recaps, glossaries and polished copies. */
     suspend fun emptyTrash() {
-        bookDao.permanentlyDeleteAllDeletedBooks()
+        for (book in bookDao.getDeletedBooks()) bookDao.deleteBookFully(book.id)
         bookDao.permanentlyDeleteAllDeletedChapters()
     }
 
@@ -148,6 +179,10 @@ class NovelRepository(private val bookDao: BookDao) {
     fun getDownloadedChapterCountFlow(bookId: String): Flow<Int> = bookDao.getDownloadedChapterCountFlow(bookId)
 
     suspend fun getPendingChapters(bookId: String, limit: Int): List<ChapterEntity> = bookDao.getPendingChapters(bookId, limit)
+
+    suspend fun getPendingVisibleChapters(bookId: String, limit: Int): List<ChapterEntity> = bookDao.getPendingVisibleChapters(bookId, limit)
+
+    suspend fun getPendingVisibleCount(bookId: String): Int = bookDao.getPendingVisibleCount(bookId)
 
     suspend fun getNextPendingChapter(bookId: String, afterNumber: Int): ChapterEntity? = bookDao.getNextPendingChapter(bookId, afterNumber)
 
@@ -198,33 +233,9 @@ class NovelRepository(private val bookDao: BookDao) {
     // --- Bulk Backup Helpers ---
     suspend fun getAllBookmarks(): List<BookmarkEntity> = bookDao.getAllBookmarks()
     suspend fun getAllGlossaries(): List<GlossaryEntity> = bookDao.getAllGlossaries()
-    suspend fun getAllPolishedChapters(): List<PolishedChapterEntity> = bookDao.getAllPolishedChapters()
-    suspend fun getAllChapterRecaps(): List<ChapterRecapEntity> = bookDao.getAllChapterRecaps()
-    suspend fun getAllChapterHistories(): List<ChapterHistoryEntity> = bookDao.getAllChapterHistories()
     suspend fun insertBooks(books: List<BookEntity>) = bookDao.insertBooks(books)
     suspend fun insertGlossaries(glossaries: List<GlossaryEntity>) = bookDao.insertGlossaries(glossaries)
     suspend fun insertBookmarks(bookmarks: List<BookmarkEntity>) = bookDao.insertBookmarks(bookmarks)
-    suspend fun restoreFullBackupData(
-        books: List<BookEntity>,
-        chapters: List<ChapterEntity>,
-        bookmarks: List<BookmarkEntity>,
-        glossaries: List<GlossaryEntity>,
-        sessions: List<ReadingSessionEntity>,
-        rules: List<TextReplacementRuleEntity>,
-        polishedChapters: List<PolishedChapterEntity> = emptyList(),
-        chapterRecaps: List<ChapterRecapEntity> = emptyList(),
-        chapterHistories: List<ChapterHistoryEntity> = emptyList()
-    ) = bookDao.restoreFullBackupData(
-        books = books,
-        chapters = chapters,
-        bookmarks = bookmarks,
-        glossaries = glossaries,
-        sessions = sessions,
-        rules = rules,
-        polishedChapters = polishedChapters,
-        chapterRecaps = chapterRecaps,
-        chapterHistories = chapterHistories
-    )
 
     // --- Reading Sessions & Stats ---
     suspend fun recordReadingSession(bookId: String, chapterId: String, durationSeconds: Long, wordsRead: Int) {

@@ -20,6 +20,7 @@ import com.example.data.scraper.SourceManager
 import com.example.ui.CrashActivity
 import com.example.viewmodel.*
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import java.io.File
@@ -50,6 +51,14 @@ class AppContainer(val application: Application) {
             pluginManager = pluginManager,
             manualCapture = manualCapture
         )
+    }
+
+    val cloudSync by lazy { com.example.data.sync.CloudSync(application, repository) }
+    val novelSearch by lazy { com.example.data.scraper.NovelSearch(application, pluginManager) }
+    val sourceFallback by lazy { com.example.data.scraper.SourceFallback(application, novelSearch) }
+
+    val polisher by lazy {
+        com.example.data.ai.ChapterPolisher(application, repository, aiRegistry.geminiProvider)
     }
 
     val aiFeatures by lazy {
@@ -98,8 +107,28 @@ class NovelHoarderApp : Application() {
         instance = this
         setupCrashHandler()
         container = AppContainer(this)
+        container.appScope.launch {
+            // Picks up site fixes pushed to the GitHub repo without needing a new app build.
+            runCatching { container.pluginManager.updateFromRemoteIfDue() }
+                .onFailure { Log.w("NovelHoarderApp", "Remote plugin update failed", it) }
+            com.example.util.AppUpdater.checkIfDue(this@NovelHoarderApp)
+        }
         try {
             com.example.background.ChapterUpdateWorker.schedulePeriodicUpdates(this)
+            com.example.background.AutoBackupWorker.schedule(this)
+            com.example.background.DownloadQueue.schedule(this)
+            com.example.background.SiteHealthWorker.schedule(this)
+            com.example.background.ChapterAlerts.scheduleDigest(this)
+            com.example.background.TextSyncWorker.schedule(this)
+            com.example.viewmodel.AutoShelves.start(this, container.repository, container.appScope)
+            // One-time: undo pauses left on Tomato by the false "security check" prompts of builds 17–23.
+            getSharedPreferences("novel_hoarder_prefs", MODE_PRIVATE).let { p ->
+                if (!p.getBoolean("tomato_false_check_cleared", false)) {
+                    com.example.data.scraper.DownloadQuota.get(this)
+                        .clearChallenge(com.example.data.scraper.SourceKeys.TOMATO)
+                    p.edit().putBoolean("tomato_false_check_cleared", true).apply()
+                }
+            }
         } catch (t: Throwable) {
             Log.e("NovelHoarderApp", "Failed to schedule background chapter updates", t)
         }
@@ -111,10 +140,12 @@ class NovelHoarderApp : Application() {
             try {
                 Log.e("NovelHoarderCrash", "Uncaught exception on thread: ${thread.name}", throwable)
                 val stackTrace = throwable.stackTraceToString()
-                try {
-                    val crashFile = File(filesDir, "last_crash.txt")
-                    crashFile.writeText(stackTrace)
-                } catch (_: Throwable) {}
+                com.example.util.CrashReports.save(
+                    this,
+                    com.example.util.CrashReports.build(
+                        thread.name, throwable.message ?: throwable.javaClass.simpleName, stackTrace
+                    )
+                )
 
                 val intent = Intent(applicationContext, CrashActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK

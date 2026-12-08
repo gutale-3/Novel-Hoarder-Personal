@@ -43,7 +43,7 @@ data class ChapterGroup(
 object ChapterSubdivisionHelper {
 
     private val VOLUME_KEYWORD_REGEX = Regex(
-        "(?i)(?:^|[\\[(]|\\b)(?:volume|vol\\.?|book|arc)\\s*(\\d+|[ivxlcdm]+)(?:[:\\s\\-\\].)]*|$)"
+        "(?i)(?:^|[\\[(]|\\b)(?:volume|vol\\.?|book|arc)\\s*(\\d+|[ivxlcdm]+)\\b(?:[:\\s\\-\\].)]*|$)"
     )
 
     private val CHAPTER_NUM_REGEX = Regex(
@@ -249,13 +249,7 @@ object ChapterSubdivisionHelper {
         val colonIdx = title.indexOf(':')
         if (colonIdx != -1 && colonIdx < 30) {
             val prefix = title.substring(0, colonIdx).trim()
-            val hasVolumePrefix = prefix.contains("vol", ignoreCase = true) ||
-                prefix.contains("volume", ignoreCase = true) ||
-                prefix.contains("book", ignoreCase = true)
-            val hasChapterSuffix = prefix.contains("chapter", ignoreCase = true) ||
-                prefix.contains("ch.", ignoreCase = true) ||
-                Regex("""\bch\s*\d+""", RegexOption.IGNORE_CASE).containsMatchIn(prefix)
-            if (hasVolumePrefix && !hasChapterSuffix) {
+            if (prefix.contains("vol", ignoreCase = true) || prefix.contains("volume", ignoreCase = true) || prefix.contains("book", ignoreCase = true)) {
                 return prefix
             }
         }

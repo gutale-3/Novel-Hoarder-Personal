@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.ChapterEntity
 import com.example.viewmodel.MainViewModel
+import com.example.viewmodel.DuplicateChapters
 import com.example.util.ChapterGroup
 import com.example.util.ChapterSubdivisionHelper
 import com.example.util.TocSubdivisionMode
@@ -56,7 +57,52 @@ fun ReaderDrawerContent(
     var chapterSubTab by remember { mutableIntStateOf(0) } // 0 = Active, 1 = Archived
     var isMultiSelectMode by remember { mutableStateOf(false) }
     var selectedChapters by remember { mutableStateOf(setOf<String>()) }
+    var expandedHiddenRuns by remember { mutableStateOf(setOf<String>()) }
     var chapterForTagging by remember { mutableStateOf<ChapterEntity?>(null) }
+    var duplicateGroups by remember { mutableStateOf<List<List<ChapterEntity>>>(emptyList()) }
+    var showDuplicates by remember { mutableStateOf(false) }
+    var showStructure by remember { mutableStateOf(false) }
+    var showQuality by remember { mutableStateOf(false) }
+    if (showQuality) {
+        val qualityBook by remember(bookId) { viewModel.repository.getBookFlow(bookId) }.collectAsState(null)
+        qualityBook?.let { ChapterQualityDialog(it) { showQuality = false } }
+    }
+    if (showStructure) ChapterStructureDialog(bookId, viewModel) { showStructure = false }
+    if (showDuplicates) {
+        val extras = duplicateGroups.sumOf { it.size - 1 }
+        AlertDialog(
+            onDismissRequest = { showDuplicates = false },
+            title = { Text("Remove $extras duplicate chapter${if (extras == 1) "" else "s"}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "For each chapter saved twice, the copy you've read (or the older one) is kept and the " +
+                            "others go to the Trash, where you can restore them.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    duplicateGroups.take(8).forEach { g ->
+                        Text("• ${g.first().title} ×${g.size}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (duplicateGroups.size > 8) Text("…and ${duplicateGroups.size - 8} more", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDuplicates = false
+                    val groups = duplicateGroups
+                    scope.launch {
+                        for (g in groups) {
+                            val keep = g.first()
+                            if (!keep.isRead && g.any { it.isRead }) viewModel.repository.updateChapterReadStatus(keep.id, true)
+                        }
+                        viewModel.repository.softDeleteChapters(groups.flatMap { it.drop(1) }.map { it.id })
+                        android.widget.Toast.makeText(context, "Moved $extras duplicates to the Trash", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { showDuplicates = false }) { Text("Cancel") } }
+        )
+    }
 
     var subdivisionMode by remember(bookId) {
         mutableStateOf(TocSubdivisionMode.fromCode(viewModel.settings.getBookTocSubdivisionMode(bookId)))
@@ -263,26 +309,76 @@ fun ReaderDrawerContent(
                             Icon(imageVector = Icons.Default.Close, contentDescription = "Cancel Multi-select")
                         }
                     } else {
-                        IconButton(onClick = onOpenAddChapterDialog) {
-                            Icon(imageVector = Icons.Default.PostAdd, contentDescription = "Add Single Chapter", tint = MaterialTheme.colorScheme.primary)
+                        // Select stays visible; the less used tools live in a menu so the row
+                        // never pushes buttons off the edge of the drawer.
+                        FilledTonalButton(
+                            onClick = {
+                                isMultiSelectMode = true
+                                selectedChapters = emptySet()
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
+                        ) {
+                            Icon(imageVector = Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Select", maxLines = 1, softWrap = false)
                         }
-                        IconButton(onClick = onOpenResequenceDialog) {
-                            Icon(imageVector = Icons.Default.List, contentDescription = "Auto-Resequence Chapters", tint = MaterialTheme.colorScheme.primary)
-                        }
-                        IconButton(onClick = onOpenAutoArchiveDialog) {
-                            Icon(imageVector = Icons.Default.Settings, contentDescription = "Auto-Archive Settings", tint = MaterialTheme.colorScheme.primary)
-                        }
-                        IconButton(onClick = onOpenRevisionHistory) {
-                            Icon(imageVector = Icons.Default.History, contentDescription = "Undo & Revision History", tint = MaterialTheme.colorScheme.primary)
-                        }
-                        IconButton(onClick = { showSubdivisionDialog = true }) {
-                            Icon(imageVector = Icons.Default.FolderSpecial, contentDescription = "Subdivide Table of Contents", tint = MaterialTheme.colorScheme.primary)
-                        }
-                        IconButton(onClick = {
-                            isMultiSelectMode = true
-                            selectedChapters = emptySet()
-                        }) {
-                            Icon(imageVector = Icons.Default.EditCalendar, contentDescription = "Enable Multi-select")
+                        Box {
+                            var toolsMenu by remember { mutableStateOf(false) }
+                            IconButton(onClick = { toolsMenu = true }) {
+                                Icon(imageVector = Icons.Default.MoreVert, contentDescription = "Chapter tools")
+                            }
+                            DropdownMenu(expanded = toolsMenu, onDismissRequest = { toolsMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Add a chapter") },
+                                    leadingIcon = { Icon(Icons.Default.PostAdd, null) },
+                                    onClick = { toolsMenu = false; onOpenAddChapterDialog() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Re-number chapters") },
+                                    leadingIcon = { Icon(Icons.Default.List, null) },
+                                    onClick = { toolsMenu = false; onOpenResequenceDialog() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Auto-hide settings") },
+                                    leadingIcon = { Icon(Icons.Default.Settings, null) },
+                                    onClick = { toolsMenu = false; onOpenAutoArchiveDialog() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Undo & history") },
+                                    leadingIcon = { Icon(Icons.Default.History, null) },
+                                    onClick = { toolsMenu = false; onOpenRevisionHistory() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Fix chapter order & numbering") },
+                                    leadingIcon = { Icon(Icons.Default.FormatListNumbered, null) },
+                                    onClick = { toolsMenu = false; showStructure = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Check chapter problems") },
+                                    leadingIcon = { Icon(Icons.Default.FactCheck, null) },
+                                    onClick = { toolsMenu = false; showQuality = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Remove duplicate chapters") },
+                                    leadingIcon = { Icon(Icons.Default.CopyAll, null) },
+                                    onClick = {
+                                        toolsMenu = false
+                                        scope.launch {
+                                            duplicateGroups = DuplicateChapters.find(
+                                                viewModel.repository.getAllChaptersIncludingHidden(bookId)
+                                            )
+                                            if (duplicateGroups.isEmpty()) {
+                                                android.widget.Toast.makeText(context, "No duplicate chapters found", android.widget.Toast.LENGTH_SHORT).show()
+                                            } else showDuplicates = true
+                                        }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Group chapters") },
+                                    leadingIcon = { Icon(Icons.Default.FolderSpecial, null) },
+                                    onClick = { toolsMenu = false; showSubdivisionDialog = true }
+                                )
+                            }
                         }
                     }
                 }
@@ -310,7 +406,7 @@ fun ReaderDrawerContent(
                         isMultiSelectMode = false
                         selectedChapters = emptySet()
                     },
-                    text = { Text("Archived (${archivedChapters.size})", fontSize = 14.sp) }
+                    text = { Text("Hidden (${archivedChapters.size})", fontSize = 14.sp) }
                 )
             }
             
@@ -456,6 +552,44 @@ fun ReaderDrawerContent(
                 }
             }
             
+            if (isMultiSelectMode) {
+                // One-tap selections for the usual clean-ups: chapters already read, and empty
+                // ones (listed but never downloaded, or blanked).
+                val pool = if (chapterSubTab == 0) chapters else archivedChapters
+                Text(
+                    "Tip: hold a chapter, then slide up or down to select everything in between.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item {
+                        AssistChip(
+                            onClick = { selectedChapters = pool.filter { it.isRead }.map { it.id }.toSet() },
+                            label = { Text("Read (${pool.count { it.isRead }})", fontSize = 12.sp) }
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = { selectedChapters = pool.filter { it.content.isBlank() }.map { it.id }.toSet() },
+                            label = { Text("Empty (${pool.count { it.content.isBlank() }})", fontSize = 12.sp) }
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = { selectedChapters = pool.map { it.id }.toSet() },
+                            label = { Text("All", fontSize = 12.sp) }
+                        )
+                    }
+                    item {
+                        AssistChip(onClick = { selectedChapters = emptySet() }, label = { Text("None", fontSize = 12.sp) })
+                    }
+                }
+            }
+
             if (isMultiSelectMode && selectedChapters.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -578,7 +712,7 @@ fun ReaderDrawerContent(
                             ) {
                                 Icon(imageVector = Icons.Default.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(3.dp))
-                                Text("Archive", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("Hide", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                         } else {
                             // Restore in archived tab - has words
@@ -674,11 +808,66 @@ fun ReaderDrawerContent(
                     )
                 }
             } else {
+                val chapterListState = androidx.compose.foundation.lazy.rememberLazyListState()
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    state = chapterListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        // In Select mode: hold a chapter, then slide to select everything you pass.
+                        .dragToSelect(
+                            enabled = isMultiSelectMode,
+                            listState = chapterListState,
+                            orderedKeys = currentList.map { it.id },
+                            selected = selectedChapters,
+                            onSelectionChange = { selectedChapters = it }
+                        ),
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
-                    if (subdivisionMode == TocSubdivisionMode.AS_IS) {
+                    val hiddenInPlace = subdivisionMode == TocSubdivisionMode.AS_IS && chapterSubTab == 0 &&
+                        viewModel.chapterTags.activeTagFilter == null && archivedChapters.isNotEmpty()
+                    if (hiddenInPlace) {
+                        // Hidden chapters stay where they are in the list, folded into one row per
+                        // run ("3 hidden · Ch. 12–14"); tap to look inside and unhide any of them.
+                        hiddenRunSegments(chapters, archivedChapters).forEach { seg ->
+                            if (seg.size == 1 && !seg[0].isArchived) {
+                                val ch = seg[0]
+                                item(key = ch.id) {
+                                    ChapterDrawerRowItem(
+                                        ch = ch,
+                                        isCurrent = ch.id == currentChapterId,
+                                        isSelected = selectedChapters.contains(ch.id),
+                                        isMultiSelectMode = isMultiSelectMode,
+                                        chapterSubTab = chapterSubTab,
+                                        viewModel = viewModel,
+                                        scope = scope,
+                                        onSelectChapter = onSelectChapter,
+                                        onTagChapter = { chapterForTagging = it },
+                                        onToggleSelect = { isChecked ->
+                                            selectedChapters = if (isChecked) selectedChapters + ch.id else selectedChapters - ch.id
+                                        }
+                                    )
+                                }
+                            } else {
+                                val runKey = "hidden_" + seg.first().id
+                                item(key = runKey) {
+                                    HiddenRunRow(
+                                        run = seg,
+                                        expanded = expandedHiddenRuns.contains(runKey),
+                                        onToggle = {
+                                            expandedHiddenRuns = if (expandedHiddenRuns.contains(runKey))
+                                                expandedHiddenRuns - runKey else expandedHiddenRuns + runKey
+                                        },
+                                        onUnhide = { ids -> viewModel.progress.updateChaptersArchiveStatus(ids, false) },
+                                        // The reader skips hidden chapters, so opening one unhides it first.
+                                        onOpen = { id ->
+                                            viewModel.progress.updateChaptersArchiveStatus(listOf(id), false)
+                                            onSelectChapter(id)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    } else if (subdivisionMode == TocSubdivisionMode.AS_IS) {
                         items(currentList, key = { it.id }) { ch ->
                             ChapterDrawerRowItem(
                                 ch = ch,
@@ -1014,7 +1203,7 @@ private fun ChapterDrawerRowItem(
                         }
                 ) {
                     Text(
-                        text = ch.title,
+                        text = com.example.viewmodel.ChapterNumbering.label(androidx.compose.ui.platform.LocalContext.current, ch),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
@@ -1090,4 +1279,71 @@ private fun ChapterDrawerRowItem(
         },
         modifier = modifier.then(Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
     )
+}
+
+/**
+ * Splits the book into display segments in chapter order: a visible chapter on its own, or a run
+ * of consecutive hidden chapters together.
+ */
+private fun hiddenRunSegments(visible: List<ChapterEntity>, hidden: List<ChapterEntity>): List<List<ChapterEntity>> {
+    val all = (visible + hidden).sortedWith(compareBy({ it.chapterNumber }, { it.id }))
+    val out = mutableListOf<MutableList<ChapterEntity>>()
+    for (ch in all) {
+        val last = out.lastOrNull()
+        if (ch.isArchived && last != null && last.first().isArchived) last += ch
+        else out += mutableListOf(ch)
+    }
+    return out
+}
+
+@Composable
+private fun HiddenRunRow(
+    run: List<ChapterEntity>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onUnhide: (List<String>) -> Unit,
+    onOpen: (String) -> Unit
+) {
+    val range = if (run.size == 1) "Ch. ${run.first().chapterNumber}"
+    else "Ch. ${run.first().chapterNumber}–${run.last().chapterNumber}"
+    Surface(
+        onClick = onToggle,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.VisibilityOff,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "${run.size} hidden · $range",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { onUnhide(run.map { it.id }) }) {
+                    Text(if (run.size == 1) "Unhide" else "Unhide all", maxLines = 1, softWrap = false)
+                }
+            }
+            if (expanded) {
+                run.forEach { ch ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        TextButton(onClick = { onOpen(ch.id) }, modifier = Modifier.weight(1f)) {
+                            Text(
+                                ch.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        TextButton(onClick = { onUnhide(listOf(ch.id)) }) { Text("Unhide", maxLines = 1, softWrap = false) }
+                    }
+                }
+            }
+        }
+    }
 }

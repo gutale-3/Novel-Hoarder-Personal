@@ -73,6 +73,10 @@ fun ScrapeScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
         ) {
+        item {
+            com.example.ui.components.InterruptedDownloadCard(viewModel.scraping)
+        }
+
         // Interactive Browser Launcher Card
         item {
             Card(
@@ -486,7 +490,7 @@ fun ScrapeScreen(
                         ) {
                             Icon(imageVector = Icons.Default.Stop, contentDescription = "Stop")
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Stop", fontWeight = FontWeight.Bold)
+                            Text("Stop", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
 
                         if (viewModel.isScrapePaused) {
@@ -503,7 +507,7 @@ fun ScrapeScreen(
                             ) {
                                 Icon(imageVector = Icons.Default.PlayArrow, contentDescription = "Resume")
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Resume", fontWeight = FontWeight.Bold)
+                                Text("Resume", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         } else {
                             Button(
@@ -519,7 +523,7 @@ fun ScrapeScreen(
                             ) {
                                 Icon(imageVector = Icons.Default.Pause, contentDescription = "Pause")
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Pause", fontWeight = FontWeight.Bold)
+                                Text("Pause", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         }
 
@@ -537,7 +541,7 @@ fun ScrapeScreen(
                         ) {
                             Icon(imageVector = Icons.Default.SkipNext, contentDescription = "Skip")
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Skip", fontWeight = FontWeight.Bold)
+                            Text("Skip", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     } else {
                         Button(
@@ -553,7 +557,7 @@ fun ScrapeScreen(
                         ) {
                             Icon(imageVector = Icons.Default.PlayArrow, contentDescription = "Start")
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Start Scraping", fontWeight = FontWeight.Bold)
+                            Text("Start Scraping", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
 
                         Button(
@@ -570,7 +574,7 @@ fun ScrapeScreen(
                         ) {
                             Icon(imageVector = Icons.Default.DeleteOutline, contentDescription = "Clear logs")
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Clear", fontWeight = FontWeight.Bold)
+                            Text("Clear", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -590,7 +594,7 @@ fun ScrapeScreen(
                     ) {
                         Icon(imageVector = Icons.Default.DeleteOutline, contentDescription = "Clear logs")
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Clear Logs", fontWeight = FontWeight.Bold)
+                        Text("Clear Logs", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -631,6 +635,14 @@ fun ScrapeScreen(
                                 )
                             )
                         }
+                    }
+
+                    if (viewModel.scraping.isWaitingForQuota) {
+                        Button(
+                            onClick = { viewModel.scraping.skipQuotaWaitRequested = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) { Text("Continue now", fontWeight = FontWeight.Bold) }
                     }
 
                     LinearProgressIndicator(
@@ -697,470 +709,9 @@ fun ScrapeScreen(
         }
     }
 
-    // --- Dynamic CAPTCHA Solver Webview Dialog ---
-    if (viewModel.showCaptchaDialog) {
-        Dialog(
-            onDismissRequest = { /* Prevent dismiss during captcha verify */ },
-            properties = DialogProperties(
-                dismissOnBackPress = false,
-                dismissOnClickOutside = false,
-                usePlatformDefaultWidth = false
-            )
-        ) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    // Header Bar
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surface)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = "Bypass Verification",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            )
-                            Text(
-                                text = "Solve CAPTCHA / Cloudflare check below.",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            )
-                        }
+    // The security-check window and the manual browser are drawn full screen by MainActivity
+    // (see FullScreenOverlays), so they are no longer hosted here.
 
-                        Button(
-                            onClick = { viewModel.scraping.resumeAfterCaptcha() },
-                            shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary
-                            )
-                        ) {
-                            Text("Resume Scrape", fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    // WebView Embed
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                WebView(ctx).apply {
-                                    WebViewFactory.applySafeDefaults(this, viewModel.defaultUserAgent)
-                                    webViewClient = object : WebViewFactory.SafeWebViewClient(
-                                        onPageFinishedCallback = { _, url ->
-                                            if (url != null) {
-                                                CookieManager.getInstance().flush()
-                                            }
-                                        }
-                                    ) {}
-                                    webChromeClient = WebViewFactory.SafeWebChromeClient()
-                                    loadUrl(viewModel.captchaUrl)
-                                }
-                            },
-                            onRelease = { view ->
-                                WebViewFactory.destroySafely(view)
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    // --- Dynamic Manual Browser Overlay ---
-    if (viewModel.showManualBrowser) {
-        var webViewInstance by remember { mutableStateOf<WebView?>(null) }
-        var currentWebUrl by remember { mutableStateOf(viewModel.manualBrowserUrl) }
-        var isWebLoading by remember { mutableStateOf(false) }
-        var canGoBack by remember { mutableStateOf(false) }
-        var canGoForward by remember { mutableStateOf(false) }
-        val focusManager = LocalFocusManager.current
-
-        // Intercept back presses globally when the manual browser is open
-        BackHandler(enabled = true) {
-            if (canGoBack && webViewInstance?.canGoBack() == true) {
-                webViewInstance?.goBack()
-            } else {
-                viewModel.showManualBrowser = false
-            }
-        }
-
-        DisposableEffect(Unit) {
-            onDispose {
-                try {
-                    WebViewFactory.destroySafely(webViewInstance)
-                    webViewInstance = null
-                } catch (_: Throwable) {}
-            }
-        }
-
-        Dialog(
-            onDismissRequest = { viewModel.showManualBrowser = false },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
-        ) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background
-            ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    Column(
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                    // Streamlined Navigation & Full Width Address Bar
-                    Surface(
-                        tonalElevation = 3.dp,
-                        shadowElevation = 2.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            val manualCapture = viewModel.manualCapture
-
-                            // Row 1: Action buttons (Scrollable horizontally)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                IconButton(
-                                    onClick = { viewModel.showManualBrowser = false },
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = "Close Browser",
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = { webViewInstance?.goBack() },
-                                    enabled = canGoBack,
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = "Back",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = { webViewInstance?.goForward() },
-                                    enabled = canGoForward,
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.ArrowForward,
-                                        contentDescription = "Forward",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = { webViewInstance?.reload() },
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Refresh,
-                                        contentDescription = "Refresh",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = {
-                                        currentWebUrl = "https://www.google.com"
-                                        webViewInstance?.loadUrl("https://www.google.com")
-                                    },
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Home,
-                                        contentDescription = "Home",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-
-                                // Interactive Grab Novel Info Button (In Between)
-                                Button(
-                                    onClick = {
-                                        webViewInstance?.let { webView ->
-                                            viewModel.scraping.grabInfoFromWebView(webView) { msg ->
-                                                coroutineScope.launch {
-                                                    snackbarHostState.showSnackbar(msg)
-                                                }
-                                            }
-                                        }
-                                    },
-                                    enabled = !manualCapture.isCapturing,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                    modifier = Modifier
-                                        .height(32.dp)
-                                        .testTag("scrape_grab_info_btn"),
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.MenuBook,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = if (manualCapture.isCapturing) "Saving…" else "Grab Info",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-
-                                // Interactive Save Chapter Button (In Between)
-                                Button(
-                                    onClick = {
-                                        webViewInstance?.let { webView ->
-                                            viewModel.scraping.grabChapterFromWebView(webView) { msg ->
-                                                coroutineScope.launch {
-                                                    snackbarHostState.showSnackbar(msg)
-                                                }
-                                            }
-                                        }
-                                    },
-                                    enabled = !manualCapture.isCapturing,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                    modifier = Modifier
-                                        .height(32.dp)
-                                        .testTag("scrape_save_chapter_btn"),
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Bookmark,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = if (manualCapture.isCapturing) "Saving…" else "Save Chap",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.width(8.dp))
-
-                                Button(
-                                    onClick = {
-                                        CookieManager.getInstance().flush()
-                                        viewModel.scraping.addLog("Synced manual browser cookies with the scraper.")
-                                        viewModel.showManualBrowser = false
-                                    },
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(32.dp)
-                                ) {
-                                    Text("Done", fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                                }
-                            }
-
-                            if (manualCapture.isCapturing) {
-                                LinearProgressIndicator(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(3.dp),
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-
-                            // Optional Row 3: Active Capture Session Title and Session Reset
-                            if (!manualCapture.captureBookTitle.isNullOrBlank()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 4.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Session: ${manualCapture.captureBookTitle} (${manualCapture.captureChapterCount} chapters)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(
-                                        onClick = { manualCapture.startNewBrowserSession() },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                        modifier = Modifier.height(28.dp)
-                                    ) {
-                                        Text(
-                                            text = "New Session",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Row 2: Full Width URL Address Field
-                            OutlinedTextField(
-                                value = currentWebUrl,
-                                onValueChange = { currentWebUrl = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                                shape = RoundedCornerShape(12.dp),
-                                placeholder = { Text("Enter URL...", fontSize = 14.sp) },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                                ),
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Uri,
-                                    imeAction = ImeAction.Search
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onSearch = {
-                                        focusManager.clearFocus()
-                                        try {
-                                            var targetUrl = currentWebUrl.trim()
-                                            if (targetUrl.isNotEmpty()) {
-                                                if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
-                                                    targetUrl = "https://$targetUrl"
-                                                }
-                                                webViewInstance?.loadUrl(targetUrl)
-                                            }
-                                        } catch (e: Exception) {
-                                            android.util.Log.w("ScrapeScreen", "Invalid URL input", e)
-                                        }
-                                    }
-                                ),
-                                trailingIcon = {
-                                    if (isWebLoading) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp
-                                        )
-                                    } else if (currentWebUrl.isNotEmpty()) {
-                                        IconButton(
-                                            onClick = { currentWebUrl = "" },
-                                            modifier = Modifier.size(28.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Clear,
-                                                contentDescription = "Clear",
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            )
-                        }
-                    }
-
-                    // Full Screen WebView Embed with Crash Prevention
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                WebView(ctx).apply {
-                                    WebViewFactory.applySafeDefaults(this, viewModel.defaultUserAgent)
-                                    webViewClient = object : WebViewFactory.SafeWebViewClient(
-                                        onPageStartedCallback = { _, url, _ ->
-                                            isWebLoading = true
-                                            if (url != null) {
-                                                currentWebUrl = url
-                                            }
-                                        },
-                                        onPageFinishedCallback = { view, url ->
-                                            isWebLoading = false
-                                            canGoBack = view?.canGoBack() == true
-                                            canGoForward = view?.canGoForward() == true
-                                            if (url != null) {
-                                                currentWebUrl = url
-                                                viewModel.scraping.saveBrowserUrl(url)
-                                                CookieManager.getInstance().flush()
-                                            }
-                                        },
-                                        onUrlChanged = { url ->
-                                            currentWebUrl = url
-                                        }
-                                    ) {}
-                                    webChromeClient = object : WebViewFactory.SafeWebChromeClient(
-                                        onProgressUpdate = { _ ->
-                                            canGoBack = this@apply.canGoBack()
-                                            canGoForward = this@apply.canGoForward()
-                                        }
-                                    ) {}
-                                    webViewInstance = this
-                                    loadUrl(viewModel.manualBrowserUrl)
-                                }
-                            },
-                            update = { view ->
-                                webViewInstance = view
-                            },
-                            onRelease = { view ->
-                                WebViewFactory.destroySafely(view)
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(16.dp)
-                )
-            }
-        }
-        }
-    }
 
     SnackbarHost(
         hostState = snackbarHostState,

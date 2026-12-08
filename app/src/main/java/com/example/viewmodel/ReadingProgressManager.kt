@@ -193,10 +193,10 @@ class ReadingProgressManager(
         prefs.edit()
             .putInt("progress_para_${bookId}_${chapterId}", paragraphIndex)
             .putString("progress_chapter_${bookId}", chapterId)
-            .putString("active_reading_book_id", bookId)
-            .putString("active_reading_chapter_id", chapterId)
-            .putInt("active_reading_para_index", paragraphIndex)
+            .putLong("progress_at_${bookId}", System.currentTimeMillis()) // newest position wins in sync
             .apply()
+        // The "reopen the reader on launch" session is set by setActiveReaderSession only, so a
+        // save while leaving the reader doesn't undo clearActiveReaderSession.
     }
 
     fun getActiveReaderBookId(): String? {
@@ -215,6 +215,9 @@ class ReadingProgressManager(
 
     fun setActiveReaderSession(bookId: String, chapterId: String? = null, paraIndex: Int = -1) {
         if (bookId.isBlank()) return
+        if (chapterId != null && chapterId != prefs.getString("active_reading_chapter_id", null)) {
+            com.example.background.ContinueReadingWidget.refresh(application) // new chapter → widget
+        }
         val editor = prefs.edit().putString("active_reading_book_id", bookId)
         if (!chapterId.isNullOrBlank()) {
             editor.putString("active_reading_chapter_id", chapterId)

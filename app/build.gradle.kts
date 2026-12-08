@@ -14,10 +14,12 @@ android {
     applicationId = "com.aistudio.novelhoarder.tmtlrd"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "1.1.1"
+    // CI passes -PversionCode=<run number> so each build is newer than the last (in-app updater).
+    versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+    versionName = "1.0." + ((project.findProperty("versionCode") as String?) ?: "0")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    manifestPlaceholders["appLabel"] = "@string/app_name"
 
     ksp {
       arg("room.schemaLocation", "$projectDir/schemas")
@@ -33,13 +35,22 @@ android {
       keyPassword = System.getenv("KEY_PASSWORD")
     }
     create("debugConfig") {
-      val localDebugKeystore = file("${rootDir}/debug.keystore")
-      if (localDebugKeystore.exists()) {
-        storeFile = localDebugKeystore
-        storePassword = System.getenv("SIGNING_STORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
-        keyAlias = System.getenv("SIGNING_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "androiddebugkey"
-        keyPassword = System.getenv("SIGNING_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
-      }
+      // CI restores the persistent key from a secret into SIGNING_KEYSTORE_PATH; one key across
+      // builds is what lets a new APK install over the old one as an update.
+      storeFile = file(System.getenv("SIGNING_KEYSTORE_PATH") ?: "${rootDir}/debug.keystore")
+      storePassword = System.getenv("SIGNING_STORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
+      keyAlias = System.getenv("SIGNING_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "androiddebugkey"
+      keyPassword = System.getenv("SIGNING_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
+    }
+  }
+
+  // Opt-in (-PabiSplit): an arm64-only APK, a third the size of the universal one.
+  splits {
+    abi {
+      isEnable = project.hasProperty("abiSplit")
+      reset()
+      include("arm64-v8a")
+      isUniversalApk = false
     }
   }
 
@@ -51,11 +62,22 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      val localDebugKeystore = file("${rootDir}/debug.keystore")
-      if (localDebugKeystore.exists()) {
-        signingConfig = signingConfigs.getByName("debugConfig")
+      signingConfig = signingConfigs.getByName("debugConfig")
+      isDebuggable = false
+      // Opt-in test build that installs next to the normal app instead of replacing it:
+      //   gradle assembleDebug -PsideBySide
+      if (project.hasProperty("sideBySide")) {
+        applicationIdSuffix = ".test"
+        // Same name as the normal build: this is the main app now, it just keeps its own ID so it
+        // updates in place without losing the library.
+        manifestPlaceholders["appLabel"] = "@string/app_name"
       }
-      isDebuggable = true
+      // Opt-in (-Pshrink): R8 removes unused library code (the APK's dex shrinks several-fold).
+      if (project.hasProperty("shrink")) {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      }
     }
   }
   compileOptions {
@@ -69,7 +91,9 @@ android {
   testOptions { unitTests { isIncludeAndroidResources = true } }
   packaging {
     jniLibs {
-      useLegacyPackaging = false
+      // The small build (-Pshrink) stores native libraries compressed: a much smaller download,
+      // unpacked once at install time.
+      useLegacyPackaging = project.hasProperty("shrink")
       pickFirsts.add("**/libonnxruntime.so")
     }
   }

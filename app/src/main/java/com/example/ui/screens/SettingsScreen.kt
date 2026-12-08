@@ -117,11 +117,14 @@ fun SettingsScreen(
         if (uri != null) {
             coroutineScope.launch {
                 isBackingUp = true
-                val result = com.example.util.BackupRestoreManager.createFullBackupZip(
-                    context = context,
-                    repository = viewModel.repository,
-                    outputUri = uri
-                )
+                // Finishes even if Settings is closed meanwhile (half a zip is worse than none).
+                val result = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    com.example.util.BackupRestoreManager.createFullBackupZip(
+                        context = context.applicationContext,
+                        repository = viewModel.repository,
+                        outputUri = uri
+                    )
+                }
                 isBackingUp = false
                 result.fold(
                     onSuccess = { count ->
@@ -142,11 +145,13 @@ fun SettingsScreen(
         if (uri != null) {
             coroutineScope.launch {
                 isRestoring = true
-                val result = com.example.util.BackupRestoreManager.restoreFullBackupZip(
-                    context = context,
-                    repository = viewModel.repository,
-                    inputUri = uri
-                )
+                val result = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    com.example.util.BackupRestoreManager.restoreFullBackupZip(
+                        context = context.applicationContext,
+                        repository = viewModel.repository,
+                        inputUri = uri
+                    )
+                }
                 isRestoring = false
                 result.fold(
                     onSuccess = { count ->
@@ -187,6 +192,13 @@ fun SettingsScreen(
                 .padding(padding),
             contentPadding = screenContentPadding()
         ) {
+            item {
+                SectionHeader("App Updates")
+                com.example.ui.components.AppUpdateCard(alwaysShow = true)
+                Spacer(Modifier.height(12.dp))
+                com.example.ui.components.PhoneSyncCard()
+            }
+
             // --- 1. Reading ---
             item {
                 SectionHeader("Reading")
@@ -316,7 +328,7 @@ fun SettingsScreen(
 
             // --- 3. On-device AI ---
             item {
-                SectionHeader("On-Device AI")
+                SectionHeader("AI")
                 
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -324,15 +336,74 @@ fun SettingsScreen(
                         .fillMaxWidth()
                         .padding(bottom = 8.dp)
                 ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val gemini = remember { viewModel.aiRegistry.geminiProvider }
+                        var keyText by remember { mutableStateOf(gemini.apiKey) }
+                        var model by remember { mutableStateOf(gemini.modelChoice) }
+                        var keyStatus by remember { mutableStateOf<String?>(null) }
+                        var testing by remember { mutableStateOf(false) }
+                        Text("Google Gemini", style = MaterialTheme.typography.titleSmall, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                         Text(
-                            "AI features run entirely on your device. Nothing you read is ever sent anywhere.",
+                            "Powers recaps, glossary and discovery. The key is free from Google AI Studio; " +
+                                "the text being summarised is sent to Google.",
                             style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = keyText,
+                            onValueChange = { keyText = it; gemini.apiKey = it; keyStatus = null },
+                            label = { Text("Gemini API key") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        android.net.Uri.parse("https://aistudio.google.com/apikey")
+                                    )
+                                )
+                            }) { Text("Get a free key", softWrap = false) }
+                            Button(
+                                enabled = keyText.isNotBlank() && !testing,
+                                onClick = {
+                                    testing = true
+                                    coroutineScope.launch {
+                                        keyStatus = gemini.testKey()?.let { "✗ $it" } ?: "✓ Key works"
+                                        testing = false
+                                    }
+                                }
+                            ) { Text(if (testing) "Testing…" else "Test key", softWrap = false) }
+                        }
+                        keyStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = model == "lite",
+                                onClick = { model = "lite"; gemini.modelChoice = "lite" },
+                                label = { Text("Fast (Flash-Lite)") }
+                            )
+                            FilterChip(
+                                selected = model == "flash",
+                                onClick = { model = "flash"; gemini.modelChoice = "flash" },
+                                label = { Text("Smarter (Flash)") }
+                            )
+                        }
+                        Text(
+                            "Fast is quickest and has the most free requests a day. If one model is busy or " +
+                                "out of free requests, the other is used automatically.",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
+                Text(
+                    "Without a key: on-device model (private, large download)",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
                 val modelInstalled = aiModelManager.checkModelExists()
                 val modelSizeMb = aiModelManager.modelSizeBytes() / (1024 * 1024)
                 Text(
@@ -354,6 +425,21 @@ fun SettingsScreen(
 
             // --- 4. Downloads ---
             item {
+                SectionHeader("Notifications")
+                var showNotifDialog by remember { mutableStateOf(false) }
+                val allBooksForNotif by viewModel.repository.allBooks.collectAsState(initial = emptyList())
+                if (showNotifDialog) {
+                    com.example.ui.components.NotificationSettingsDialog(
+                        allBooksForNotif.filter { !it.url.startsWith("local://") }
+                    ) { showNotifDialog = false }
+                }
+                OutlinedButton(onClick = { showNotifDialog = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("New chapters, download checks, site alerts…")
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+            }
+
+            item {
                 SectionHeader("Downloads & Web Scraping")
 
                 Row(
@@ -364,6 +450,39 @@ fun SettingsScreen(
                     Switch(
                         checked = settingsManager.autoDownloadNextEnabled,
                         onCheckedChange = { settingsManager.updateAutoDownloadNextEnabled(it) }
+                    )
+                }
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text("Chapter wait: ${settingsManager.chapterTimeoutSeconds}s")
+                    Text(
+                        "If a chapter isn't loaded by then, you're asked to look at the page right away",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = settingsManager.chapterTimeoutSeconds.toFloat(),
+                        onValueChange = { settingsManager.updateChapterTimeoutSeconds(it.toInt()) },
+                        valueRange = 5f..40f,
+                        steps = 34
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Use Backup Sites")
+                        Text(
+                            "If a chapter fails, fetch it from another site that has the same novel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settingsManager.sourceFallbackEnabled,
+                        onCheckedChange = { settingsManager.updateSourceFallbackEnabled(it) }
                     )
                 }
 
@@ -791,6 +910,8 @@ fun SettingsScreen(
                     }
                 }
 
+                com.example.ui.components.AutoBackupCard()
+
                 // Local Offline Snapshots
                 Row(
                     modifier = Modifier.padding(vertical = 4.dp),
@@ -1016,7 +1137,7 @@ fun SettingsScreen(
             item {
                 SectionHeader("About")
 
-                Text("Novel Hoarder v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.titleMedium)
+                Text("Inkvault v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.titleMedium)
                 Text("Offline-first Web Novel Reader & Library", style = MaterialTheme.typography.bodyMedium)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -1056,15 +1177,18 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = { showCrashLogDialog = true },
+                                    onClick = { crashLogContent?.let { com.example.util.CrashReports.send(context, it) } },
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                                 ) {
-                                    Text("View Crash Log")
+                                    Text("Send")
+                                }
+                                OutlinedButton(onClick = { showCrashLogDialog = true }) {
+                                    Text("View")
                                 }
                                 OutlinedButton(
                                     onClick = {
                                         try {
-                                            File(context.filesDir, "last_crash.txt").delete()
+                                            com.example.util.CrashReports.clear(context)
                                             crashLogContent = null
                                             Toast.makeText(context, "Crash log cleared", Toast.LENGTH_SHORT).show()
                                         } catch (_: Exception) {}
@@ -1209,89 +1333,31 @@ fun SettingsScreen(
 
     // Local Snapshots Management Dialog
     if (showLocalBackupsDialog) {
-        AlertDialog(
-            onDismissRequest = { showLocalBackupsDialog = false },
-            title = { Text("Local Offline Snapshots") },
-            text = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 350.dp)
-                ) {
-                    if (localBackupsList.isEmpty()) {
-                        Text(
-                            "No local snapshots saved yet. Tap 'Save Snapshot' to create one.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        val sdf = remember { java.text.SimpleDateFormat("MMM dd, yyyy HH:mm", java.util.Locale.getDefault()) }
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(localBackupsList.size) { index ->
-                                val file = localBackupsList[index]
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(file.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-                                            Text(
-                                                "${StorageMaintenanceManager.formatBytes(file.length())} • ${sdf.format(java.util.Date(file.lastModified()))}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            IconButton(
-                                                onClick = {
-                                                    coroutineScope.launch {
-                                                        isRestoring = true
-                                                        val res = com.example.util.BackupRestoreManager.restoreLocalBackup(context, viewModel.repository, file)
-                                                        isRestoring = false
-                                                        res.fold(
-                                                            onSuccess = { count ->
-                                                                Toast.makeText(context, "Restored snapshot ($count novels)", Toast.LENGTH_LONG).show()
-                                                                showLocalBackupsDialog = false
-                                                            },
-                                                            onFailure = { e ->
-                                                                Toast.makeText(context, "Restore failed: ${e.message}", Toast.LENGTH_LONG).show()
-                                                            }
-                                                        )
-                                                    }
-                                                },
-                                                enabled = !isRestoring && !isBackingUp
-                                            ) {
-                                                Icon(Icons.Default.Unarchive, contentDescription = "Restore Snapshot", tint = MaterialTheme.colorScheme.primary)
-                                            }
-
-                                            IconButton(
-                                                onClick = {
-                                                    com.example.util.BackupRestoreManager.deleteLocalBackup(file)
-                                                    localBackupsList = com.example.util.BackupRestoreManager.listLocalBackups(context)
-                                                    Toast.makeText(context, "Snapshot deleted", Toast.LENGTH_SHORT).show()
-                                                }
-                                            ) {
-                                                Icon(Icons.Default.Delete, contentDescription = "Delete Snapshot", tint = MaterialTheme.colorScheme.error)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+        LocalSnapshotsDialog(
+            snapshots = localBackupsList,
+            busy = isRestoring || isBackingUp,
+            onRestore = { file ->
+                coroutineScope.launch {
+                    isRestoring = true
+                    val res = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        com.example.util.BackupRestoreManager.restoreLocalBackup(context.applicationContext, viewModel.repository, file)
                     }
+                    isRestoring = false
+                    res.fold(
+                        onSuccess = { count ->
+                            Toast.makeText(context, "Restored snapshot ($count novels)", Toast.LENGTH_LONG).show()
+                            showLocalBackupsDialog = false
+                        },
+                        onFailure = { e -> Toast.makeText(context, "Restore failed: ${e.message}", Toast.LENGTH_LONG).show() }
+                    )
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showLocalBackupsDialog = false }) {
-                    Text("Close")
-                }
-            }
+            onDelete = { file ->
+                com.example.util.BackupRestoreManager.deleteLocalBackup(file)
+                localBackupsList = com.example.util.BackupRestoreManager.listLocalBackups(context)
+                Toast.makeText(context, "Snapshot deleted", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showLocalBackupsDialog = false }
         )
     }
 }
@@ -1317,4 +1383,65 @@ private fun getFolderSize(file: File): Long {
         size = file.length()
     }
     return size
+}
+
+/** Lists the on-device snapshots with restore/delete buttons. */
+@Composable
+private fun LocalSnapshotsDialog(
+    snapshots: List<File>,
+    busy: Boolean,
+    onRestore: (File) -> Unit,
+    onDelete: (File) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Local Offline Snapshots") },
+        text = {
+            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 350.dp)) {
+                if (snapshots.isEmpty()) {
+                    Text(
+                        "No local snapshots saved yet. Tap 'Save Snapshot' to create one.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    val sdf = remember { java.text.SimpleDateFormat("MMM dd, yyyy HH:mm", java.util.Locale.getDefault()) }
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(snapshots.size) { index ->
+                            val file = snapshots[index]
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(file.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+                                        Text(
+                                            "${StorageMaintenanceManager.formatBytes(file.length())} • ${sdf.format(java.util.Date(file.lastModified()))}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        IconButton(onClick = { onRestore(file) }, enabled = !busy) {
+                                            Icon(Icons.Default.Unarchive, contentDescription = "Restore Snapshot", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                        IconButton(onClick = { onDelete(file) }) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete Snapshot", tint = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
 }

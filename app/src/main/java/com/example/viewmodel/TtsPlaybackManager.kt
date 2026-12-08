@@ -107,8 +107,12 @@ class TtsPlaybackManager(
     var sleepTimerRemainingSeconds by mutableStateOf<Int?>(
         if (prefs.getInt("tts_sleep_timer_minutes", 0) > 0) prefs.getInt("tts_sleep_timer_minutes", 0) * 60 else null
     )
-    var sleepTimerAutoRestart by mutableStateOf(prefs.getBoolean("tts_sleep_timer_auto_restart", true))
-        private set
+    /**
+     * The timer always sticks: once chosen it stays until turned Off, and every play after a
+     * pause, stop or the timer running out starts the full duration again. (An old "auto-restart"
+     * switch could be off, which made the timer switch itself off after it fired once.)
+     */
+    val sleepTimerAutoRestart: Boolean = true
     var sleepTimerFadeOutEnabled by mutableStateOf(prefs.getBoolean("tts_sleep_timer_fade_out", true))
         private set
     private var sleepTimerJob: Job? = null
@@ -153,7 +157,8 @@ class TtsPlaybackManager(
                 pausedByFocusLoss = false
                 resumeTts(isTransientFocusGain = true)
             }
-        }
+        },
+        onDuck = { duck -> if (ttsIsPlaying) applyTtsVolume(if (duck) 0.3f else 1.0f) }
     )
 
     private val noisyReceiver = object : BroadcastReceiver() {
@@ -324,58 +329,40 @@ class TtsPlaybackManager(
     fun voicesSharingFolder(voice: PiperVoice): List<PiperVoice> =
         sherpaOnnxTtsEngine.modelManager.voicesSharingFolder(voice)
 
-    fun downloadPremiumVoice(voice: PiperVoice) {
-        if (premiumVoiceDownloading) return
-        sherpaOnnxTtsEngine.selectedVoiceId = voice.id
-        premiumVoiceDownloading = true
-        premiumVoiceDownloadError = null
-        premiumVoiceDownloadProgress = 0
-        coroutineScope.launch(Dispatchers.Main) {
-            sherpaOnnxTtsEngine.downloadModel(
-                onProgress = { progress ->
-                    premiumVoiceDownloadProgress = progress
-                },
-                onSuccess = {
-                    premiumVoiceDownloading = false
-                    val prefix = if (voice.isKokoro) "Kokoro" else "Piper"
-                    setTtsVoice(VoiceOption(voice.id, "$prefix - ${voice.name}", Locale.US))
-                    initTts()
-                    addLog("$prefix Voice (${voice.name}) downloaded successfully.")
-                },
-                onFailure = { error ->
-                    premiumVoiceDownloadError = error
-                    premiumVoiceDownloading = false
-                    val prefix = if (voice.isKokoro) "Kokoro" else "Piper"
-                    addLog("Error downloading $prefix Voice (${voice.name}): $error")
-                }
-            )
-        }
+    fun downloadPremiumVoice(voice: PiperVoice) = installPremiumVoice(voice, "downloaded successfully", "downloading") { onProgress, onSuccess, onFailure ->
+        sherpaOnnxTtsEngine.downloadModel(onProgress = onProgress, onSuccess = onSuccess, onFailure = onFailure)
     }
 
-    fun importPremiumVoice(uri: Uri, voice: PiperVoice) {
+    fun importPremiumVoice(uri: Uri, voice: PiperVoice) = installPremiumVoice(voice, "imported from archive", "importing") { onProgress, onSuccess, onFailure ->
+        sherpaOnnxTtsEngine.importModel(uri = uri, onProgress = onProgress, onSuccess = onSuccess, onFailure = onFailure)
+    }
+
+    /** Shared by download and import: progress state, switching to the voice, and logging. */
+    private fun installPremiumVoice(
+        voice: PiperVoice,
+        doneText: String,
+        failVerb: String,
+        install: suspend (onProgress: (Int) -> Unit, onSuccess: () -> Unit, onFailure: (String) -> Unit) -> Unit
+    ) {
         if (premiumVoiceDownloading) return
         sherpaOnnxTtsEngine.selectedVoiceId = voice.id
         premiumVoiceDownloading = true
         premiumVoiceDownloadError = null
         premiumVoiceDownloadProgress = 0
+        val prefix = if (voice.isKokoro) "Kokoro" else "Piper"
         coroutineScope.launch(Dispatchers.Main) {
-            sherpaOnnxTtsEngine.importModel(
-                uri = uri,
-                onProgress = { progress ->
-                    premiumVoiceDownloadProgress = progress
-                },
-                onSuccess = {
+            install(
+                { progress -> premiumVoiceDownloadProgress = progress },
+                {
                     premiumVoiceDownloading = false
-                    val prefix = if (voice.isKokoro) "Kokoro" else "Piper"
                     setTtsVoice(VoiceOption(voice.id, "$prefix - ${voice.name}", Locale.US))
                     initTts()
-                    addLog("$prefix Voice (${voice.name}) imported from archive.")
+                    addLog("$prefix Voice (${voice.name}) $doneText.")
                 },
-                onFailure = { error ->
+                { error ->
                     premiumVoiceDownloadError = error
                     premiumVoiceDownloading = false
-                    val prefix = if (voice.isKokoro) "Kokoro" else "Piper"
-                    addLog("Error importing $prefix Voice (${voice.name}): $error")
+                    addLog("Error $failVerb $prefix Voice (${voice.name}): $error")
                 }
             )
         }
@@ -471,10 +458,8 @@ class TtsPlaybackManager(
         } catch (ignored: Exception) {}
     }
 
-    fun updateSleepTimerAutoRestart(enabled: Boolean) {
-        sleepTimerAutoRestart = enabled
-        prefs.edit().putBoolean("tts_sleep_timer_auto_restart", enabled).apply()
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun updateSleepTimerAutoRestart(enabled: Boolean) = Unit
 
     fun startSleepTimer(minutes: Int) {
         sleepTimerJob?.cancel()
@@ -594,14 +579,8 @@ class TtsPlaybackManager(
             applyTtsVolume(1.0f)
         }
 
-        if (sleepTimerAutoRestart) {
-            // Keep configured duration active and reset countdown for when playback resumes
-            sleepTimerRemainingSeconds = sleepTimerMinutes * 60
-        } else {
-            sleepTimerMinutes = 0
-            sleepTimerRemainingSeconds = null
-            prefs.edit().putInt("tts_sleep_timer_minutes", 0).apply()
-        }
+        // Keep the chosen duration; the next play starts it again from the full length.
+        sleepTimerRemainingSeconds = sleepTimerMinutes * 60
     }
 
     fun initMediaSession() {
@@ -677,25 +656,9 @@ class TtsPlaybackManager(
         val file = File(coverPath)
         if (!file.exists()) return null
 
-        return try {
-            val options = BitmapFactory.Options().apply {
-                inJustDecodeBounds = true
-            }
-            BitmapFactory.decodeFile(file.absolutePath, options)
-            val reqSize = 256
-            var sample = 1
-            while (options.outWidth / sample > reqSize || options.outHeight / sample > reqSize) {
-                sample *= 2
-            }
-            val decodeOptions = BitmapFactory.Options().apply {
-                inSampleSize = sample
-            }
-            val bmp = BitmapFactory.decodeFile(file.absolutePath, decodeOptions)
+        return com.example.util.CoverBitmaps.decodeDownsampled(file, 256)?.also {
             cachedCoverBookId = bookId
-            cachedCoverBitmap = bmp
-            bmp
-        } catch (e: Exception) {
-            null
+            cachedCoverBitmap = it
         }
     }
 
@@ -973,6 +936,8 @@ class TtsPlaybackManager(
     }
 
     fun playVoicePreview(voiceOption: VoiceOption) {
+        // Previewing uses the same engine; pause narration properly instead of silently killing it.
+        if (ttsIsPlaying && !ttsIsPaused) pauseTts()
         val cleanName = voiceOption.name
             .replace(" (Natural)", "").replace("Piper - ", "")
             .replace("Kokoro - ", "").replace("System: ", "")
@@ -1112,6 +1077,10 @@ class TtsPlaybackManager(
         prefs.edit()
             .putFloat("tts_pitch", pitch)
             .putFloat("tts_speed", speed)
+            .apply {
+                // Remember it for the novel being read aloud too.
+                ttsPlayingBook?.let { putFloat("tts_speed_${it.id}", speed) }
+            }
             .apply()
         tts?.setPitch(pitch)
         tts?.setSpeechRate(speed)
@@ -1235,26 +1204,17 @@ class TtsPlaybackManager(
 
     fun speak(text: String, book: BookEntity, chapter: ChapterEntity, startFromParagraphIndex: Int = -1) {
         onSpeakStarted?.invoke()
+        // Each novel remembers its own speed (set the last time it was changed while playing it).
+        prefs.getFloat("tts_speed_${book.id}", -1f).takeIf { it > 0f && it != ttsSpeed }?.let { ttsSpeed = it }
         TtsPlaybackService.updateWakeLock(true)
 
         if (!audioFocusHelper.requestFocus()) {
             addLog("Audio focus unavailable right now — starting playback anyway.")
         }
 
-        val updatedBook = book.copy(
-            lastReadChapterId = chapter.id,
-            lastReadChapterNumber = maxOf(book.lastReadChapterNumber, chapter.chapterNumber)
-        )
-
-        // Save chapter progress & mark chapter as read using latest DB state
+        // Save chapter progress & mark chapter as read
         coroutineScope.launch(Dispatchers.IO) {
-            val freshBook = repository.getBook(book.id) ?: book
-            repository.updateBook(
-                freshBook.copy(
-                    lastReadChapterId = chapter.id,
-                    lastReadChapterNumber = maxOf(freshBook.lastReadChapterNumber, chapter.chapterNumber)
-                )
-            )
+            saveBookPosition(book.id, chapter)
             repository.updateChapterReadStatus(chapter.id, true)
         }
 
@@ -1264,7 +1224,7 @@ class TtsPlaybackManager(
 
         if (isSherpa && isDownloaded) {
             coroutineScope.launch(Dispatchers.Main) {
-                ttsPlayingBook = updatedBook
+                ttsPlayingBook = book
                 ttsPlayingChapter = chapter
                 ttsIsPlaying = true
                 ttsIsPaused = false
@@ -1298,7 +1258,9 @@ class TtsPlaybackManager(
                 val textToSpeak = if (startFromParagraphIndex >= 0) {
                     rawParagraphs.drop(startFromParagraphIndex).joinToString("\n")
                 } else {
-                    chapter.title + "\n" + cleanText
+                    // The cleaned paragraphs, as the reader shows them, so highlighting and the
+                    // saved position line up (index 0 is the title).
+                    chapter.title.ifBlank { "Chapter ${chapter.chapterNumber}" } + "\n" + rawParagraphs.joinToString("\n")
                 }
 
                 sherpaOnnxTtsEngine.selectedVoiceId = selectedVoiceId
@@ -1335,10 +1297,6 @@ class TtsPlaybackManager(
                             if (sleepTimerMinutes == -1) {
                                 addLog("End of chapter reached for sleep timer. Pausing playback.")
                                 pauseTts()
-                                if (!sleepTimerAutoRestart) {
-                                    sleepTimerMinutes = 0
-                                    prefs.edit().putInt("tts_sleep_timer_minutes", 0).apply()
-                                }
                             } else {
                                 playNextChapterTts()
                             }
@@ -1357,7 +1315,7 @@ class TtsPlaybackManager(
             return
         }
 
-        ttsPlayingBook = updatedBook
+        ttsPlayingBook = book
         ttsPlayingChapter = chapter
         ttsIsPlaying = true
         ttsIsPaused = false
@@ -1473,10 +1431,6 @@ class TtsPlaybackManager(
                                         if (sleepTimerMinutes == -1) {
                                             addLog("End of chapter reached for sleep timer. Pausing playback.")
                                             pauseTts()
-                                            if (!sleepTimerAutoRestart) {
-                                                sleepTimerMinutes = 0
-                                                prefs.edit().putInt("tts_sleep_timer_minutes", 0).apply()
-                                            }
                                         } else {
                                             playNextChapterTts()
                                         }
@@ -1530,6 +1484,22 @@ class TtsPlaybackManager(
         }
     }
 
+    private var lastSavedPositionChapterId: String? = null
+
+    /**
+     * Updates only the reading position, on a fresh copy of the book: the book captured when
+     * playback started is stale, and writing it back would undo downloads and edits made since.
+     */
+    private suspend fun saveBookPosition(bookId: String, chapter: ChapterEntity) {
+        val fresh = repository.getBook(bookId) ?: return
+        repository.updateBook(
+            fresh.copy(
+                lastReadChapterId = chapter.id,
+                lastReadChapterNumber = maxOf(fresh.lastReadChapterNumber, chapter.chapterNumber)
+            )
+        )
+    }
+
     fun playNextChapterTts() {
         if (!ttsIsPlaying && !ttsIsPaused) return
         val book = ttsPlayingBook ?: return
@@ -1540,9 +1510,23 @@ class TtsPlaybackManager(
             val chapters = repository.getChapters(book.id)
             val currentIdx = chapters.indexOfFirst { it.id == currentChapter.id }
             if (currentIdx != -1 && currentIdx < chapters.size - 1) {
-                val nextChapter = chapters[currentIdx + 1]
+                var nextChapter = chapters[currentIdx + 1]
+                // Not downloaded yet: fetch it first. Speaking an empty chapter stalled playback
+                // (nothing to advance from) or marked it read without reading it.
+                if (nextChapter.content.isBlank()) {
+                    scraping.downloadSingleChapter(nextChapter)
+                    nextChapter = repository.getChapter(nextChapter.id) ?: nextChapter
+                }
+                if (nextChapter.content.isBlank()) {
+                    addLog("Next chapter couldn't be downloaded; stopping read-aloud.")
+                    withContext(Dispatchers.Main) { stopTts() }
+                    return@launch
+                }
+                // Read the polished text when the novel has polish on.
+                val text = com.example.NovelHoarderApp.getContainer(application).polisher.contentFor(nextChapter)
+                val shown = nextChapter.copy(content = text)
                 withContext(Dispatchers.Main) {
-                    speak(nextChapter.content, freshBook, nextChapter)
+                    speak(shown.content, freshBook, shown)
                 }
             } else {
                 withContext(Dispatchers.Main) {
@@ -1561,7 +1545,10 @@ class TtsPlaybackManager(
             val chapters = repository.getChapters(book.id)
             val currentIdx = chapters.indexOfFirst { it.id == currentChapter.id }
             if (currentIdx > 0) {
-                val prevChapter = chapters[currentIdx - 1]
+                val prev = chapters[currentIdx - 1]
+                val prevChapter = prev.copy(
+                    content = com.example.NovelHoarderApp.getContainer(application).polisher.contentFor(prev)
+                )
                 withContext(Dispatchers.Main) {
                     speak(prevChapter.content, freshBook, prevChapter)
                 }
@@ -1629,8 +1616,8 @@ class TtsPlaybackManager(
     }
 
     fun stopTts() {
-        // Persist final chapter & paragraph to reading progress BEFORE clearing TTS state
-        // so returning to the reader never jumps back to an earlier chapter.
+        // Persist final chapter & paragraph BEFORE clearing TTS state so returning to the app
+        // stays right where listening stopped instead of jumping back to an earlier chapter.
         val finalBook = ttsPlayingBook
         val finalChapter = ttsPlayingChapter
         val finalPara = (ttsActiveParagraphIndex ?: 0).coerceAtLeast(0)
@@ -1638,19 +1625,15 @@ class TtsPlaybackManager(
             prefs.edit()
                 .putInt("progress_para_${finalBook.id}_${finalChapter.id}", finalPara)
                 .putString("progress_chapter_${finalBook.id}", finalChapter.id)
+                .putLong("progress_at_${finalBook.id}", System.currentTimeMillis())
                 .putString("active_reading_book_id", finalBook.id)
                 .putString("active_reading_chapter_id", finalChapter.id)
                 .putInt("active_reading_para_index", finalPara)
                 .apply()
             coroutineScope.launch(Dispatchers.IO) {
-                val freshBook = repository.getBook(finalBook.id) ?: finalBook
-                repository.updateBook(
-                    freshBook.copy(
-                        lastReadChapterId = finalChapter.id,
-                        lastReadChapterNumber = maxOf(freshBook.lastReadChapterNumber, finalChapter.chapterNumber)
-                    )
-                )
+                saveBookPosition(finalBook.id, finalChapter)
             }
+            runCatching { com.example.background.ContinueReadingWidget.refresh(application) }
         }
 
         ttsIsPlaying = false
@@ -1694,6 +1677,7 @@ class TtsPlaybackManager(
         val chapter = ttsPlayingChapter ?: return
         val para = ttsActiveParagraphIndex ?: -1
         val clampedPara = para.coerceAtLeast(0)
+        val prevActiveChapter = prefs.getString("active_reading_chapter_id", null)
 
         prefs.edit()
             .putString("tts_resume_book_id", book.id)
@@ -1702,20 +1686,20 @@ class TtsPlaybackManager(
             .putBoolean("tts_was_playing", ttsIsPlaying)
             .putInt("progress_para_${book.id}_${chapter.id}", clampedPara)
             .putString("progress_chapter_${book.id}", chapter.id)
+            .putLong("progress_at_${book.id}", System.currentTimeMillis()) // listening counts as reading
             .putString("active_reading_book_id", book.id)
             .putString("active_reading_chapter_id", chapter.id)
             .putInt("active_reading_para_index", clampedPara)
             .apply()
 
-        coroutineScope.launch(Dispatchers.IO) {
-            val freshBook = repository.getBook(book.id) ?: return@launch
-            if (freshBook.lastReadChapterId != chapter.id || freshBook.lastReadChapterNumber < chapter.chapterNumber) {
-                repository.updateBook(
-                    freshBook.copy(
-                        lastReadChapterId = chapter.id,
-                        lastReadChapterNumber = maxOf(freshBook.lastReadChapterNumber, chapter.chapterNumber)
-                    )
-                )
+        if (prevActiveChapter != chapter.id) {
+            runCatching { com.example.background.ContinueReadingWidget.refresh(application) }
+        }
+
+        if (lastSavedPositionChapterId != chapter.id) {
+            lastSavedPositionChapterId = chapter.id
+            coroutineScope.launch(Dispatchers.IO) {
+                saveBookPosition(book.id, chapter)
             }
         }
 
@@ -1764,7 +1748,9 @@ class TtsPlaybackManager(
         if (bookId.isNotEmpty() && chapterId.isNotEmpty()) {
             coroutineScope.launch(Dispatchers.IO) {
                 val book = repository.getBook(bookId)
-                val chapter = repository.getChapter(chapterId)
+                val chapter = repository.getChapter(chapterId)?.let {
+                    it.copy(content = com.example.NovelHoarderApp.getContainer(application).polisher.contentFor(it))
+                }
                 if (book != null && chapter != null) {
                     withContext(Dispatchers.Main) {
                         speak(chapter.content, book, chapter, startFromParagraphIndex = para)

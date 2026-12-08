@@ -78,6 +78,13 @@ fun ReaderContent(
 
     val isContinuous = viewModel.settings.readerPagingMode == "continuous"
 
+    LaunchedEffect(lazyListState) {
+        ReaderPaging.turns.collect { direction ->
+            // In page-turn mode the PagedReader handles the keys instead.
+            if (!viewModel.settings.readerPageTurnMode) lazyListState.turnPage(direction)
+        }
+    }
+
     val chapterParagraphs = remember(
         activeChapter?.content,
         viewModel.settings.watermarkRemovalEnabled,
@@ -128,18 +135,8 @@ fun ReaderContent(
                             }
 
                             when (action) {
-                                "PREV_PAGE" -> {
-                                    scope.launch {
-                                        val target = (lazyListState.firstVisibleItemIndex - 4).coerceAtLeast(0)
-                                        lazyListState.animateScrollToItem(target)
-                                    }
-                                }
-                                "NEXT_PAGE" -> {
-                                    scope.launch {
-                                        val target = lazyListState.firstVisibleItemIndex + 4
-                                        lazyListState.animateScrollToItem(target)
-                                    }
-                                }
+                                "PREV_PAGE" -> scope.launch { lazyListState.turnPage(-1) }
+                                "NEXT_PAGE" -> scope.launch { lazyListState.turnPage(1) }
                                 "TOGGLE_CONTROLS" -> onToggleControls()
                                 "QUICK_BOOKMARK" -> {
                                     if (currentParagraphIndex >= 0 && activeChapter != null && bookState != null) {
@@ -223,9 +220,12 @@ fun ReaderContent(
                 }
             }
 
-            // Expose total paragraphs to viewmodel for TTS player bar seek slider
-            LaunchedEffect(chapterParagraphs.size) {
-                viewModel.ttsTotalParagraphs = chapterParagraphs.size
+            // Expose total paragraphs for the TTS seek slider, but only for the chapter being read
+            // aloud (browsing another chapter must not change it).
+            LaunchedEffect(chapterParagraphs.size, viewModel.ttsPlayingChapter?.id) {
+                if (viewModel.ttsPlayingChapter?.id == activeChapter.id) {
+                    viewModel.ttsTotalParagraphs = chapterParagraphs.size
+                }
             }
 
             // Background prefetching of next chapter when auto-fetch is enabled
@@ -286,7 +286,7 @@ fun ReaderContent(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = activeChapter.title,
+                                text = com.example.viewmodel.ChapterNumbering.label(context, activeChapter),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 textAlign = TextAlign.Center
                             )
@@ -352,13 +352,13 @@ fun ReaderContent(
                         .align(Alignment.TopCenter)
                         .padding(horizontal = viewModel.readerMargin.dp),
                     verticalArrangement = Arrangement.spacedBy(viewModel.settings.readerParagraphSpacing.dp),
-                    contentPadding = PaddingValues(top = 20.dp, bottom = 100.dp)
+                    contentPadding = PaddingValues(top = 20.dp, bottom = 100.dp + com.example.ui.components.LocalPlayerOverlayPadding.current)
                 ) {
                     // Title, Reading Time Estimate & Milestone Tags
                     item {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = activeChapter.title,
+                                text = com.example.viewmodel.ChapterNumbering.label(context, activeChapter),
                                 style = MaterialTheme.typography.headlineMedium.copy(
                                     fontWeight = FontWeight.Black,
                                     color = if (viewModel.readerTheme == "eink") Color.Black else MaterialTheme.colorScheme.primary,
@@ -485,8 +485,10 @@ fun ReaderContent(
                         }
                     }
 
-                    // Find & Replace bar
+                    // Find & Replace bar (and, for a chapter that saved a bot-check page, a fix-it banner;
+                    // kept inside this item so READER_HEADER_ITEMS stays correct)
                     item {
+                        SecurityCheckChapterBanner(activeChapter, viewModel)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -729,6 +731,65 @@ fun ReaderContent(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Shown on a chapter whose saved text is a site's bot check (saved before such pages were
+ * refused). Lets the user pass the check and re-download the real chapter in place.
+ */
+@Composable
+private fun SecurityCheckChapterBanner(chapter: ChapterEntity, viewModel: MainViewModel) {
+    val isCheckPage = remember(chapter.content) { com.example.util.CloudflareDetector.isChallengeText(chapter.content) }
+    if (!isCheckPage || chapter.url.startsWith("local://")) return
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var showCheck by remember { mutableStateOf(false) }
+    var working by remember { mutableStateOf(false) }
+
+    fun redownload() {
+        working = true
+        viewModel.scraping.rescrapeSingleChapter(chapter) { ok, msg ->
+            working = false
+            android.widget.Toast.makeText(
+                context,
+                if (ok) "Chapter re-downloaded" else "$msg — try passing the check again",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                "This chapter saved the site's security check instead of the story.",
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = !working, onClick = { showCheck = true }) { Text("Pass check & re-download") }
+                OutlinedButton(enabled = !working, onClick = { redownload() }) { Text(if (working) "Downloading…" else "Retry") }
+            }
+        }
+    }
+
+    if (showCheck) {
+        val pluginUa = (com.example.data.scraper.SourceManager.getSourceForUrl(chapter.url)
+            as? com.example.data.plugin.PluginExecutionEngine)?.config?.customUserAgent.orEmpty()
+        LaunchedEffect(Unit) {
+            showCheck = false
+            SecurityCheckRequests.current = SecurityCheckRequests.Request(
+                url = chapter.url,
+                userAgent = pluginUa.ifBlank { viewModel.defaultUserAgent },
+                onDone = {
+                    com.example.data.scraper.DownloadQuota.get(context)
+                        .clearChallenge(com.example.data.scraper.SourceKeys.keyFor(chapter.url))
+                    redownload()
+                }
+            )
         }
     }
 }

@@ -60,6 +60,9 @@ class ManualCaptureManager(
         }
     }
 
+    /** Where the previous save went, so author notes without a number land right after it. */
+    private var lastCapturedNumber: Int? = null
+
     fun clearSession() {
         captureBookId = null
         captureBookTitle = ""
@@ -70,6 +73,17 @@ class ManualCaptureManager(
 
     fun startNewBrowserSession() {
         clearSession()
+    }
+
+    /** Saves chapters into a novel already in the library, without grabbing book info first. */
+    fun selectExistingBook(book: BookEntity) {
+        captureBookId = book.id
+        captureBookTitle = book.title
+        prefs.edit().putString("capture_book_id", book.id).apply()
+        coroutineScope.launch(Dispatchers.IO) {
+            val count = repository.getChapterCount(book.id)
+            withContext(Dispatchers.Main) { captureChapterCount = count }
+        }
     }
 
     fun grabInfoFromCurrentPage(webView: WebView, onResult: (String) -> Unit) {
@@ -144,7 +158,7 @@ class ManualCaptureManager(
 
         val targetBookId = captureBookId
         if (targetBookId == null) {
-            onResult("No active capture session. Use 'Grab Novel Info' first.")
+            onResult("Choose which novel this chapter belongs to first.")
             return
         }
 
@@ -162,7 +176,14 @@ class ManualCaptureManager(
                 val rawTitle = jsonObj?.optString("title") ?: "Chapter"
                 val rawContent = jsonObj?.optString("content") ?: ""
 
-                val cleanBody = GenericScraper.sanitizeText(rawContent, aggressive = false)
+                if (com.example.util.CloudflareDetector.isChallengeText(rawContent)) {
+                    onResult("This page is a security check, not the chapter. Pass it, then press Save again.")
+                    isCapturing = false
+                    return@launch
+                }
+                val cleanBody = com.example.util.ChapterTextCleaner.removeJunk(
+                    GenericScraper.sanitizeText(rawContent, aggressive = false)
+                )
                 if (cleanBody.isBlank()) {
                     onResult("No chapter content found on page.")
                     isCapturing = false
@@ -182,27 +203,46 @@ class ManualCaptureManager(
                         return@withContext
                     }
 
-                    val nextIndex = (existingChapters.maxOfOrNull { it.chapterNumber } ?: 0) + 1
-                    val chapterId = "${targetBookId}_ch_$nextIndex"
-                    val resolvedUrl = pageUrl.ifBlank { "manual://$targetBookId/ch/$nextIndex" }
+                    val bookTitle = repository.getBook(targetBookId)?.title.orEmpty()
+                    val all = repository.getAllChaptersIncludingHidden(targetBookId)
+                    val normUrl = com.example.util.ChapterUrls.normalize(pageUrl)
+                    val byUrl = all.firstOrNull { pageUrl.isNotBlank() && com.example.util.ChapterUrls.normalize(it.url) == normUrl }
+                    val parsedNumber = GenericScraper.parseChapterNumber(rawTitle, pageUrl)
+                    val plan = ChapterPlacement.place(all, byUrl, parsedNumber, lastCapturedNumber)
+                    val number = plan.position
+                    val title = com.example.util.ChapterTitleCleaner.clean(
+                        rawTitle.takeIf { it.isNotBlank() && it != "Chapter" } ?: "Chapter ${parsedNumber ?: number}",
+                        bookTitle, chapterNumber = parsedNumber ?: number
+                    )
 
-                    val chapter = ChapterEntity(
-                        id = chapterId,
+                    val target = plan.fill
+                    val chapter = target?.copy(
+                        title = title, content = cleanBody, hash = contentHash,
+                        isDeleted = false, isArchived = false,
+                        downloadedAt = System.currentTimeMillis()
+                    ) ?: ChapterEntity(
+                        // Unique per page, so moving chapters around can never make ids collide.
+                        id = "${targetBookId}_m_${md5(normUrl.ifBlank { contentHash }).take(12)}",
                         bookId = targetBookId,
-                        chapterId = "ch_$nextIndex",
-                        chapterNumber = nextIndex,
-                        title = if (rawTitle.isBlank() || rawTitle == "Chapter") "Chapter $nextIndex" else rawTitle,
-                        url = resolvedUrl,
+                        chapterId = "m_${md5(normUrl.ifBlank { contentHash }).take(12)}",
+                        chapterNumber = number,
+                        title = title,
+                        url = pageUrl.ifBlank { "manual://$targetBookId/ch/$number" },
                         content = cleanBody,
                         hash = contentHash
                     )
 
-                    repository.insertChapter(chapter)
+                    if (target != null) repository.insertChapter(chapter) else repository.insertChapterAt(chapter)
+                    lastCapturedNumber = chapter.chapterNumber
                     val newCount = repository.getChapterCount(targetBookId)
+                    repository.getBook(targetBookId)?.let { repository.updateBook(it.copy(totalChapters = newCount)) }
 
                     withContext(Dispatchers.Main) {
                         captureChapterCount = newCount
-                        onResult("Saved Chapter $nextIndex: ${chapter.title}")
+                        onResult(
+                            (if (target != null) "Filled in: " else "Saved as #$number: ") +
+                                "${chapter.title} → $bookTitle" + plan.note
+                        )
                     }
                 }
             } catch (e: Exception) {

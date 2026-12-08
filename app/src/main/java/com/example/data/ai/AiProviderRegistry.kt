@@ -3,21 +3,24 @@ package com.example.data.ai
 import android.content.Context
 
 /**
- * All AI runs on this device. There is no cloud provider and no API key — the only backend is a
- * local model file the user imports themselves.
+ * Google Gemini (with the user's free API key) is the main AI; an imported on-device model is the
+ * fallback when there is no key.
  */
 class AiProviderRegistry(context: Context) {
 
     val localProvider = MediaPipeLocalProvider(context)
+    val geminiProvider = GeminiProvider(context)
 
-    val providers: List<AiProvider> = listOf(localProvider)
-
-    fun getProvider(id: String): AiProvider = localProvider
+    val providers: List<AiProvider> = listOf(geminiProvider, localProvider)
 
     /**
-     * Kept for source compatibility with existing call sites. There is nothing to select between,
-     * so the parameters are ignored.
+     * The provider to use: Gemini when the user has added a key (better and needs no model
+     * download), otherwise the on-device model.
      */
-    suspend fun getActiveProviderForTask(preferredId: String, requiresJson: Boolean): AiProvider =
-        localProvider
+    suspend fun best(): AiProvider = if (geminiProvider.isAvailable()) geminiProvider else localProvider
+
+    fun getProvider(id: String): AiProvider = if (id == geminiProvider.id) geminiProvider else localProvider
+
+    /** Kept for existing call sites; always the best available provider. */
+    suspend fun getActiveProviderForTask(preferredId: String, requiresJson: Boolean): AiProvider = best()
 }

@@ -25,6 +25,24 @@ class ChapterUpdateWorker(
         const val WORK_NAME = "novel_chapter_update_worker"
         const val CHANNEL_ID = "chapter_updates_channel"
         const val NOTIFICATION_ID_BASE = 2000
+        const val CHECK_NOW_WORK_NAME = "novel_chapter_update_check_now"
+        /** Upper bound per book per background run, so one novel cannot hog the run. */
+        const val MAX_AUTO_PER_RUN = 150
+        private const val RUN_BUDGET_MS = 8 * 60 * 1000L
+
+        /** Runs the update check once, right away, for the Updates tab's "Check now" button. */
+        fun checkNow(context: Context) {
+            val request = androidx.work.OneTimeWorkRequestBuilder<ChapterUpdateWorker>()
+                .setConstraints(
+                    androidx.work.Constraints.Builder()
+                        .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                        .build()
+                )
+                .build()
+            androidx.work.WorkManager.getInstance(context).enqueueUniqueWork(
+                CHECK_NOW_WORK_NAME, androidx.work.ExistingWorkPolicy.KEEP, request
+            )
+        }
 
         fun schedulePeriodicUpdates(context: Context) {
             try {
@@ -80,40 +98,42 @@ class ChapterUpdateWorker(
         if (books.isEmpty()) return Result.success()
 
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Chapter Updates",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Notifies when new novel chapters are released"
-            }
-            notificationManager.createNotificationChannel(channel)
-        }
 
-        for ((index, book) in books.withIndex()) {
+        val updatesStore = ChapterUpdatesStore.get(context)
+        val quota = com.example.data.scraper.DownloadQuota.get(context)
+        // WorkManager stops a run after ~10 minutes and starts it again soon after; staying well
+        // inside that keeps one run from turning into many (each used to post its own alerts).
+        val deadline = System.currentTimeMillis() + RUN_BUDGET_MS
+        val found = mutableListOf<Triple<String, String, Int>>()
+        val pendingNow = HashMap<String, Int>()
+        for (book in books) {
+            if (isStopped || System.currentTimeMillis() > deadline) break
+            if (book.url.startsWith("local://")) continue
             try {
-                val bookUrl = book.url.trim()
-                if (!bookUrl.startsWith("http://", ignoreCase = true) && !bookUrl.startsWith("https://", ignoreCase = true)) {
-                    continue
-                }
-                val scraper = SourceManager.getSourceForUrl(bookUrl)
-                // Suppress foreground progressListener updates during background worker runs
-                if (scraper is com.example.data.plugin.PluginExecutionEngine) {
-                    scraper.onTocProgress = {}
-                }
+                val scraper = SourceManager.getSourceForUrl(book.url)
+                val bookUrl = book.url
 
+                var checkError: String? = null
                 val chapterUrls = withContext(Dispatchers.Main) {
                     val webView = com.example.util.WebViewFactory.create(context, null)
                     var urls = emptyList<String>()
                     try {
                         urls = scraper.scrapeChapterList(webView, bookUrl)
+                    } catch (e: com.example.util.CloudflareException) {
+                        checkError = "Blocked by Cloudflare — open the book once to pass the check"
                     } catch (e: Exception) {
                         e.printStackTrace()
+                        checkError = e.message ?: "Could not load the chapter list"
                     } finally {
-                        com.example.util.WebViewFactory.destroySafely(webView)
+                        try { webView.destroy() } catch (_: Exception) {}
                     }
                     urls
+                }
+                if (chapterUrls.isEmpty() && !book.url.startsWith("local://")) {
+                    updatesStore.record(
+                        ChapterUpdatesStore.Entry(book.id, 0, 0, System.currentTimeMillis(),
+                            checkError ?: "Chapter list came back empty")
+                    )
                 }
 
                 if (chapterUrls.isNotEmpty()) {
@@ -122,123 +142,48 @@ class ChapterUpdateWorker(
                     }
                     val maxChapNum = localChapters.maxOfOrNull { it.chapterNumber } ?: 0
 
-                    var startIndex = 0
+                    var newCount = 0
                     var nextChapterStart = 1
                     if (maxChapNum > 0) {
                         val sortedLocals = localChapters.sortedByDescending { it.chapterNumber }
+                        val tocNormalized = chapterUrls.map { com.example.util.ChapterUrls.normalize(it) }
                         var matchedIdx = -1
                         var matchedNum = maxChapNum
                         for (loc in sortedLocals) {
-                            val idx = chapterUrls.indexOf(loc.url)
+                            val idx = tocNormalized.indexOf(com.example.util.ChapterUrls.normalize(loc.url))
                             if (idx >= 0) {
                                 matchedIdx = idx
                                 matchedNum = loc.chapterNumber
                                 break
                             }
                         }
-                        startIndex = if (matchedIdx >= 0) matchedIdx + 1 else maxChapNum.coerceAtMost(chapterUrls.size)
+                        val startIndex = if (matchedIdx >= 0) matchedIdx + 1 else maxChapNum.coerceAtMost(chapterUrls.size)
                         nextChapterStart = if (matchedIdx >= 0) matchedNum + 1 else maxChapNum + 1
-                    }
-
-                    val newChapterUrls = if (startIndex < chapterUrls.size) {
-                        chapterUrls.subList(startIndex, chapterUrls.size)
+                        newCount = (chapterUrls.size - startIndex).coerceAtLeast(0)
                     } else {
-                        emptyList()
+                        newCount = chapterUrls.size
+                        nextChapterStart = 1
                     }
-                    val newCount = newChapterUrls.size
 
-                    if (newCount > 0) {
-                        val autoGrab = prefs.getBoolean("auto_grab_new_chapters", false)
-                        var downloadedCount = 0
-
-                        if (autoGrab) {
-                            // Cap per-book downloads per WorkManager run to respect OS execution limits
-                            val batchToGrab = newChapterUrls.take(10)
-                            val webView = withContext(Dispatchers.Main) {
-                                com.example.util.WebViewFactory.create(context, null)
-                            }
-                            try {
-                                batchToGrab.forEachIndexed { offset, chUrl ->
-                                    val chNum = nextChapterStart + offset
-                                    try {
-                                        val (rawTitle, rawBody) = scraper.scrapeChapterContent(webView, chUrl) { false }
-                                        if (rawBody.isNotBlank()) {
-                                            val chId = scraper.parseChapterId(chUrl) ?: "ch_$chNum"
-                                            val hash = try {
-                                                val md = java.security.MessageDigest.getInstance("MD5")
-                                                md.digest(rawBody.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-                                            } catch (_: Exception) {
-                                                rawBody.hashCode().toString()
-                                            }
-                                            val entity = com.example.data.local.ChapterEntity(
-                                                id = "${book.id}_$chId",
-                                                bookId = book.id,
-                                                chapterId = chId,
-                                                chapterNumber = chNum,
-                                                title = rawTitle.ifBlank { "Chapter $chNum" },
-                                                url = chUrl,
-                                                content = rawBody,
-                                                hash = hash
-                                            )
-                                            withContext(Dispatchers.IO) {
-                                                bookDao.insertChapter(entity)
-                                            }
-                                            downloadedCount++
-                                        }
-                                    } catch (e: Exception) {
-                                        android.util.Log.w("ChapterUpdateWorker", "Failed auto-grabbing ch $chNum for ${book.title}: ${e.message}")
-                                    }
-                                    delay(1500L)
-                                }
-                                if (downloadedCount > 0) {
-                                    withContext(Dispatchers.IO) {
-                                        val freshCount = bookDao.getChapterCountForBook(book.id)
-                                        val freshBook = bookDao.getBookById(book.id)
-                                        if (freshBook != null) {
-                                            bookDao.updateBook(
-                                                freshBook.copy(
-                                                    totalChapters = maxOf(freshBook.totalChapters, freshCount),
-                                                    updatedAt = System.currentTimeMillis()
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
-                            } finally {
-                                withContext(Dispatchers.Main) {
-                                    com.example.util.WebViewFactory.destroySafely(webView)
-                                }
-                            }
-                        }
-
-                        val openAppIntent = Intent(context, com.example.MainActivity::class.java).apply {
-                            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                            putExtra("open_reader_book", book.id)
-                        }
-                        val openAppPendingIntent = PendingIntent.getActivity(
-                            context, index, openAppIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    var downloaded = 0
+                    val foregroundBusy = com.example.NovelHoarderApp
+                        .getContainer(context.applicationContext as android.app.Application).scraping.isScraping
+                    if (newCount > 0 && !foregroundBusy && quota.isAutoDownloadEnabled(book.id, book.url)) {
+                        downloaded = autoDownload(book, scraper, chapterUrls.takeLast(newCount), nextChapterStart, deadline)
+                    }
+                    val stillNew = (newCount - downloaded).coerceAtLeast(0)
+                    if (stillNew > 0) {
+                        updatesStore.record(
+                            ChapterUpdatesStore.Entry(
+                                book.id, stillNew, nextChapterStart + downloaded, System.currentTimeMillis()
+                            )
                         )
-
-                        val bodyText = when {
-                            autoGrab && downloadedCount > 0 && downloadedCount < newCount ->
-                                "Downloaded $downloadedCount of $newCount new chapters (from Ch. $nextChapterStart)."
-                            autoGrab && downloadedCount > 0 ->
-                                "Downloaded $downloadedCount new chapter(s) starting at Ch. $nextChapterStart!"
-                            else ->
-                                "Found $newCount new chapter(s) (from Ch. $nextChapterStart) available to download!"
-                        }
-
-                        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                            .setSmallIcon(android.R.drawable.ic_popup_sync)
-                            .setContentTitle("New Chapters for ${book.title}")
-                            .setContentText(bodyText)
-                            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                            .setContentIntent(openAppPendingIntent)
-                            .setAutoCancel(true)
-                            .build()
-
-                        notificationManager.notify(NOTIFICATION_ID_BASE + index, notification)
+                    } else {
+                        updatesStore.clear(book.id)
                     }
+
+                    if (stillNew > 0) pendingNow[book.id] = stillNew
+                    if (newCount > 0) found += Triple(book.id, book.title, stillNew.takeIf { it > 0 } ?: downloaded)
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -246,6 +191,90 @@ class ChapterUpdateWorker(
             delay(1000)
         }
 
+        notifyNewChapters(notificationManager, found, pendingNow)
         return Result.success()
+    }
+
+    /** One grouped alert per run at most, and only when the user's spacing allows it. */
+    private fun notifyNewChapters(
+        @Suppress("UNUSED_PARAMETER") notificationManager: NotificationManager,
+        found: List<Triple<String, String, Int>>,
+        pendingNow: Map<String, Int>
+    ) {
+        val prefs = NotificationPrefs.get(context)
+        prefs.forgetCaughtUp(pendingNow)
+        if (prefs.digestHour >= 0) return // the daily summary reports them instead
+        val due = prefs.chapterAlertsDue(found)
+        if (due.isEmpty()) return
+        prefs.recordChapterAlert(found)
+        ChapterAlerts.post(context, due.map { (_, title, n) -> title to n })
+    }
+
+    /**
+     * Adds the new chapters to the book and downloads as many as the site's limit allows right
+     * now. Whatever is left stays listed in the Updates tab and is picked up on the next run.
+     * @return number of chapters downloaded.
+     */
+    private suspend fun autoDownload(
+        book: com.example.data.local.BookEntity,
+        scraper: com.example.data.scraper.NovelSource,
+        newUrls: List<String>,
+        firstNumber: Int,
+        deadline: Long
+    ): Int {
+        val container = com.example.NovelHoarderApp.getContainer(context.applicationContext as android.app.Application)
+        val repository = container.repository
+        val scraping = container.scraping
+        val quota = com.example.data.scraper.DownloadQuota.get(context)
+        val sourceKey = com.example.data.scraper.SourceKeys.keyFor(book.url)
+
+        val wanted = newUrls.mapIndexed { i, url ->
+            val number = firstNumber + i
+            val chapId = scraper.parseChapterId(url) ?: "ch_$number"
+            com.example.data.local.ChapterEntity(
+                id = "${book.id}_$chapId",
+                bookId = book.id,
+                chapterId = chapId,
+                chapterNumber = number,
+                title = "Chapter $number",
+                url = url,
+                content = "",
+                hash = ""
+            )
+        }
+        val known = repository.getAllChaptersIncludingHidden(book.id).map { com.example.util.ChapterUrls.normalize(it.url) }.toHashSet()
+        val deleted = com.example.util.ChapterUrls.deletedFor(context, book.id)
+        val placeholders = wanted.filter {
+            repository.getChapter(it.id) == null && com.example.util.ChapterUrls.normalize(it.url) !in known && com.example.util.ChapterUrls.normalize(it.url) !in deleted
+        }
+        if (placeholders.isNotEmpty()) {
+            repository.insertChapters(placeholders)
+            repository.updateBook(book.copy(totalChapters = repository.getChapters(book.id).size, updatedAt = System.currentTimeMillis()))
+        }
+
+        val budget = minOf(newUrls.size, quota.remaining(sourceKey), MAX_AUTO_PER_RUN)
+        if (budget <= 0) return 0
+        val delayMs = context.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
+            .getInt("request_delay_ms", 3000).toLong().coerceAtLeast(1000L)
+
+        var downloaded = 0
+        var failuresInARow = 0
+        // Only the chapters just found: "pending" also matches old chapters whose text was
+        // cleared to save space, and hidden ones.
+        val toFetch = wanted.mapNotNull { repository.getChapter(it.id) }
+            .filter { it.content.isEmpty() && !it.isArchived && !it.isDeleted }
+            .take(budget)
+        for ((i, chapter) in toFetch.withIndex()) {
+            if (isStopped || System.currentTimeMillis() > deadline) break
+            val result = scraping.downloadSingleChapter(chapter)
+            if (result.isSuccess) {
+                downloaded++
+                failuresInARow = 0
+            } else if (result.exceptionOrNull() is com.example.util.CloudflareException || ++failuresInARow >= 3) {
+                break // a bot check or repeated refusals: leave the site alone until next run
+            }
+            delay(com.example.data.scraper.HumanPacing.nextDelayMs(context, sourceKey, delayMs, i + 1))
+        }
+        return downloaded
     }
 }

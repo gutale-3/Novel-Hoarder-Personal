@@ -66,18 +66,23 @@ fun LibraryScreen(
     onNavigateToSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val books by viewModel.repository.allBooks.collectAsStateWithLifecycle(emptyList())
-    val deletedBooks by viewModel.deletedBooks.collectAsStateWithLifecycle(emptyList())
-    val deletedChapters by viewModel.deletedChapters.collectAsStateWithLifecycle(emptyList())
+    val books by viewModel.repository.allBooks.collectAsState(emptyList())
+    val deletedBooks by viewModel.deletedBooks.collectAsState(emptyList())
+    val deletedChapters by viewModel.deletedChapters.collectAsState(emptyList())
     val context = LocalContext.current
 
     var currentMainTab by remember { mutableStateOf(0) } // 0 = Library, 1 = Deleted Items (Trash)
     var trashSubTab by remember { mutableStateOf(0) } // 0 = Novels, 1 = Chapters
     var showEmptyTrashDialog by remember { mutableStateOf(false) }
 
-    // Search, Filter, Sort, Batch state (unified with MainViewModel)
+    // Search, Filter, Sort, Batch state
     var searchQuery by remember { mutableStateOf("") }
-    var sortBy by remember { mutableStateOf("Title A-Z") } // "Title A-Z", "Title Z-A", "Total Chapters", "Unread Chapters", "Last Updated"
+    var sortBy by remember { mutableStateOf(LibraryPrefs.sort(context)) }
+    var quickFilter by remember { mutableStateOf(LibraryPrefs.filter(context)) }
+    var hideFinished by remember { mutableStateOf(LibraryPrefs.hideFinished(context)) }
+    val updateEntries by remember { com.example.background.ChapterUpdatesStore.get(context).entries }.collectAsState()
+    var isBatchMode by remember { mutableStateOf(false) }
+    var selectedBookIds by remember { mutableStateOf(emptySet<String>()) }
 
     var showImportProgressDialog by remember { mutableStateOf(false) }
     var importProgressMessage by remember { mutableStateOf("") }
@@ -85,10 +90,18 @@ fun LibraryScreen(
     var importStatusMessage by remember { mutableStateOf("") }
 
     // Batch book stats map from Room (No N+1 queries)
-    val bookStatsMap by viewModel.allBookStatsMap.collectAsStateWithLifecycle()
+    val bookStatsMap by viewModel.allBookStatsMap.collectAsState()
 
     // Category / Shelf state
-    val categories = listOf("All", "Reading", "Plan to Read", "Waiting", "Completed", "Favorites")
+    var shelfVersion by remember { mutableIntStateOf(0) } // bumps when a shelf is added/removed
+    val shelves = remember(shelfVersion) { LibraryPrefs.shelves(context) }
+    val categories = listOf("All") + shelves
+    var showNewShelfDialog by remember { mutableStateOf(false) }
+    var structureBookId by remember { mutableStateOf<String?>(null) }
+    structureBookId?.let { id ->
+        com.example.ui.components.ChapterStructureDialog(id, viewModel) { structureBookId = null }
+    }
+    var shelfToRemove by remember { mutableStateOf<String?>(null) }
     var selectedCategory by remember { mutableStateOf(viewModel.settings.activeLibraryCategory) }
 
     // Export with missing chapters state
@@ -122,43 +135,14 @@ fun LibraryScreen(
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
-        if (uris.size == 1) {
+        if (uris.isNotEmpty()) {
             val firstUri = uris.first()
-            val isEpub = firstUri.toString().endsWith(".epub", ignoreCase = true) ||
-                (context.contentResolver.getType(firstUri)?.contains("epub") == true)
+            val isEpub = firstUri.toString().endsWith(".epub", ignoreCase = true) || 
+                         (context.contentResolver.getType(firstUri)?.contains("epub") == true)
             pendingImportUri = firstUri
             pendingImportIsEpub = isEpub
             importCustomUrl = ""
             showConfigureImportDialog = true
-        } else if (uris.size > 1) {
-            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                var imported = 0
-                var failed = 0
-                val details = mutableListOf<String>()
-                uris.forEachIndexed { idx, uri ->
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        importProgressMessage = "Importing file ${idx + 1} of ${uris.size}..."
-                        showImportProgressDialog = true
-                    }
-                    val importRes = com.example.util.EpubImporter.import(context, uri)
-                    if (importRes != null) {
-                        val bookWithCover = com.example.util.EpubImporter.saveCoverAndBuildBook(
-                            context, importRes.book, importRes.coverBytes
-                        )
-                        viewModel.repository.insertBookAndChapters(bookWithCover, importRes.chapters)
-                        imported++
-                        details.add("• ${bookWithCover.title} (${importRes.chapters.size} ch)")
-                    } else {
-                        failed++
-                    }
-                }
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    showImportProgressDialog = false
-                    val header = "Batch import complete: $imported imported" + if (failed > 0) ", $failed failed." else "."
-                    importStatusMessage = (listOf(header) + details).joinToString("\n")
-                    showImportStatusDialog = true
-                }
-            }
         }
     }
 
@@ -200,21 +184,109 @@ fun LibraryScreen(
         }
     }
 
-    val filteredAndSortedBooks = remember(books, searchQuery, sortBy, selectedCategory, bookStatsMap) {
+    val filteredAndSortedBooks = remember(books, searchQuery, sortBy, selectedCategory, bookStatsMap, quickFilter, updateEntries, hideFinished) {
         var list = books.filter {
             (selectedCategory == "All" || it.category.equals(selectedCategory, ignoreCase = true)) &&
             (it.title.contains(searchQuery, ignoreCase = true) || it.author.contains(searchQuery, ignoreCase = true))
         }
-        
+        list = list.filter { b ->
+            // Same chapter-number progress as the cards show.
+            val p = com.example.util.ReadingProgress.of(b, bookStatsMap[b.id])
+            when (quickFilter) {
+                "Unread" -> p.left > 0
+                "New chapters" -> (updateEntries[b.id]?.newCount ?: 0) > 0
+                "Not started" -> !p.started
+                "Finished" -> p.caughtUp
+                else -> !(hideFinished && p.caughtUp)
+            }
+        }
+
         list = when (sortBy) {
+            "Recently read" -> list.sortedByDescending { LibraryPrefs.lastReadAt(context, it.id) }
             "Title A-Z" -> list.sortedBy { it.title.lowercase() }
             "Title Z-A" -> list.sortedByDescending { it.title.lowercase() }
             "Total Chapters" -> list.sortedByDescending { it.totalChapters }
-            "Unread Chapters" -> list.sortedByDescending { bookStatsMap[it.id]?.unreadCount ?: 0 }
+            "Most unread" -> list.sortedByDescending { bookStatsMap[it.id]?.unreadCount ?: 0 }
             "Last Updated" -> list.sortedByDescending { it.updatedAt }
             else -> list.sortedBy { it.title.lowercase() }
         }
         list
+    }
+
+    if (showNewShelfDialog) {
+        var newShelf by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showNewShelfDialog = false },
+            title = { Text("Shelves") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newShelf,
+                        onValueChange = { newShelf = it },
+                        label = { Text("New shelf name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    var autoShelves by remember { mutableStateOf(com.example.viewmodel.AutoShelves.isEnabled(context)) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Automatic Waiting shelf", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Caught-up novels move to Waiting and back to Reading when new chapters arrive",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = autoShelves, onCheckedChange = {
+                            autoShelves = it
+                            com.example.viewmodel.AutoShelves.setEnabled(context, it)
+                        })
+                    }
+                    val custom = remember(shelfVersion) { LibraryPrefs.customShelves(context) }
+                    if (custom.isNotEmpty()) Text("Your shelves", style = MaterialTheme.typography.labelLarge)
+                    custom.forEach { name ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(name, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { shelfToRemove = name }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Remove shelf $name")
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = newShelf.isNotBlank(), onClick = {
+                    if (LibraryPrefs.addShelf(context, newShelf)) {
+                        shelfVersion++
+                        newShelf = ""
+                    } else {
+                        android.widget.Toast.makeText(context, "That shelf already exists", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("Add") }
+            },
+            dismissButton = { TextButton(onClick = { showNewShelfDialog = false }) { Text("Done") } }
+        )
+    }
+    shelfToRemove?.let { name ->
+        AlertDialog(
+            onDismissRequest = { shelfToRemove = null },
+            title = { Text("Remove \"$name\"?") },
+            text = { Text("Its novels move to Reading. Nothing is deleted.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val ids = books.filter { it.category.equals(name, true) }.map { it.id }.toSet()
+                    if (ids.isNotEmpty()) viewModel.library.bulkUpdateCategory(ids, "Reading") { }
+                    LibraryPrefs.removeShelf(context, name)
+                    if (selectedCategory == name) {
+                        selectedCategory = "All"
+                        viewModel.settings.updateActiveLibraryCategory("All")
+                    }
+                    shelfVersion++
+                    shelfToRemove = null
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { shelfToRemove = null }) { Text("Cancel") } }
+        )
     }
 
     // Glossary state
@@ -380,25 +452,6 @@ fun LibraryScreen(
                         )
                     },
                     actions = {
-                        IconButton(
-                            onClick = { viewModel.library.seedSampleNovels(force = true) },
-                            enabled = !viewModel.library.isSeedingSamples
-                        ) {
-                            if (viewModel.library.isSeedingSamples) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.AutoStories,
-                                    contentDescription = "Load 500+ Ch Sample Novels",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-
                         IconButton(onClick = onNavigateToSettings) {
                             Icon(
                                 imageVector = Icons.Default.Settings,
@@ -594,11 +647,22 @@ fun LibraryScreen(
                             expanded = showSortMenu,
                             onDismissRequest = { showSortMenu = false }
                         ) {
-                            listOf("Title A-Z", "Title Z-A", "Total Chapters", "Unread Chapters", "Last Updated").forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text("Hide finished novels") },
+                                leadingIcon = { Checkbox(checked = hideFinished, onCheckedChange = null) },
+                                onClick = {
+                                    hideFinished = !hideFinished
+                                    LibraryPrefs.setHideFinished(context, hideFinished)
+                                    showSortMenu = false
+                                }
+                            )
+                            HorizontalDivider()
+                            LibraryPrefs.SORTS.forEach { option ->
                                 DropdownMenuItem(
                                     text = { Text(option) },
                                     onClick = {
                                         sortBy = option
+                                        LibraryPrefs.setSort(context, option)
                                         showSortMenu = false
                                     }
                                 )
@@ -619,14 +683,14 @@ fun LibraryScreen(
 
                         IconButton(
                             onClick = { 
-                                viewModel.isLibraryMultiSelectMode = !viewModel.isLibraryMultiSelectMode
-                                viewModel.selectedLibraryBookIds = emptySet()
+                                isBatchMode = !isBatchMode 
+                                selectedBookIds = emptySet()
                             }
                         ) {
                             Icon(
-                                imageVector = if (viewModel.isLibraryMultiSelectMode) Icons.Default.Close else Icons.Default.Checklist,
+                                imageVector = if (isBatchMode) Icons.Default.Close else Icons.Default.Checklist,
                                 contentDescription = "Batch Actions",
-                                tint = if (viewModel.isLibraryMultiSelectMode) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                tint = if (isBatchMode) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                             )
                         }
 
@@ -676,8 +740,7 @@ fun LibraryScreen(
                     }
                 }
 
-                if (viewModel.isLibraryMultiSelectMode) {
-                    val selectedBookIds = viewModel.selectedLibraryBookIds
+                if (isBatchMode) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -709,13 +772,15 @@ fun LibraryScreen(
                                     expanded = showBatchCategoryMenu,
                                     onDismissRequest = { showBatchCategoryMenu = false }
                                 ) {
-                                    listOf("Reading", "Plan to Read", "Waiting", "Completed", "Favorites").forEach { cat ->
+                                    shelves.forEach { cat ->
                                         DropdownMenuItem(
                                             text = { Text("Move to $cat") },
                                             onClick = {
                                                 showBatchCategoryMenu = false
                                                 viewModel.library.bulkUpdateCategory(selectedBookIds, cat) { msg ->
                                                     android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                                    isBatchMode = false
+                                                    selectedBookIds = emptySet()
                                                 }
                                             }
                                         )
@@ -728,6 +793,8 @@ fun LibraryScreen(
                                     if (selectedBookIds.isNotEmpty()) {
                                         viewModel.library.bulkReScrapeBooks(selectedBookIds) { msg ->
                                             android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                                            isBatchMode = false
+                                            selectedBookIds = emptySet()
                                         }
                                     }
                                 },
@@ -744,6 +811,8 @@ fun LibraryScreen(
                                 onClick = {
                                     if (selectedBookIds.isNotEmpty()) {
                                         viewModel.library.bulkDeleteBooks(selectedBookIds)
+                                        isBatchMode = false
+                                        selectedBookIds = emptySet()
                                     }
                                 },
                                 enabled = selectedBookIds.isNotEmpty(),
@@ -757,6 +826,26 @@ fun LibraryScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // Quick filters: one tap narrows the shelf to what you want to read now.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            LibraryPrefs.FILTERS.forEach { f ->
+                FilterChip(
+                    selected = quickFilter == f,
+                    onClick = {
+                        quickFilter = if (quickFilter == f) "" else f
+                        LibraryPrefs.setFilter(context, quickFilter)
+                    },
+                    label = { Text(f, fontSize = 12.sp) }
+                )
             }
         }
 
@@ -794,6 +883,11 @@ fun LibraryScreen(
                     }
                 )
             }
+            Tab(
+                selected = false,
+                onClick = { showNewShelfDialog = true },
+                text = { Text("+ Shelf", color = MaterialTheme.colorScheme.primary) }
+            )
         }
                 } // ends if (currentMainTab == 0) header controls
             } // ends Column inside Box
@@ -810,8 +904,8 @@ fun LibraryScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp + com.example.ui.components.LocalPlayerOverlayPadding.current)
                 ) {
             if (filteredAndSortedBooks.isEmpty()) {
                 item {
@@ -862,36 +956,14 @@ fun LibraryScreen(
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             )
                             Spacer(modifier = Modifier.height(16.dp))
-                            Button(
-                                onClick = { viewModel.library.seedSampleNovels(force = true) },
-                                enabled = !viewModel.library.isSeedingSamples,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.testTag("load_sample_novels_btn")
-                            ) {
-                                if (viewModel.library.isSeedingSamples) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Generating 5 Sample Novels...")
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Default.AutoStories,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Load 5 Sample Novels (500+ Ch Each)")
-                                }
-                            }
                         }
                     }
                 }
             } else {
                 items(filteredAndSortedBooks) { book ->
                     LibraryBookItem(
+                        onFixStructure = { structureBookId = book.id },
+                        shelves = shelves,
                         book = book,
                         onRead = { onOpenBook(book.id) },
                         onListen = { viewModel.progress.startTtsForBook(book) },
@@ -968,13 +1040,13 @@ fun LibraryScreen(
                             }
                         },
                         isCheckingNewChapters = viewModel.isCheckingNewChapters && viewModel.checkingNewChaptersBookId == book.id,
-                        isBatchMode = viewModel.isLibraryMultiSelectMode,
-                        isSelected = viewModel.selectedLibraryBookIds.contains(book.id),
+                        isBatchMode = isBatchMode,
+                        isSelected = selectedBookIds.contains(book.id),
                         onToggleSelect = {
-                            viewModel.selectedLibraryBookIds = if (viewModel.selectedLibraryBookIds.contains(book.id)) {
-                                viewModel.selectedLibraryBookIds - book.id
+                            selectedBookIds = if (selectedBookIds.contains(book.id)) {
+                                selectedBookIds - book.id
                             } else {
-                                viewModel.selectedLibraryBookIds + book.id
+                                selectedBookIds + book.id
                             }
                         },
                         unreadCount = bookStatsMap[book.id]?.unreadCount ?: 0,
@@ -1523,7 +1595,7 @@ fun LibraryScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf("Reading", "Plan to Read", "Waiting", "Completed", "Favorites").forEach { cat ->
+                        shelves.forEach { cat ->
                             FilterChip(
                                 selected = editCategory == cat,
                                 onClick = { editCategory = cat },
@@ -1732,768 +1804,6 @@ fun LibraryScreen(
             onDismiss = { showSourceMigrationDialog = false }
         )
     }
-}
-
-@Composable
-fun LibraryBookItem(
-    book: BookEntity,
-    onRead: () -> Unit,
-    onListen: () -> Unit,
-    onGlossary: () -> Unit,
-    onExportEpub: () -> Unit,
-    onExportPdf: () -> Unit,
-    onDelete: () -> Unit,
-    onRescrapeCorrupted: () -> Unit,
-    onCheckNewChapters: () -> Unit,
-    onDownloadBatch: (Int) -> Unit = {},
-    onDownloadAllRemaining: () -> Unit = {},
-    onRefreshToc: () -> Unit = {},
-    isCheckingNewChapters: Boolean,
-    isBatchMode: Boolean = false,
-    isSelected: Boolean = false,
-    onToggleSelect: () -> Unit = {},
-    unreadCount: Int = 0,
-    downloadedCount: Int = 0,
-    bookStats: BookStats? = null,
-    onUpdateCategory: (String) -> Unit = {},
-    onMigrateSource: () -> Unit = {},
-    onEditDetails: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var expandedMenu by remember { mutableStateOf(false) }
-
-    // Title formatted up to 15 words, displaying across up to two lines
-    val displayTitle = remember(book.title) {
-        val words = book.title.trim().split(Regex("\\s+"))
-        if (words.size > 15) {
-            words.take(15).joinToString(" ") + "…"
-        } else {
-            book.title
-        }
-    }
-
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(enabled = !isBatchMode) { onRead() }
-            .testTag("library_book_card_${book.id}"),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
-        ),
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = if (isBatchMode) Modifier.clickable { onToggleSelect() } else Modifier
-            ) {
-                if (isBatchMode) {
-                    Checkbox(
-                        checked = isSelected,
-                        onCheckedChange = { onToggleSelect() },
-                        modifier = Modifier.align(Alignment.CenterVertically)
-                    )
-                }
-                // Cover image or Placeholder
-                val hasLocalCover = !book.coverLocalPath.isNullOrEmpty() && File(book.coverLocalPath!!).exists()
-                if (hasLocalCover) {
-                    AsyncImage(
-                        model = File(book.coverLocalPath!!),
-                        contentDescription = "${book.title} Cover",
-                        modifier = Modifier
-                            .size(width = 64.dp, height = 90.dp)
-                            .clip(RoundedCornerShape(8.dp)),
-                        contentScale = ContentScale.Crop
-                    )
-                } else if (!book.coverUrl.isNullOrEmpty()) {
-                    AsyncImage(
-                        model = book.coverUrl,
-                        contentDescription = "${book.title} Cover",
-                        modifier = Modifier
-                            .size(width = 64.dp, height = 90.dp)
-                            .clip(RoundedCornerShape(8.dp)),
-                        contentScale = ContentScale.Crop
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 64.dp, height = 90.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        MaterialTheme.colorScheme.primaryContainer,
-                                        MaterialTheme.colorScheme.secondary
-                                    )
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = book.title.take(1).uppercase(),
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                color = Color.White,
-                                fontWeight = FontWeight.Black,
-                                fontSize = 24.sp
-                            )
-                        )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Text(
-                            text = displayTitle,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 15.sp,
-                                lineHeight = 19.sp
-                            ),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        Box {
-                            IconButton(
-                                onClick = { expandedMenu = true },
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(imageVector = Icons.Default.MoreVert, contentDescription = "Menu")
-                            }
-                            DropdownMenu(
-                                expanded = expandedMenu,
-                                onDismissRequest = { expandedMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Listen (TTS)") },
-                                    onClick = {
-                                        expandedMenu = false
-                                        onListen()
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.VolumeUp, contentDescription = null) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Table of Contents") },
-                                    onClick = {
-                                        expandedMenu = false
-                                        onRead()
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.FormatListNumbered, contentDescription = null) }
-                                )
-                                Divider()
-                                // Shelf / Status category selection
-                                Text(
-                                    text = "SHELF / STATUS",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                )
-                                val shelfOptions = listOf(
-                                    "Reading" to Icons.Default.MenuBook,
-                                    "Plan to Read" to Icons.Default.BookmarkBorder,
-                                    "Waiting" to Icons.Default.HourglassEmpty,
-                                    "Completed" to Icons.Default.CheckCircleOutline,
-                                    "Favorites" to Icons.Default.FavoriteBorder
-                                )
-                                shelfOptions.forEach { (catName, icon) ->
-                                    val isCurrent = book.category.equals(catName, ignoreCase = true)
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = catName,
-                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                                )
-                                                if (isCurrent) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Check,
-                                                        contentDescription = "Current shelf",
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        onClick = {
-                                            expandedMenu = false
-                                            onUpdateCategory(catName)
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = icon,
-                                                contentDescription = null,
-                                                tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    )
-                                }
-                                Divider()
-                                if (!book.url.startsWith("local://")) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Text("Check for New Chapters")
-                                                if (isCheckingNewChapters) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(16.dp),
-                                                        strokeWidth = 2.dp,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        onClick = {
-                                            expandedMenu = false
-                                            onCheckNewChapters()
-                                        },
-                                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                                        enabled = !isCheckingNewChapters
-                                    )
-                                }
-                                if (!book.url.startsWith("local://")) {
-                                    DropdownMenuItem(
-                                        text = { Text("Refresh Table of Contents") },
-                                        onClick = {
-                                            expandedMenu = false
-                                            onRefreshToc()
-                                        },
-                                        leadingIcon = { Icon(Icons.Default.ListAlt, contentDescription = null) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Download Next 10 Chapters") },
-                                        onClick = {
-                                            expandedMenu = false
-                                            onDownloadBatch(10)
-                                        },
-                                        leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Download Next 50 Chapters") },
-                                        onClick = {
-                                            expandedMenu = false
-                                            onDownloadBatch(50)
-                                        },
-                                        leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Download All Remaining") },
-                                        onClick = {
-                                            expandedMenu = false
-                                            onDownloadAllRemaining()
-                                        },
-                                        leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) }
-                                    )
-                                    Divider()
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("Manage Glossary") },
-                                    onClick = {
-                                        expandedMenu = false
-                                        onGlossary()
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.Spellcheck, contentDescription = null) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Export EPUB") },
-                                    onClick = {
-                                        expandedMenu = false
-                                        onExportEpub()
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Export PDF") },
-                                    onClick = {
-                                        expandedMenu = false
-                                        onExportPdf()
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Rescrape Corrupted Chapters") },
-                                    onClick = {
-                                        expandedMenu = false
-                                        onRescrapeCorrupted()
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) }
-                                )
-                                if (!book.url.startsWith("local://")) {
-                                    DropdownMenuItem(
-                                        text = { Text("Switch / Migrate Source") },
-                                        onClick = {
-                                            expandedMenu = false
-                                            onMigrateSource()
-                                        },
-                                        leadingIcon = { Icon(Icons.Default.SwapHoriz, contentDescription = null) }
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("Edit Novel Details") },
-                                    onClick = {
-                                        expandedMenu = false
-                                        onEditDetails()
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) }
-                                )
-                                Divider()
-                                DropdownMenuItem(
-                                    text = { Text("Delete Novel", color = MaterialTheme.colorScheme.error) },
-                                    onClick = {
-                                        expandedMenu = false
-                                        onDelete()
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) }
-                                )
-                            }
-                        }
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Author: ${book.author}",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (book.url.startsWith("local://")) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = RoundedCornerShape(4.dp)
-                            ) {
-                                Text(
-                                    text = "Imported",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = book.synopsis,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                        ),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                }
-            }
-
-            // Info row (Chapters Downloaded and unread count)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Start,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (downloadedCount == book.totalChapters) "${book.totalChapters} Chapters Downloaded" else "$downloadedCount / ${book.totalChapters} Downloaded",
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
-                )
-                if (unreadCount > 0) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(4.dp),
-                        modifier = Modifier.padding(start = 8.dp)
-                    ) {
-                        Text(
-                            text = "$unreadCount unread",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                if (isCheckingNewChapters) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-
-            // Offline availability progress bar
-            if (downloadedCount < book.totalChapters && book.totalChapters > 0) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Offline Available: ${((downloadedCount.toFloat() / book.totalChapters) * 100).toInt()}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                        Text(
-                            text = "${book.totalChapters - downloadedCount} pending",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = downloadedCount.toFloat() / book.totalChapters,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = MaterialTheme.colorScheme.secondary,
-                        trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
-                }
-            }
-
-            // Reading progress percentage & bar
-            val totalChaps = maxOf(book.totalChapters, downloadedCount, bookStats?.maxChapterNumber ?: 0)
-            val currentReadChNum = maxOf(
-                book.lastReadChapterNumber,
-                bookStats?.maxReadChapterNumber ?: 0,
-                bookStats?.readCount ?: 0,
-                if (totalChaps > 0) (totalChaps - unreadCount).coerceAtLeast(0) else 0
-            )
-            val progressPercent = if (totalChaps > 0) {
-                ((currentReadChNum.toFloat() / totalChaps) * 100).toInt().coerceIn(0, 100)
-            } else {
-                0
-            }
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (totalChaps > 0) {
-                            if (currentReadChNum >= totalChaps) "Reading Progress: 100% (Completed)"
-                            else "Reading Progress: $progressPercent%"
-                        } else {
-                            "Reading Progress: Not started"
-                        },
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Medium
-                        )
-                    )
-                    Text(
-                        text = if (totalChaps > 0) {
-                            if (currentReadChNum > 0) "Ch. $currentReadChNum / $totalChaps Read"
-                            else "0 / $totalChaps Read"
-                        } else {
-                            "0 Chapters"
-                        },
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                        )
-                    )
-                }
-                LinearProgressIndicator(
-                    progress = if (totalChaps > 0) (currentReadChNum.toFloat() / totalChaps).coerceIn(0f, 1f) else 0f,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.outlineVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun GlossaryManagerDialog(
-    book: BookEntity,
-    viewModel: MainViewModel,
-    onDismiss: () -> Unit
-) {
-    val glossaries by viewModel.repository.getGlossaryFlow(book.id).collectAsState(emptyList())
-    var origText by remember { mutableStateOf("") }
-    var replText by remember { mutableStateOf("") }
-    var editingGlossary by remember { mutableStateOf<GlossaryEntity?>(null) }
-    val scope = rememberCoroutineScope()
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                "Glossary: ${book.title}",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(420.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Add translation rules to replace machine-translated terms dynamically as you read offline.",
-                    style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
-                )
-
-                // AI Glossary Button Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "AI Glossary Assistant",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    )
-                    Button(
-                        onClick = { viewModel.aiFeatures.generateGlossaryWithAi(book) },
-                        enabled = !viewModel.isGeneratingGlossary,
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.testTag("ai_glossary_generate_btn")
-                    ) {
-                        if (viewModel.isGeneratingGlossary) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        } else {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = "AI", modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Generate with AI", fontSize = 11.sp)
-                        }
-                    }
-                }
-                
-                if (viewModel.glossaryStatusMessage.isNotEmpty()) {
-                    Text(
-                        text = viewModel.glossaryStatusMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (viewModel.glossaryStatusMessage.startsWith("Error")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 2.dp)
-                    )
-                }
-
-                Divider()
-
-                // Input fields
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = origText,
-                        onValueChange = { origText = it },
-                        label = { Text(if (editingGlossary != null) "Edit Original" else "Original") },
-                        placeholder = { Text("e.g. Master Lin") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        shape = RoundedCornerShape(6.dp)
-                    )
-
-                    OutlinedTextField(
-                        value = replText,
-                        onValueChange = { replText = it },
-                        label = { Text(if (editingGlossary != null) "Edit Replace" else "Replace") },
-                        placeholder = { Text("e.g. Lin Feng") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        shape = RoundedCornerShape(6.dp)
-                    )
-
-                    if (editingGlossary != null) {
-                        IconButton(
-                            onClick = {
-                                editingGlossary = null
-                                origText = ""
-                                replText = ""
-                            },
-                            modifier = Modifier
-                                .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(6.dp))
-                                .size(48.dp)
-                        ) {
-                            Icon(imageVector = Icons.Default.Close, contentDescription = "Cancel Edit", tint = MaterialTheme.colorScheme.onErrorContainer)
-                        }
-                    }
-
-                    IconButton(
-                        onClick = {
-                            if (origText.trim().isNotEmpty()) {
-                                scope.launch {
-                                    val toSave = editingGlossary?.copy(
-                                        originalText = origText.trim(),
-                                        replacementText = replText.trim()
-                                    ) ?: GlossaryEntity(
-                                        bookId = book.id,
-                                        originalText = origText.trim(),
-                                        replacementText = replText.trim()
-                                    )
-                                    viewModel.repository.insertGlossary(toSave)
-                                    editingGlossary = null
-                                    origText = ""
-                                    replText = ""
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(6.dp))
-                            .size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (editingGlossary != null) Icons.Default.Check else Icons.Default.Add,
-                            contentDescription = if (editingGlossary != null) "Save Edit" else "Add",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                }
-
-                Divider()
-
-                // List of glossary terms
-                Text(
-                    text = "Active Replacements (${glossaries.size})",
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
-                )
-
-                if (glossaries.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "No glossary terms defined.",
-                            style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(glossaries) { glossary ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        color = if (editingGlossary?.id == glossary.id) {
-                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                        },
-                                        shape = RoundedCornerShape(6.dp)
-                                    )
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = glossary.originalText,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                    Text(
-                                        text = glossary.replacementText.ifEmpty { "(deleted)" },
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    IconButton(
-                                        onClick = {
-                                            editingGlossary = glossary
-                                            origText = glossary.originalText
-                                            replText = glossary.replacementText
-                                        },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(imageVector = Icons.Default.Edit, contentDescription = "Edit", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                    }
-
-                                    IconButton(
-                                        onClick = {
-                                            scope.launch {
-                                                if (editingGlossary?.id == glossary.id) {
-                                                    editingGlossary = null
-                                                    origText = ""
-                                                    replText = ""
-                                                }
-                                                viewModel.repository.deleteGlossary(glossary)
-                                            }
-                                        },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(imageVector = Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = onDismiss) {
-                Text("Close")
-            }
-        }
-    )
 }
 
 // Share Intent helper for compiled EPUB/PDF

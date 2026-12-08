@@ -102,6 +102,36 @@ data class PluginConfig(
      */
     @Json(name = "customUserAgent") val customUserAgent: String = "",
 
+    /**
+     * Where the chapter list lives when it is not on the book page itself. Placeholders:
+     * `{url}` the book URL without a trailing slash, `{origin}` scheme + host, `{slug}` the last
+     * path segment (minus `.html`), `{novelId}` the book page's `data-novel-id` attribute (falls
+     * back to the slug). Examples: `{url}/chapters`, `{origin}/ajax/chapter-archive?novelId={novelId}`.
+     */
+    @Json(name = "tocUrlTemplate") val tocUrlTemplate: String = "",
+
+    /**
+     * In-app search. `{query}` is replaced with the URL-encoded search text. With [searchPostBody]
+     * set the page is fetched with a form POST of that body instead of a GET.
+     */
+    @Json(name = "searchUrlTemplate") val searchUrlTemplate: String = "",
+    @Json(name = "searchPostBody") val searchPostBody: String = "",
+    /** Links to book pages on the search results page. */
+    @Json(name = "searchResultSelector") val searchResultSelector: String = "",
+    /** Replaces the generated results script. Must return `[{ title, url, cover }]` or `{ ready:false }`. */
+    @Json(name = "customSearchJs") val customSearchJs: String? = null,
+
+    /** Language of the site's text: "en", or "zh" for raw Chinese sites (translated on download). */
+    @Json(name = "language") val language: String = "en",
+
+    /** A page listing popular novels, shown under Discover. Uses [searchResultSelector]. */
+    @Json(name = "browseUrl") val browseUrl: String = "",
+    /** Links to books on [browseUrl]; defaults to [searchResultSelector]. */
+    @Json(name = "browseResultSelector") val browseResultSelector: String = "",
+
+    /** A known book on this site, used by the source health check. */
+    @Json(name = "testUrl") val testUrl: String = "",
+
     /** True for plugins shipped inside the app. Set by the loader, never read from JSON. */
     @Transient val isBuiltIn: Boolean = false
 )

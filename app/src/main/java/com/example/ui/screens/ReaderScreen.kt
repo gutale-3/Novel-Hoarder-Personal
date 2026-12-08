@@ -8,7 +8,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -17,13 +21,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
 import com.example.ui.components.*
 import com.example.util.WatermarkCleaner
 import com.example.viewmodel.MainViewModel
 import kotlinx.coroutines.launch
+import com.example.ui.components.BrightnessEdge
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -36,12 +40,20 @@ fun ReaderScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val bookState by viewModel.repository.getBookFlow(bookId).collectAsStateWithLifecycle(null)
-    val chapters by viewModel.repository.getChaptersFlow(bookId).collectAsStateWithLifecycle(emptyList())
-    val archivedChapters by viewModel.progress.getArchivedChaptersFlow(bookId).collectAsStateWithLifecycle(emptyList())
-    val bookmarks by viewModel.repository.getBookmarksFlow(bookId).collectAsStateWithLifecycle(emptyList())
-    val glossaries by viewModel.repository.getGlossaryFlow(bookId).collectAsStateWithLifecycle(emptyList())
-    val textReplacementRules by viewModel.textRules.getRulesForBookFlow(bookId).collectAsStateWithLifecycle(emptyList())
+    // Flows are remembered: a new Flow on each recomposition restarts every query (all chapter
+    // text) while scrolling.
+    val bookState by remember(bookId) { viewModel.repository.getBookFlow(bookId) }.collectAsState(null)
+    // Lists without chapter text (fast to load); the open chapter's text is loaded on its own below.
+    val chapters by remember(bookId) { viewModel.repository.getChapterOutlineFlow(bookId) }.collectAsState(emptyList())
+    val archivedChapters by remember(bookId) { viewModel.repository.getArchivedChapterOutlineFlow(bookId) }.collectAsState(emptyList())
+    val bookmarks by remember(bookId) { viewModel.repository.getBookmarksFlow(bookId) }.collectAsState(emptyList())
+    val glossaries by remember(bookId) { viewModel.repository.getGlossaryFlow(bookId) }.collectAsState(emptyList())
+    val textReplacementRules by remember(bookId) { viewModel.textRules.getRulesForBookFlow(bookId) }.collectAsState(emptyList())
+
+    DisposableEffect(Unit) {
+        com.example.ui.components.ReaderPaging.readerShown()
+        onDispose { com.example.ui.components.ReaderPaging.readerHidden() }
+    }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -101,25 +113,7 @@ fun ReaderScreen(
     val barBgColor = readerBgColor
     val barContentColor = readerTextColor
 
-    val selectedFontFamily = remember(viewModel.readerFontFamily, viewModel.readerCustomFontPath) {
-        when (viewModel.readerFontFamily) {
-            "sans" -> FontFamily.SansSerif
-            "mono" -> FontFamily.Monospace
-            "custom" -> {
-                val file = File(viewModel.readerCustomFontPath)
-                if (file.exists()) {
-                    try {
-                        FontFamily(Font(file))
-                    } catch (e: Exception) {
-                        FontFamily.Serif
-                    }
-                } else {
-                    FontFamily.Serif
-                }
-            }
-            else -> FontFamily.Serif
-        }
-    }
+    val selectedFontFamily = com.example.ui.theme.ReaderFonts.resolve(viewModel.readerFontFamily, viewModel.readerCustomFontPath)
 
     // Automatic Ambient Syncing via Light Sensor
     DisposableEffect(viewModel.readerAmbientSyncEnabled) {
@@ -161,17 +155,7 @@ fun ReaderScreen(
         }
     }
 
-    // Respond to explicit navigation args updates (e.g., tapping TTS notification)
-    LaunchedEffect(initialChapterId, initialParaIndex) {
-        if (!initialChapterId.isNullOrEmpty()) {
-            currentChapterId = initialChapterId
-            if (initialParaIndex >= 0) {
-                lazyListState.scrollToItem(initialParaIndex + READER_HEADER_ITEMS)
-            }
-        }
-    }
-
-    // Load book's last read chapter, prioritizing active/paused TTS session and latest saved progress
+    // Load book's last read chapter, prioritizing active/paused TTS session and latest saved chapter
     LaunchedEffect(bookState?.id, chapters) {
         if (currentChapterId.isEmpty() && chapters.isNotEmpty()) {
             val ttsChId = if (viewModel.ttsPlayingBook?.id == bookId) viewModel.ttsPlayingChapter?.id else null
@@ -187,16 +171,60 @@ fun ReaderScreen(
     }
 
     // Active Chapter object
-    val activeChapter = remember(chapters, currentChapterId) {
+    val outlineActive = remember(chapters, archivedChapters, currentChapterId) {
         if (currentChapterId.isEmpty()) {
             chapters.firstOrNull()
         } else {
-            chapters.find { it.id == currentChapterId }
+            // A hidden chapter opened from the drawer or a bookmark still opens.
+            chapters.find { it.id == currentChapterId } ?: archivedChapters.find { it.id == currentChapterId }
+        }
+    }
+    val fullActive by remember(outlineActive?.id) {
+        outlineActive?.let { viewModel.repository.getChapterFlow(it.id) } ?: kotlinx.coroutines.flow.flowOf(null)
+    }.collectAsState(null)
+    // The full chapter (with text); null for the moment it takes to load.
+    val rawActiveChapter = fullActive?.takeIf { it.id == outlineActive?.id && !it.isDeleted }
+
+    // AI polish: show the polished copy when the novel has it switched on (the original stays
+    // in the database and is what editing tools change).
+    val polisher = remember { com.example.NovelHoarderApp.getContainer(context.applicationContext as android.app.Application).polisher }
+    var polishOn by remember(bookId) { mutableStateOf(polisher.isEnabled(bookId)) }
+    var showPolishDialog by remember { mutableStateOf(false) }
+    val polishedCopy by remember(rawActiveChapter?.id) {
+        rawActiveChapter?.let { viewModel.repository.getPolishedChapterFlow(it.id) } ?: kotlinx.coroutines.flow.flowOf(null)
+    }.collectAsState(null)
+    val activeChapter = remember(rawActiveChapter, polishedCopy, polishOn) {
+        val raw = rawActiveChapter
+        val p = polishedCopy
+        if (raw != null && polishOn && p != null && p.chapterId == raw.id && polisher.isCurrent(p, raw)) raw.copy(content = p.content) else raw
+    }
+    // Polish this chapter and the next two as they're reached.
+    LaunchedEffect(rawActiveChapter?.id, polishOn) {
+        val raw = rawActiveChapter ?: return@LaunchedEffect
+        if (!polishOn || !polisher.isAvailable()) return@LaunchedEffect
+        val idx = chapters.indexOfFirst { it.id == raw.id }
+        val ahead = listOf(raw) + (if (idx >= 0) chapters.drop(idx + 1).take(2) else emptyList())
+        com.example.NovelHoarderApp.getContainer(context.applicationContext as android.app.Application).appScope.launch {
+            for (ch in ahead) {
+                val full = viewModel.repository.getChapter(ch.id) ?: continue // the list has no text
+                if (full.content.isNotBlank()) polisher.polish(full)
+            }
+        }
+    }
+
+    // In page-turn mode there is no scrolling list; PagedReader saves the paragraph on each page
+    // turn, so that is the position to keep (the list's index is stale there).
+    fun currentReadingParagraph(): Int {
+        val ch = activeChapter
+        return if (viewModel.settings.readerPageTurnMode && ch != null) {
+            viewModel.progress.getSavedParagraphIndex(bookId, ch.id).coerceAtLeast(0)
+        } else {
+            (lazyListState.firstVisibleItemIndex - READER_HEADER_ITEMS).coerceAtLeast(0)
         }
     }
 
     // Whenever active chapter ID changes, save reading progress in database and prefetch next chapters
-    LaunchedEffect(activeChapter?.id, bookState?.id) {
+    LaunchedEffect(rawActiveChapter?.id, bookState?.id) {
         val ch = activeChapter ?: return@LaunchedEffect
         val bk = bookState ?: return@LaunchedEffect
         val ttsActiveOtherChapter = viewModel.ttsPlayingBook?.id == bookId &&
@@ -230,7 +258,10 @@ fun ReaderScreen(
     }
 
     // Restore scroll position or scroll to active TTS / initial target
-    LaunchedEffect(currentChapterId) {
+    var initialTargetUsed by remember { mutableStateOf(false) }
+    val chapterTextLoaded = rawActiveChapter != null
+    LaunchedEffect(currentChapterId, chapterTextLoaded) {
+        if (!chapterTextLoaded) return@LaunchedEffect // wait for the text, or the jump lands on an empty list
         if (currentChapterId.isNotEmpty()) {
             val ttsOnThisChapter = viewModel.ttsPlayingBook?.id == bookId &&
                 viewModel.ttsPlayingChapter?.id == currentChapterId &&
@@ -238,7 +269,8 @@ fun ReaderScreen(
             if (ttsOnThisChapter) {
                 val ttsPara = (viewModel.ttsActiveParagraphIndex ?: 0).coerceAtLeast(0)
                 lazyListState.scrollToItem(ttsPara + READER_HEADER_ITEMS)
-            } else if (currentChapterId == initialChapterId && initialParaIndex >= 0) {
+            } else if (!initialTargetUsed && currentChapterId == initialChapterId && initialParaIndex >= 0) {
+                initialTargetUsed = true
                 lazyListState.scrollToItem(initialParaIndex + READER_HEADER_ITEMS)
             } else {
                 val savedPara = viewModel.progress.getSavedParagraphIndex(bookId, currentChapterId)
@@ -253,8 +285,8 @@ fun ReaderScreen(
         }
     }
 
-    // Auto-save reading progress, bookmark, and reading stats on pause / stop / dispose,
-    // and re-sync UI to TTS chapter/paragraph on resume when user returns to the app!
+    // Auto-save reading progress on pause / stop / dispose, AND re-sync to TTS on resume
+    // so leaving the app while listening and returning NEVER jumps back to an earlier chapter.
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestCurrentChapterId by rememberUpdatedState(currentChapterId)
     val latestChapters by rememberUpdatedState(chapters)
@@ -286,10 +318,9 @@ fun ReaderScreen(
                     (viewModel.ttsIsPlaying || viewModel.ttsIsPaused)
 
                 if (isTtsActiveForBook) {
-                    // Never clobber background TTS position with stale visual scroll position!
                     viewModel.tts.saveTtsProgress(notify = false)
                 } else if (activeChapter != null) {
-                    val currentParagraphIndex = (lazyListState.firstVisibleItemIndex - READER_HEADER_ITEMS).coerceAtLeast(0)
+                    val currentParagraphIndex = currentReadingParagraph()
                     val lines = activeChapter.content.split("\n\n", "\n").filter { it.isNotBlank() }
                     val currentParaText = lines.getOrNull(currentParagraphIndex) ?: ""
                     viewModel.progress.autoSaveProgressAndBookmark(
@@ -318,10 +349,9 @@ fun ReaderScreen(
             if (isTtsActiveForBook) {
                 viewModel.tts.saveTtsProgress(notify = false)
             } else if (activeChapter != null) {
-                val currentParagraphIndex = (lazyListState.firstVisibleItemIndex - READER_HEADER_ITEMS).coerceAtLeast(0)
+                val currentParagraphIndex = currentReadingParagraph()
                 if (latestCurrentChapterId != activeChapter.id) {
-                    // Chapter switched (e.g. user or TTS moved to a new chapter):
-                    // save paragraph offset for the departing chapter WITHOUT overwriting active_reading_chapter_id!
+                    // Chapter switched (e.g., TTS or user moved chapters): never overwrite active chapter!
                     viewModel.progress.saveChapterParagraphOnly(bookId, activeChapter.id, currentParagraphIndex)
                 } else {
                     val lines = activeChapter.content.split("\n\n", "\n").filter { it.isNotBlank() }
@@ -383,9 +413,7 @@ fun ReaderScreen(
         else kotlin.math.ceil(remainingWords.toDouble() / userWpm.toDouble()).toInt().coerceAtLeast(1)
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
+    val readerDrawer: @Composable () -> Unit = {
             ReaderDrawerContent(
                 bookId = bookId,
                 currentChapterId = currentChapterId,
@@ -410,8 +438,9 @@ fun ReaderScreen(
                 onOpenRevisionHistory = { showRevisionHistoryDialog = true }
             )
         }
-    ) {
+    val readerBody: @Composable () -> Unit = {
         Scaffold(
+            containerColor = readerBgColor,
             topBar = {
                 ReaderTopBar(
                     visible = showControls,
@@ -430,7 +459,9 @@ fun ReaderScreen(
                     onOpenTapZones = { showTapZonesDialog = true },
                     onOpenSourceMigration = { showSourceMigrationDialog = true },
                     onOpenTags = { showTagDialogForChapter = activeChapter },
-                    onOpenRevisionHistory = { showRevisionHistoryDialog = true }
+                    onOpenRevisionHistory = { showRevisionHistoryDialog = true },
+                    onOpenPolish = { showPolishDialog = true },
+                    polishActive = polishOn
                 )
             },
             bottomBar = {
@@ -451,30 +482,66 @@ fun ReaderScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                ReaderContent(
-                    bookState = bookState,
+                val pageTurnChapter = activeChapter?.takeIf {
+                    viewModel.settings.readerPageTurnMode && it.content.isNotBlank()
+                }
+                if (pageTurnChapter != null) {
+                    val pageParagraphs = remember(pageTurnChapter.content, viewModel.settings.watermarkRemovalEnabled) {
+                        WatermarkCleaner.cleanParagraphs(
+                            paragraphs = pageTurnChapter.content.split("\n\n", "\n").filter { it.isNotBlank() },
+                            enabled = viewModel.settings.watermarkRemovalEnabled,
+                            customPhrases = viewModel.settings.getCustomWatermarkPhrasesList()
+                        )
+                    }
+                    Box(Modifier.fillMaxSize().background(readerBgColor)) {
+                        PagedReader(
+                            activeChapter = pageTurnChapter,
+                            chapters = chapters,
+                            paragraphs = pageParagraphs,
+                            viewModel = viewModel,
+                            bookId = bookId,
+                            fontFamily = selectedFontFamily,
+                            textColor = readerTextColor,
+                            onToggleControls = { showControls = !showControls },
+                            onSelectChapter = { chId -> currentChapterId = chId }
+                        )
+                    }
+                } else {
+                    ReaderContent(
+                        bookState = bookState,
+                        activeChapter = activeChapter,
+                        chapters = chapters,
+                        bookmarks = bookmarks,
+                        glossaries = glossaries,
+                        textReplacementRules = textReplacementRules,
+                        viewModel = viewModel,
+                        context = context,
+                        lazyListState = lazyListState,
+                        selectedFontFamily = selectedFontFamily,
+                        readerBgColor = readerBgColor,
+                        readerTextColor = readerTextColor,
+                        showControls = showControls,
+                        onToggleControls = { showControls = !showControls },
+                        onOpenFindReplace = { showFindReplaceDialog = true },
+                        onOpenRsvp = { showRsvpModal = true },
+                        onSelectChapter = { chId -> currentChapterId = chId },
+                        onParagraphLongClick = { idx, text ->
+                            selectedParaIndexForBookmark = idx
+                            selectedParaTextForBookmark = text
+                            showBookmarkDialog = true
+                        },
+                        onOpenTags = { showTagDialogForChapter = activeChapter }
+                    )
+                }
+
+                BrightnessEdge()
+
+                PreviouslyOnCard(
+                    bookId = bookId,
                     activeChapter = activeChapter,
                     chapters = chapters,
-                    bookmarks = bookmarks,
-                    glossaries = glossaries,
-                    textReplacementRules = textReplacementRules,
                     viewModel = viewModel,
-                    context = context,
-                    lazyListState = lazyListState,
-                    selectedFontFamily = selectedFontFamily,
-                    readerBgColor = readerBgColor,
-                    readerTextColor = readerTextColor,
-                    showControls = showControls,
-                    onToggleControls = { showControls = !showControls },
-                    onOpenFindReplace = { showFindReplaceDialog = true },
-                    onOpenRsvp = { showRsvpModal = true },
-                    onSelectChapter = { chId -> currentChapterId = chId },
-                    onParagraphLongClick = { idx, text ->
-                        selectedParaIndexForBookmark = idx
-                        selectedParaTextForBookmark = text
-                        showBookmarkDialog = true
-                    },
-                    onOpenTags = { showTagDialogForChapter = activeChapter }
+                    modifier = Modifier.align(Alignment.TopCenter)
                 )
 
                 // Extra-Dim Sub-Zero Night Scrim
@@ -490,7 +557,28 @@ fun ReaderScreen(
         }
     }
 
+    // Tablets / unfolded foldables: keep the chapter list open beside the text.
+    if (com.example.ui.theme.rememberScreenSize() == com.example.ui.theme.ScreenSize.Expanded) {
+        PermanentNavigationDrawer(drawerContent = readerDrawer) { readerBody() }
+    } else {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = readerDrawer
+        ) { readerBody() }
+    }
+
     // --- Dialogs ---
+    if (showPolishDialog) {
+        com.example.ui.components.PolishDialog(
+            bookId = bookId,
+            chapter = rawActiveChapter,
+            polisher = polisher,
+            hasPolishedCopy = polishedCopy?.let { p -> rawActiveChapter?.let { polisher.isCurrent(p, it) } } == true,
+            enabled = polishOn,
+            onEnabledChange = { on -> polishOn = on; polisher.setEnabled(bookId, on) },
+            onDismiss = { showPolishDialog = false }
+        )
+    }
     if (showSettingsDialog) {
         ReaderSettingsDialog(
             viewModel = viewModel,
@@ -516,7 +604,7 @@ fun ReaderScreen(
         ParagraphBookmarkActionDialog(
             bookId = bookId,
             currentChapterId = currentChapterId,
-            activeChapter = activeChapter,
+            activeChapter = rawActiveChapter, // edits change the original text, never the polished copy
             bookState = bookState,
             paragraphIndex = selectedParaIndexForBookmark!!,
             paragraphText = selectedParaTextForBookmark,
@@ -574,18 +662,16 @@ fun ReaderScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val currentActiveChapterIsDeleted = chaptersToDelete.contains(currentChapterId)
-                        viewModel.progress.deleteChapters(bookId, chaptersToDelete) { msg ->
+                        val toDelete = chaptersToDelete.toSet() // the list is cleared before the callback
+                        val currentActiveChapterIsDeleted = currentChapterId in toDelete
+                        val currentIdx = chapters.indexOfFirst { it.id == currentChapterId }
+                        // Land on the nearest surviving chapter: the next one, else the previous one.
+                        val neighbour = (chapters.drop(currentIdx + 1) + chapters.take(maxOf(currentIdx, 0)).reversed())
+                            .firstOrNull { it.id !in toDelete }
+                        viewModel.progress.deleteChapters(bookId, toDelete.toList()) { msg ->
                             android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
                             if (currentActiveChapterIsDeleted) {
-                                scope.launch {
-                                    val remaining = chapters.filterNot { chaptersToDelete.contains(it.id) }
-                                    if (remaining.isNotEmpty()) {
-                                        currentChapterId = remaining.first().id
-                                    } else {
-                                        onBack()
-                                    }
-                                }
+                                if (neighbour != null) currentChapterId = neighbour.id else onBack()
                             }
                         }
                         showDeleteChaptersConfirmDialog = false
@@ -679,5 +765,58 @@ fun ReaderScreen(
             context = context,
             onDismiss = { showRevisionHistoryDialog = false }
         )
+    }
+}
+
+/**
+ * "Previously on…": opening a novel after two days or more away shows a short AI recap of the
+ * chapter before the one being resumed. Needs an AI (Gemini key or on-device model); silent
+ * otherwise. Recaps are cached, so this costs one request per chapter at most.
+ */
+@Composable
+private fun PreviouslyOnCard(
+    bookId: String,
+    activeChapter: com.example.data.local.ChapterEntity?,
+    chapters: List<com.example.data.local.ChapterEntity>,
+    viewModel: com.example.viewmodel.MainViewModel,
+    modifier: Modifier = Modifier
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // When this novel was last read, captured before this visit updates it.
+    val lastReadAt = remember(bookId) {
+        context.getSharedPreferences("novel_hoarder_prefs", android.content.Context.MODE_PRIVATE)
+            .getLong("progress_at_$bookId", 0L)
+    }
+    val away = lastReadAt > 0 && System.currentTimeMillis() - lastReadAt > 2 * 24 * 60 * 60 * 1000L
+    var dismissed by remember(bookId) { mutableStateOf(false) }
+    var recap by remember(bookId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(bookId, activeChapter?.id, away) {
+        if (!away || recap != null || activeChapter == null) return@LaunchedEffect
+        if (!viewModel.aiRegistry.best().isAvailable()) return@LaunchedEffect
+        val idx = chapters.indexOfFirst { it.id == activeChapter.id }
+        val previous = chapters.take(maxOf(idx, 0)).lastOrNull { it.content.isNotBlank() } ?: return@LaunchedEffect
+        val text = viewModel.getChapterRecap(viewModel.repository.getChapter(previous.id) ?: return@LaunchedEffect)
+        if (!text.isNullOrBlank() && !text.startsWith("Error") && !text.startsWith("No AI") &&
+            !text.startsWith("No on-device") && !text.startsWith("That model")
+        ) recap = text
+    }
+
+    val shown = recap
+    if (!away || dismissed || shown == null) return
+    Card(
+        modifier = modifier.fillMaxWidth().padding(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Previously on…", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                IconButton(onClick = { dismissed = true }) {
+                    Icon(Icons.Default.Close, contentDescription = "Close recap")
+                }
+            }
+            Text(shown, style = MaterialTheme.typography.bodyMedium)
+        }
     }
 }

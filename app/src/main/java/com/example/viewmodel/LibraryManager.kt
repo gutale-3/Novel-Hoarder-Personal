@@ -11,7 +11,6 @@ import com.example.data.local.BookmarkEntity
 import com.example.data.repository.NovelRepository
 import com.example.data.scraper.SourceManager
 import com.example.util.NovelCompiler
-import com.example.util.SampleNovels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -30,42 +29,92 @@ class LibraryManager(
     var onClearSelection: (() -> Unit)? = null
     private val coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    var isSeedingSamples by mutableStateOf(false)
-        private set
-
     init {
+        // The generated sample novels are gone; remove any copies seeded by older versions.
         coroutineScope.launch(Dispatchers.IO) {
             val prefs = application.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
-            val alreadySeeded = prefs.getBoolean("sample_novels_seeded_v2", false)
-            if (!alreadySeeded) {
-                val existing = repository.getAllBooks()
-                if (existing.isEmpty()) {
-                    seedSampleNovels(force = false)
+            if (!prefs.getBoolean("sample_novels_removed", false)) {
+                SAMPLE_BOOK_IDS.forEach { id ->
+                    if (repository.getBook(id) != null) repository.deleteBook(id)
                 }
+                prefs.edit().putBoolean("sample_novels_removed", true).apply()
+            }
+            // One-time tidy of chapter names saved before titles were cleaned on download.
+            if (!prefs.getBoolean("chapter_titles_cleaned_v2", false)) {
+                // v2: book titles such as "Read X RAW English Translation - WTR-LAB" are cleaned
+                // first, so chapter names like "X Chapter 84" can then lose the novel's name.
+                runCatching {
+                    for (b in repository.getAllBooks()) {
+                        if (b.url.startsWith("local://")) continue
+                        val clean = com.example.util.ChapterCleaner.cleanBookTitle(b.title)
+                        if (clean != b.title) repository.updateBook(b.copy(title = clean))
+                    }
+                    cleanAllChapterTitles()
+                }
+                prefs.edit().putBoolean("chapter_titles_cleaned_v2", true).apply()
+            }
+            // One-time: drop repeated "Chapter N: …" heading lines from the top of stored chapters.
+            if (!prefs.getBoolean("chapter_headings_stripped_v1", false)) {
+                runCatching {
+                    for (b in repository.getAllBooks()) {
+                        if (b.url.startsWith("local://")) continue
+                        for (ch in repository.getChapters(b.id)) {
+                            if (ch.content.isBlank()) continue
+                            val stripped = com.example.util.ChapterTextCleaner.stripLeadingHeadings(ch.content)
+                            if (stripped != ch.content) repository.updateChapterContent(ch.id, stripped)
+                        }
+                    }
+                }
+                prefs.edit().putBoolean("chapter_headings_stripped_v1", true).apply()
+            }
+            // One-time: remove page navigation copied into chapters ("x", "« PrevTable of
+            // Contents", "Next »", "#2Chapter 2: …") from everything already saved.
+            if (!prefs.getBoolean("chapter_nav_junk_removed_v1", false)) {
+                runCatching { removeJunkFromAllChapters(null) }
+                prefs.edit().putBoolean("chapter_nav_junk_removed_v1", true).apply()
             }
         }
     }
 
-    fun seedSampleNovels(force: Boolean = false, onComplete: ((Int) -> Unit)? = null) {
-        if (isSeedingSamples) return
-        isSeedingSamples = true
-        coroutineScope.launch(Dispatchers.IO) {
-            try {
-                scrapingManager.addLog("Generating and seeding 5 sample novels (500+ chapters each)...")
-                val count = SampleNovels.seedSampleNovels(application, repository, force)
-                withContext(Dispatchers.Main) {
-                    isSeedingSamples = false
-                    scrapingManager.addLog("Successfully seeded $count sample novels with 500+ chapters each into library.")
-                    onComplete?.invoke(count)
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    isSeedingSamples = false
-                    scrapingManager.addLog("Failed to seed sample novels: ${e.message}")
-                    onComplete?.invoke(0)
+    /**
+     * Removes navigation lines and repeated headings from stored chapters of one novel (or all
+     * when [bookId] is null). @return how many chapters changed.
+     */
+    suspend fun removeJunkFromAllChapters(bookId: String?): Int {
+        var changed = 0
+        val books = if (bookId != null) listOfNotNull(repository.getBook(bookId)) else repository.getAllBooks()
+        for (b in books) {
+            for (ch in repository.getAllChaptersIncludingHidden(b.id)) {
+                if (ch.content.isBlank()) continue
+                val cleaned = com.example.util.ChapterTextCleaner.removeJunk(ch.content)
+                if (cleaned != ch.content) {
+                    repository.updateChapterContent(ch.id, cleaned)
+                    changed++
                 }
             }
         }
+        return changed
+    }
+
+    /**
+     * Strips the novel's name and site names out of every stored chapter title
+     * ("ABCD Chapter 4 - WTR-LAB" becomes "Chapter 4"). Imported EPUBs are left as they are.
+     * @return number of chapters renamed.
+     */
+    suspend fun cleanAllChapterTitles(): Int {
+        var renamed = 0
+        for (book in repository.getAllBooks()) {
+            if (book.url.startsWith("local://")) continue
+            val source = com.example.data.scraper.SourceManager.getSourceForUrl(book.url).sourceName
+            for (ch in repository.getChapters(book.id)) {
+                val clean = com.example.util.ChapterTitleCleaner.clean(ch.title, book.title, source, ch.chapterNumber)
+                if (clean != ch.title) {
+                    repository.updateChapterTitle(ch.id, clean)
+                    renamed++
+                }
+            }
+        }
+        return renamed
     }
 
     // --- Book & Chapter Soft-Delete / Restore / Trash Helpers ---
@@ -77,6 +126,7 @@ class LibraryManager(
                     prefs.edit().remove("active_reading_book_id").remove("active_reading_chapter_id").remove("active_reading_para_index").apply()
                 }
                 repository.softDeleteBook(bookId)
+                com.example.NovelHoarderApp.getContainer(application).cloudSync.recordRemoval(bookId)
                 scrapingManager.addLog("Moved novel to Trash: $bookId")
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -88,6 +138,7 @@ class LibraryManager(
         coroutineScope.launch(Dispatchers.IO) {
             try {
                 repository.restoreBook(bookId)
+                com.example.NovelHoarderApp.getContainer(application).cloudSync.clearRemoval(bookId)
                 scrapingManager.addLog("Restored novel from Trash: $bookId")
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -199,6 +250,9 @@ class LibraryManager(
     fun permanentlyDeleteChapter(chapterId: String) {
         coroutineScope.launch(Dispatchers.IO) {
             try {
+                repository.getChapter(chapterId)?.let {
+                    com.example.util.ChapterUrls.rememberDeleted(application, it.bookId, listOf(it.url))
+                }
                 repository.deleteChapter(chapterId)
                 scrapingManager.addLog("Permanently deleted chapter: $chapterId")
             } catch (e: Exception) {
@@ -210,6 +264,10 @@ class LibraryManager(
     fun permanentlyDeleteChapters(chapterIds: List<String>) {
         coroutineScope.launch(Dispatchers.IO) {
             try {
+                // Remember them so "check for new chapters" doesn't bring them back.
+                chapterIds.mapNotNull { repository.getChapter(it) }.groupBy { it.bookId }.forEach { (bookId, list) ->
+                    com.example.util.ChapterUrls.rememberDeleted(application, bookId, list.map { it.url })
+                }
                 repository.deleteChapters(chapterIds)
                 scrapingManager.addLog("Permanently deleted ${chapterIds.size} chapters")
             } catch (e: Exception) {
@@ -221,6 +279,14 @@ class LibraryManager(
     fun emptyTrash() {
         coroutineScope.launch(Dispatchers.IO) {
             try {
+                // Each trashed novel's own folder (downloaded images etc.) goes too.
+                repository.getDeletedBooks().forEach {
+                    File(application.applicationContext.filesDir, it.id).deleteRecursively()
+                    com.example.util.ChapterUrls.forget(application, it.id)
+                }
+                repository.getDeletedChapters().groupBy { it.bookId }.forEach { (bookId, list) ->
+                    com.example.util.ChapterUrls.rememberDeleted(application, bookId, list.map { it.url })
+                }
                 repository.emptyTrash()
                 scrapingManager.addLog("Emptied trash permanently")
             } catch (e: Exception) {
@@ -383,8 +449,14 @@ class LibraryManager(
     // --- Bulk Operations ---
     fun bulkDeleteBooks(bookIds: Set<String>) {
         coroutineScope.launch(Dispatchers.IO) {
+            val prefs = application.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
+            val sync = com.example.NovelHoarderApp.getContainer(application).cloudSync
             for (id in bookIds) {
+                if (prefs.getString("active_reading_book_id", null) == id) {
+                    prefs.edit().remove("active_reading_book_id").remove("active_reading_chapter_id").remove("active_reading_para_index").apply()
+                }
                 repository.softDeleteBook(id)
+                sync.recordRemoval(id) // so other devices drop it too
             }
             withContext(Dispatchers.Main) {
                 onClearSelection?.invoke()
@@ -578,11 +650,23 @@ class LibraryManager(
     fun scheduleChapterUpdatesCheck() {
         val context = application.applicationContext
         try {
-            // Cancel legacy duplicate work name so only the settings-driven periodic worker runs
-            androidx.work.WorkManager.getInstance(context).cancelUniqueWork("chapter_updates_work")
-            com.example.background.ChapterUpdateWorker.schedulePeriodicUpdates(context)
+            val workRequest = androidx.work.PeriodicWorkRequestBuilder<com.example.background.ChapterUpdateWorker>(
+                6, java.util.concurrent.TimeUnit.HOURS
+            ).build()
+            androidx.work.WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                "chapter_updates_work",
+                androidx.work.ExistingPeriodicWorkPolicy.KEEP,
+                workRequest
+            )
         } catch (e: Exception) {
             e.printStackTrace()
         }
+    }
+
+    private companion object {
+        val SAMPLE_BOOK_IDS = listOf(
+            "sample_cultivator_ascension", "sample_shadow_monarch", "sample_cyber_alchemist",
+            "sample_starlight_archmage", "sample_dungeon_sovereign"
+        )
     }
 }

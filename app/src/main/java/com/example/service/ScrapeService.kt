@@ -29,19 +29,7 @@ class ScrapeService : Service() {
         const val CHANNEL_ID = "scrape_service_channel"
         const val NOTIFICATION_ID = 1003
 
-        @Volatile
-        var isRunning: Boolean = false
-            private set
-
-        @Volatile
-        private var currentBookName: String = "Novel"
-
-        @Volatile
-        private var currentTotalChapters: Int = 0
-
         fun start(context: Context, bookName: String, totalChapters: Int) {
-            currentBookName = bookName
-            currentTotalChapters = totalChapters
             try {
                 val intent = Intent(context, ScrapeService::class.java).apply {
                     action = ACTION_START
@@ -55,64 +43,27 @@ class ScrapeService : Service() {
         }
 
         fun update(context: Context, currentChapter: Int, status: String) {
-            if (!isRunning) return
-            try {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-                val notification = buildNotification(context, currentBookName, currentTotalChapters, currentChapter, status)
-                nm.notify(NOTIFICATION_ID, notification)
-            } catch (_: Exception) {
-                // Ignore notification update errors if permission revoked or background restricted
+            val intent = Intent(context, ScrapeService::class.java).apply {
+                action = ACTION_UPDATE
+                putExtra(EXTRA_CURRENT_CHAPTER, currentChapter)
+                putExtra(EXTRA_STATUS, status)
             }
+            // Throws when the app is in the background and the service isn't running.
+            try { context.startService(intent) } catch (_: Exception) {}
         }
 
         fun stop(context: Context) {
-            isRunning = false
+            val intent = Intent(context, ScrapeService::class.java).apply {
+                action = ACTION_STOP
+            }
             try {
-                context.stopService(Intent(context, ScrapeService::class.java))
+                context.startService(intent)
             } catch (_: Exception) {
-                // Ignore if service was not running
+                // Not running (or not allowed to start): just make sure no progress card is left.
+                runCatching {
+                    (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIFICATION_ID)
+                }
             }
-            try {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                nm?.cancel(NOTIFICATION_ID)
-            } catch (_: Exception) {}
-        }
-
-        private fun buildNotification(
-            context: Context,
-            bookName: String,
-            totalChapters: Int,
-            currentChapter: Int,
-            status: String
-        ): android.app.Notification {
-            val pendingIntent = PendingIntent.getActivity(
-                context,
-                0,
-                Intent(context, MainActivity::class.java),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-
-            val title = "Scraping: $bookName"
-            val contentText = if (totalChapters > 0) {
-                "Chapter $currentChapter of $totalChapters ($status)"
-            } else {
-                status
-            }
-
-            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(com.example.R.mipmap.ic_launcher)
-                .setContentTitle(title)
-                .setContentText(contentText)
-                .setContentIntent(pendingIntent)
-                .setOngoing(true)
-
-            if (totalChapters > 0) {
-                builder.setProgress(totalChapters, currentChapter, false)
-            } else {
-                builder.setProgress(100, 0, true)
-            }
-
-            return builder.build()
         }
     }
 
@@ -135,13 +86,16 @@ class ScrapeService : Service() {
         }
     }
 
+    private var bookName: String = "Novel"
+    private var totalChapters: Int = 0
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                currentBookName = intent.getStringExtra(EXTRA_BOOK_NAME) ?: "Novel"
-                currentTotalChapters = intent.getIntExtra(EXTRA_TOTAL_CHAPTERS, 0)
-
-                val notification = buildNotification(this, currentBookName, currentTotalChapters, 0, "Starting...")
+                bookName = intent.getStringExtra(EXTRA_BOOK_NAME) ?: "Novel"
+                totalChapters = intent.getIntExtra(EXTRA_TOTAL_CHAPTERS, 0)
+                
+                val notification = buildNotification(0, "Starting...")
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         startForeground(
@@ -152,29 +106,72 @@ class ScrapeService : Service() {
                     } else {
                         startForeground(NOTIFICATION_ID, notification)
                     }
-                    isRunning = true
                 } catch (e: Exception) {
-                    isRunning = false
+                    // Ignore foreground start failures if permission or background constraint blocked
                 }
             }
             ACTION_UPDATE -> {
                 val currentChapter = intent.getIntExtra(EXTRA_CURRENT_CHAPTER, 0)
                 val status = intent.getStringExtra(EXTRA_STATUS) ?: ""
-                val notification = buildNotification(this, currentBookName, currentTotalChapters, currentChapter, status)
+                val notification = buildNotification(currentChapter, status)
                 notificationManager.notify(NOTIFICATION_ID, notification)
             }
             ACTION_STOP -> {
-                isRunning = false
-                androidx.core.app.ServiceCompat.stopForeground(this, androidx.core.app.ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopForeground(true)
+                notificationManager.cancel(NOTIFICATION_ID)
                 stopSelf()
             }
         }
         return START_NOT_STICKY
     }
 
-    override fun onDestroy() {
-        isRunning = false
-        super.onDestroy()
+    private fun buildNotification(currentChapter: Int, status: String): android.app.Notification {
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = "Scraping: $bookName"
+        val contentText = if (totalChapters > 0) {
+            "Chapter $currentChapter of $totalChapters ($status)"
+        } else {
+            status
+        }
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(com.example.R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(contentText)
+            .setContentIntent(pendingIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+
+        if (totalChapters > 0) {
+            builder.setProgress(totalChapters, currentChapter, false)
+        } else {
+            builder.setProgress(100, 0, true)
+        }
+
+        return builder.build()
+    }
+
+    /**
+     * Android 15+ allows a data-sync service about 6 hours a day; past that the app is killed
+     * unless the service stops. The download itself keeps going while the app is open.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        notificationManager.cancel(NOTIFICATION_ID)
+        stopSelf()
+    }
+
+    @Deprecated("Pre-Android 15 signature")
+    override fun onTimeout(startId: Int) {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

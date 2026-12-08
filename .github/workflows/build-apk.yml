@@ -1,74 +1,76 @@
-name: Build & Release APK
+# Builds the Inkvault APK (side-by-side app ID, ".test") and publishes it as a GitHub release.
+# The app's "Check for update" reads these releases and installs the newest one.
+#
+# One-time setup: add the repository secret SIGNING_KEYSTORE_B64 (base64 of the signing
+# keystore). Every build must use the same key or Android refuses to install it as an update.
+name: Build APK
 
 on:
   push:
-    branches: [ main ]
-    tags: [ 'v*' ]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-apk:
+  build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
+      # Builds start at 101 so even the first one is newer than hand-made builds (versionCode 1).
+      - name: Version
+        run: echo "BUILD_NO=$((100 + ${{ github.run_number }}))" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
         with:
-          java-version: '21'
-          distribution: 'temurin'
+          distribution: temurin
+          java-version: 21
 
-      - name: Set up Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android platform
+        run: sdkmanager "platforms;android-36.1" "build-tools;36.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '9.3.1'
+          gradle-version: 9.3.1
 
-      - name: Restore persistent signing keystore
+      - name: Restore signing key
         env:
-          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
         run: |
-          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
-            echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > debug.keystore
-            echo "Restored persistent signing keystore from GitHub Secrets."
-          else
-            echo "WARNING: SIGNING_KEYSTORE_BASE64 secret not set; generating temporary keystore."
-            keytool -genkey -v -keystore debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ -z "$SIGNING_KEYSTORE_B64" ]; then
+            echo "::error::Secret SIGNING_KEYSTORE_B64 is not set; see the comment at the top of this file."
+            exit 1
           fi
+          echo "$SIGNING_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/signing.keystore"
+          echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/signing.keystore" >> "$GITHUB_ENV"
 
-      - name: Run unit tests and assemble APK
+      # Add -Pshrink here (about 27 MB instead of 76 MB) once a shrunk build is confirmed working on a phone.
+      - name: Run unit tests and build APK
         env:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon
+        run: gradle :app:testDebugUnitTest :app:assembleDebug -PsideBySide -PabiSplit -PversionCode=$BUILD_NO --no-configuration-cache
 
-      - name: Prepare APK artifact
+      - name: Collect APK
         run: |
-          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts || echo "latest")
-          cp app/build/outputs/apk/debug/app-debug.apk "NovelHoarder-v${VERSION}.apk"
-          echo "APK_NAME=NovelHoarder-v${VERSION}.apk" >> "$GITHUB_ENV"
-          echo "APP_VERSION=v${VERSION}" >> "$GITHUB_ENV"
+          mkdir -p out
+          cp app/build/outputs/apk/debug/*arm64-v8a*.apk "out/Inkvault-test-arm64-build$BUILD_NO.apk"
+          ls -la out
 
-      - name: Upload APK build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: NovelHoarder-APK
-          path: ${{ env.APK_NAME }}
-
-      - name: Publish GitHub Release with APK
+      - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ env.APP_VERSION }}
-          name: Novel Hoarder ${{ env.APP_VERSION }}
+          tag_name: build-${{ env.BUILD_NO }}
+          name: Build ${{ env.BUILD_NO }}
+          target_commitish: ${{ github.sha }}
           body: |
-            Automated build of **Novel Hoarder ${{ env.APP_VERSION }}** (all unit tests passing, signed with persistent repo signing key for seamless in-place updates).
-            Download `${{ env.APK_NAME }}` below to install or update on Android.
-          files: ${{ env.APK_NAME }}
-          make_latest: true
+            Built from ${{ github.ref_name }} @ ${{ github.sha }}
+
+            ${{ github.event.head_commit.message }}
+          files: out/*.apk
