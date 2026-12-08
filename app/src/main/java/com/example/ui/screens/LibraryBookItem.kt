@@ -137,6 +137,29 @@ fun LibraryBookItem(
                                     },
                                     leadingIcon = { Icon(Icons.Default.VolumeUp, contentDescription = null) }
                                 )
+                                val ctx = LocalContext.current
+                                val audioQueueIds by com.example.util.AudioQueueManager.queue.collectAsState()
+                                val inAudioQueue = book.id in audioQueueIds
+                                DropdownMenuItem(
+                                    text = { Text(if (inAudioQueue) "Remove from Listen Queue" else "Add to Listen Queue (Up Next)") },
+                                    onClick = {
+                                        if (inAudioQueue) {
+                                            com.example.util.AudioQueueManager.remove(ctx, book.id)
+                                            android.widget.Toast.makeText(ctx, "Removed from Listen Queue", android.widget.Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            com.example.util.AudioQueueManager.enqueue(ctx, book.id)
+                                            android.widget.Toast.makeText(ctx, "Added to Up Next Listen Queue", android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                        expandedMenu = false
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (inAudioQueue) Icons.Default.PlaylistRemove else Icons.Default.QueueMusic,
+                                            contentDescription = null,
+                                            tint = if (inAudioQueue) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Table of Contents") },
                                     onClick = {

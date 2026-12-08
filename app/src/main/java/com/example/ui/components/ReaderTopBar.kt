@@ -39,8 +39,8 @@ fun ReaderTopBar(
     onOpenSourceMigration: () -> Unit,
     onOpenTags: () -> Unit = {},
     onOpenRevisionHistory: () -> Unit = {},
-    onOpenPolish: () -> Unit = {},
-    polishActive: Boolean = false
+    onOpenSummary: () -> Unit = {},
+    onOpenListeningHistory: () -> Unit = {}
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -128,12 +128,12 @@ fun ReaderTopBar(
                     Icon(imageVector = icon, contentDescription = if (isCurrentChapterPlaying) "Pause narration" else "Listen to Chapter")
                 }
 
-                // AI polish (lit when this novel shows polished text)
-                IconButton(onClick = onOpenPolish) {
+                // Novel Summary & Chapter Recap
+                IconButton(onClick = onOpenSummary) {
                     Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = "Polish translation",
-                        tint = if (polishActive) MaterialTheme.colorScheme.primary else barContentColor.copy(alpha = 0.7f)
+                        imageVector = Icons.Default.Summarize,
+                        contentDescription = "Novel Summary & Recap",
+                        tint = barContentColor.copy(alpha = 0.85f)
                     )
                 }
 
@@ -228,6 +228,24 @@ fun ReaderTopBar(
                                             android.widget.Toast.makeText(context, "Marked $n earlier chapters read", android.widget.Toast.LENGTH_SHORT).show()
                                         }
                                 }
+                            }
+                        )
+
+                        DropdownMenuItem(
+                            text = { Text("Jump Back (Listening History)") },
+                            leadingIcon = { Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) },
+                            onClick = {
+                                showMenu = false
+                                onOpenListeningHistory()
+                            }
+                        )
+
+                        DropdownMenuItem(
+                            text = { Text("Novel Summary & Recap") },
+                            leadingIcon = { Icon(Icons.Default.Summarize, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) },
+                            onClick = {
+                                showMenu = false
+                                onOpenSummary()
                             }
                         )
 

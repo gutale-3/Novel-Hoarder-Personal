@@ -37,9 +37,57 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         val chaptersFilled: Int = 0
     )
 
+    data class HandoffOffer(
+        val bookId: String,
+        val bookTitle: String,
+        val chapterId: String,
+        val chapterNumber: Int,
+        val paragraphIndex: Int,
+        val syncedAt: Long
+    )
+
     private val mutex = Mutex()
     private val progressPrefs = context.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
     private val syncPrefs = context.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE)
+
+    private val _handoffOffer = kotlinx.coroutines.flow.MutableStateFlow<HandoffOffer?>(loadSavedHandoff())
+    val handoffOffer: kotlinx.coroutines.flow.StateFlow<HandoffOffer?> = _handoffOffer
+
+    private fun loadSavedHandoff(): HandoffOffer? {
+        val raw = syncPrefs.getString(KEY_HANDOFF, null) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            val bookId = o.optString("bookId")
+            val chapterId = o.optString("chapterId")
+            if (bookId.isBlank() || chapterId.isBlank()) return null
+            HandoffOffer(
+                bookId = bookId,
+                bookTitle = o.optString("bookTitle"),
+                chapterId = chapterId,
+                chapterNumber = o.optInt("chapterNumber"),
+                paragraphIndex = o.optInt("para"),
+                syncedAt = o.optLong("at")
+            )
+        }.getOrNull()
+    }
+
+    private fun saveHandoff(offer: HandoffOffer) {
+        val json = JSONObject()
+            .put("bookId", offer.bookId)
+            .put("bookTitle", offer.bookTitle)
+            .put("chapterId", offer.chapterId)
+            .put("chapterNumber", offer.chapterNumber)
+            .put("para", offer.paragraphIndex)
+            .put("at", offer.syncedAt)
+            .toString()
+        syncPrefs.edit().putString(KEY_HANDOFF, json).apply()
+        _handoffOffer.value = offer
+    }
+
+    fun dismissHandoff() {
+        syncPrefs.edit().remove(KEY_HANDOFF).apply()
+        _handoffOffer.value = null
+    }
 
     /** On when a sync password is set (cloud), or when folder sync is switched on. */
     val isEnabled: Boolean get() = isCloud || (syncPrefs.getBoolean(KEY_ENABLED, false) && folder() != null)
@@ -517,8 +565,14 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             // Reading position: whichever device read most recently wins.
             val remoteAt = rb.optLong("progressAt")
             val chapterId = rb.optString("lastReadChapterId")
+            val remotePara = rb.optInt("para")
+            val prevChapterId = progressPrefs.getString("progress_chapter_$id", null) ?: local.lastReadChapterId
+            val prevPara = prevChapterId?.let { progressPrefs.getInt("progress_para_${id}_$it", 0) } ?: 0
             if (remoteAt > progressAt(id) && chapterId.isNotBlank()) {
                 val fresh = repository.getBook(id) ?: local
+                val syncedChapterNum = repository.getChapter(chapterId)?.chapterNumber
+                    ?: rb.optInt("lastReadChapterNumber").takeIf { it > 0 }
+                    ?: fresh.lastReadChapterNumber
                 repository.updateBook(
                     fresh.copy(
                         lastReadChapterId = chapterId,
@@ -527,10 +581,24 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 )
                 progressPrefs.edit()
                     .putString("progress_chapter_$id", chapterId)
-                    .putInt("progress_para_${id}_$chapterId", rb.optInt("para"))
+                    .putInt("progress_para_${id}_$chapterId", remotePara)
                     .putLong("progress_at_$id", remoteAt)
                     .apply()
                 positions++
+                val moved = chapterId != prevChapterId || remotePara != prevPara
+                val currentOffer = _handoffOffer.value
+                if (moved && (currentOffer == null || remoteAt >= currentOffer.syncedAt)) {
+                    saveHandoff(
+                        HandoffOffer(
+                            bookId = id,
+                            bookTitle = fresh.title.ifBlank { rb.optString("title") },
+                            chapterId = chapterId,
+                            chapterNumber = syncedChapterNum,
+                            paragraphIndex = remotePara,
+                            syncedAt = remoteAt
+                        )
+                    )
+                }
             }
         }
 
@@ -564,6 +632,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         private const val KEY_LEGACY_DONE = "legacy_imported"
         private const val KEY_CLOUD = "cloud_crypto"
         private const val KEY_SERVICE_URL = "service_url"
+        private const val KEY_HANDOFF = "handoff_offer"
         /** The Inkvault sync service (sync-server/ in the repo), on the owner's Cloudflare account. */
         const val DEFAULT_SERVICE_URL = "https://inkvault-sync.ahmeddahirgutale.workers.dev"
 

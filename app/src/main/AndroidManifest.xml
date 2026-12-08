@@ -70,11 +70,6 @@
         </provider>
 
         <service
-            android:name=".service.VoiceDownloadService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
-
-        <service
             android:name=".service.ScrapeService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />

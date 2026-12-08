@@ -415,6 +415,10 @@ class MainActivity : ComponentActivity() {
                                     onOpenBook = { bookId ->
                                         viewModel.progress.setActiveReaderSession(bookId)
                                         navController.navigate("reader/$bookId")
+                                    },
+                                    onOpenHandoff = { bookId, chapterId, paraIndex ->
+                                        viewModel.progress.setActiveReaderSession(bookId, chapterId, paraIndex)
+                                        openReader("reader/$bookId?chapterId=$chapterId&paraIndex=$paraIndex")
                                     }
                                 )
                             }

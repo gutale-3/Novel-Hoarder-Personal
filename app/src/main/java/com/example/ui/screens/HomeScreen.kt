@@ -41,12 +41,14 @@ fun HomeScreen(
     onNavigateToScrape: () -> Unit,
     onNavigateToLibrary: () -> Unit,
     onOpenBook: (String) -> Unit,
+    onOpenHandoff: (String, String, Int) -> Unit = { bookId, _, _ -> onOpenBook(bookId) },
     modifier: Modifier = Modifier
 ) {
     val books by viewModel.repository.allBooks.collectAsState(emptyList())
     val totalBooksCount by viewModel.totalBooks.collectAsState(0)
     val totalChaptersCount by viewModel.totalChapters.collectAsState(0)
     val bookStatsMap by viewModel.allBookStatsMap.collectAsState()
+    val handoffOffer by viewModel.cloudSync.handoffOffer.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
     val recent = remember(books, bookStatsMap) { books.sortedByDescending { LibraryPrefs.lastReadAt(context, it.id) } }
 
@@ -58,6 +60,60 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp + com.example.ui.components.LocalPlayerOverlayPadding.current)
     ) {
+        handoffOffer?.let { offer ->
+            item(key = "phone_handoff_${offer.bookId}_${offer.chapterId}") {
+                Card(
+                    modifier = Modifier.fillMaxWidth().testTag("phone_handoff_banner"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Devices,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Synced from your other phone",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
+                            )
+                            Text(
+                                text = "${offer.bookTitle} · Ch. ${offer.chapterNumber}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                viewModel.cloudSync.dismissHandoff()
+                                onOpenHandoff(offer.bookId, offer.chapterId, offer.paragraphIndex)
+                            }
+                        ) {
+                            Text("Jump")
+                        }
+                        IconButton(onClick = { viewModel.cloudSync.dismissHandoff() }) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Dismiss handoff",
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.7f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             com.example.ui.components.InterruptedDownloadCard(viewModel.scraping, onResumed = onNavigateToScrape)
         }

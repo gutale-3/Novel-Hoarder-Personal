@@ -101,28 +101,10 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun testAiProviderRegistrySelectsAppropriateFallbackAndAvailability() = runBlocking {
+    fun testAiProviderRegistryUsesGeminiProvider() = runBlocking {
         val registry = AiProviderRegistry(context)
-        
-        // 1. Local provider is unavailable by default since gemma.task doesn't exist in in-memory test filesDir
-        val localFile = File(context.filesDir, "gemma.task")
-        if (localFile.exists()) {
-            localFile.delete()
-        }
-        assertFalse(registry.localProvider.isAvailable())
-
-        // 2. Test fallback routing
-        val activeProvider = registry.getActiveProviderForTask("mediapipe_local", requiresJson = false)
-        assertNotNull(activeProvider)
-        // Since local is unavailable, active should fall back to cloud or mlkit depending on environment availability
-        assertEquals("mediapipe_local", activeProvider.id)
-    }
-
-    @Test
-    fun testMediaPipeLocalProvider() = runBlocking {
-        val provider = com.example.data.ai.MediaPipeLocalProvider(context)
-        
-        // Since no Gemma task model is loaded in test environment, isAvailable should return false
-        assertFalse(provider.isAvailable())
+        assertEquals("gemini", registry.geminiProvider.id)
+        val activeProvider = registry.best()
+        assertEquals("gemini", activeProvider.id)
     }
 }

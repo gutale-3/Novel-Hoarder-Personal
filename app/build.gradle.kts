@@ -98,7 +98,6 @@ android {
       // The small build (-Pshrink) stores native libraries compressed: a much smaller download,
       // unpacked once at install time.
       useLegacyPackaging = project.hasProperty("shrink")
-      pickFirsts.add("**/libonnxruntime.so")
     }
   }
 }
@@ -124,7 +123,6 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.moshi.kotlin)
-  implementation(libs.mediapipe.tasks.genai)
   implementation("androidx.media:media:1.7.0")
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
@@ -146,8 +144,6 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
   implementation(libs.jsoup)
-  implementation(libs.sherpa.onnx)
-  implementation(libs.commons.compress)
   // implementation(libs.androidx.graphics.path) - removed unused dependency to eliminate non-16KB-aligned libandroidx.graphics.path.so
   implementation(libs.mlkit.translate)
 }

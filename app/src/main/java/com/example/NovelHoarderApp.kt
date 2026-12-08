@@ -11,8 +11,6 @@ import android.app.Application
 import android.content.Intent
 import android.util.Log
 import com.example.data.ai.AiProviderRegistry
-import com.example.data.ai.ModelManager
-import com.example.data.ai.PiperModelManager
 import com.example.data.local.AppDatabase
 import com.example.data.plugin.PluginManager
 import com.example.data.repository.NovelRepository
@@ -35,8 +33,6 @@ class AppContainer(val application: Application) {
 
     val pluginManager by lazy { PluginManager(application) }
     val aiRegistry by lazy { AiProviderRegistry(application) }
-    val aiModelManager by lazy { ModelManager(application) }
-    val piperModelManager by lazy { PiperModelManager(application) }
 
     val manualCapture by lazy {
         ManualCaptureManager(application, repository, appScope)
@@ -57,12 +53,8 @@ class AppContainer(val application: Application) {
     val novelSearch by lazy { com.example.data.scraper.NovelSearch(application, pluginManager) }
     val sourceFallback by lazy { com.example.data.scraper.SourceFallback(application, novelSearch) }
 
-    val polisher by lazy {
-        com.example.data.ai.ChapterPolisher(application, repository, aiRegistry.geminiProvider)
-    }
-
     val aiFeatures by lazy {
-        AiFeaturesManager(repository, aiRegistry, settings)
+        AiFeaturesManager(repository, settings)
     }
 
     val tts by lazy {

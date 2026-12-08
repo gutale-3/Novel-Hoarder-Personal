@@ -40,8 +40,6 @@ fun SettingsScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val settingsManager = viewModel.settings
-    val piperModelManager = viewModel.piperModelManager
-    val aiModelManager = viewModel.aiModelManager
 
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showCrashLogDialog by remember { mutableStateOf(false) }
@@ -52,6 +50,8 @@ fun SettingsScreen(
     var showWatermarkFilterDialog by remember { mutableStateOf(false) }
     var showLocalBackupsDialog by remember { mutableStateOf(false) }
     var localBackupsList by remember { mutableStateOf<List<File>>(emptyList()) }
+    var showAdvancedReading by remember { mutableStateOf(false) }
+    var showSummaryConfig by remember { mutableStateOf(false) }
 
     fun refreshStorage() {
         coroutineScope.launch {
@@ -193,7 +193,7 @@ fun SettingsScreen(
             contentPadding = screenContentPadding()
         ) {
             item {
-                SectionHeader("App Updates")
+                SectionHeader("Updates & Phone Sync")
                 com.example.ui.components.AppUpdateCard(alwaysShow = true)
                 Spacer(Modifier.height(12.dp))
                 com.example.ui.components.PhoneSyncCard()
@@ -311,112 +311,115 @@ fun SettingsScreen(
                 HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
             }
 
-            // --- 2. Voice ---
+            // --- 2. Read-Aloud (Native Android Voices) ---
             item {
-                SectionHeader("Voice & Text-To-Speech")
-                
-                Text("TTS Voice Engine: Sherpa-ONNX (Offline)", style = MaterialTheme.typography.bodyMedium)
+                SectionHeader("Read-Aloud (Android Voices)")
                 Text(
-                    "Voices available: Amy Low, Ryan Medium, Kokoro (af_heart, af_bella, am_adam, am_michael).",
+                    "Uses your phone's built-in Android TTS voices (zero heavy voice downloads). Speed, pitch, voice, and pronunciation rules are remembered per novel.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
                 Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent("com.android.settings.TTS_SETTINGS")
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.onFailure {
+                            Toast.makeText(context, "Open phone Settings → Accessibility → Text-to-speech", Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.SettingsVoice, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Open Android TTS Engine & Voices")
+                }
+
                 HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
             }
 
-            // --- 3. On-device AI ---
+            // --- 3. Summaries (Optional) ---
             item {
-                SectionHeader("AI")
-                
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp)
+                val gemini = remember { viewModel.aiRegistry.geminiProvider }
+                val hasKey = gemini.apiKey.isNotBlank()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val gemini = remember { viewModel.aiRegistry.geminiProvider }
-                        var keyText by remember { mutableStateOf(gemini.apiKey) }
-                        var model by remember { mutableStateOf(gemini.modelChoice) }
-                        var keyStatus by remember { mutableStateOf<String?>(null) }
-                        var testing by remember { mutableStateOf(false) }
-                        Text("Google Gemini", style = MaterialTheme.typography.titleSmall, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                    Column(modifier = Modifier.weight(1f)) {
+                        SectionHeader("Summaries (Optional)")
                         Text(
-                            "Powers recaps, glossary and discovery. The key is free from Google AI Studio; " +
-                                "the text being summarised is sent to Google.",
+                            if (hasKey) "Gemini key configured for Novel Summaries & Chapter Recaps."
+                            else "Off by default. Add a free Gemini key only if you want 'Story So Far' novel summaries & recaps.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        OutlinedTextField(
-                            value = keyText,
-                            onValueChange = { keyText = it; gemini.apiKey = it; keyStatus = null },
-                            label = { Text("Gemini API key") },
-                            singleLine = true,
-                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = {
-                                context.startActivity(
-                                    android.content.Intent(
-                                        android.content.Intent.ACTION_VIEW,
-                                        android.net.Uri.parse("https://aistudio.google.com/apikey")
-                                    )
-                                )
-                            }) { Text("Get a free key", softWrap = false) }
-                            Button(
-                                enabled = keyText.isNotBlank() && !testing,
-                                onClick = {
-                                    testing = true
-                                    coroutineScope.launch {
-                                        keyStatus = gemini.testKey()?.let { "✗ $it" } ?: "✓ Key works"
-                                        testing = false
-                                    }
-                                }
-                            ) { Text(if (testing) "Testing…" else "Test key", softWrap = false) }
-                        }
-                        keyStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = model == "lite",
-                                onClick = { model = "lite"; gemini.modelChoice = "lite" },
-                                label = { Text("Fast (Flash-Lite)") }
-                            )
-                            FilterChip(
-                                selected = model == "flash",
-                                onClick = { model = "flash"; gemini.modelChoice = "flash" },
-                                label = { Text("Smarter (Flash)") }
-                            )
-                        }
-                        Text(
-                            "Fast is quickest and has the most free requests a day. If one model is busy or " +
-                                "out of free requests, the other is used automatically.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    }
+                    TextButton(onClick = { showSummaryConfig = !showSummaryConfig }) {
+                        Text(if (showSummaryConfig) "Hide" else "Configure")
                     }
                 }
 
-                Text(
-                    "Without a key: on-device model (private, large download)",
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-                val modelInstalled = aiModelManager.checkModelExists()
-                val modelSizeMb = aiModelManager.modelSizeBytes() / (1024 * 1024)
-                Text(
-                    "Model Status: " + if (modelInstalled) "Installed ($modelSizeMb MB)" else "Not Installed",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-
-                Row(modifier = Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { viewModel.showAiSettings = true },
-                        modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)
+                if (showSummaryConfig) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
                     ) {
-                        Text("Configure AI Prompts", softWrap = false)
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            var keyText by remember { mutableStateOf(gemini.apiKey) }
+                            var model by remember { mutableStateOf(gemini.modelChoice) }
+                            var keyStatus by remember { mutableStateOf<String?>(null) }
+                            var testing by remember { mutableStateOf(false) }
+                            Text("Google Gemini Key", style = MaterialTheme.typography.titleSmall, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                            OutlinedTextField(
+                                value = keyText,
+                                onValueChange = { keyText = it; gemini.apiKey = it; keyStatus = null },
+                                label = { Text("Gemini API key") },
+                                singleLine = true,
+                                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            android.net.Uri.parse("https://aistudio.google.com/apikey")
+                                        )
+                                    )
+                                }) { Text("Get free key", softWrap = false) }
+                                Button(
+                                    enabled = keyText.isNotBlank() && !testing,
+                                    onClick = {
+                                        testing = true
+                                        coroutineScope.launch {
+                                            keyStatus = gemini.testKey()?.let { "✗ $it" } ?: "✓ Key works"
+                                            testing = false
+                                        }
+                                    }
+                                ) { Text(if (testing) "Testing…" else "Test key", softWrap = false) }
+                            }
+                            keyStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = model == "lite",
+                                    onClick = { model = "lite"; gemini.modelChoice = "lite" },
+                                    label = { Text("Fast (Flash-Lite)") }
+                                )
+                                FilterChip(
+                                    selected = model == "flash",
+                                    onClick = { model = "flash"; gemini.modelChoice = "flash" },
+                                    label = { Text("Smarter (Flash)") }
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -596,13 +599,26 @@ fun SettingsScreen(
 
             // --- 6. Advanced Tools & Reading Features (Non-AI) ---
             item {
-                SectionHeader("Reading & Automation Features (Non-AI)")
-                Text(
-                    "All features are modular and run locally on your device. Everything is on by default and can be toggled to your preference.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        SectionHeader("Advanced Reading & Automation")
+                        Text(
+                            "Stats, Bionic Reading, RSVP, background chapter checks, tap zones, watermarks, and extra dim.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = { showAdvancedReading = !showAdvancedReading }) {
+                        Text(if (showAdvancedReading) "Hide" else "Show")
+                    }
+                }
+
+                if (showAdvancedReading) {
+                Spacer(modifier = Modifier.height(6.dp))
 
                 // 1. Reading Stats
                 Row(
@@ -857,6 +873,7 @@ fun SettingsScreen(
                         }
                     }
                 }
+                } // end if (showAdvancedReading)
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
             }
@@ -1149,7 +1166,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text("Open Source Libraries:", style = MaterialTheme.typography.labelMedium)
                 Text(
-                    "Jetpack Compose, Room, WorkManager, Kotlin Coroutines, Jsoup, Sherpa-ONNX, ONNX Runtime, Apache Commons Compress, Moshi, Coil, MediaPipe.",
+                    "Jetpack Compose, Room, WorkManager, Kotlin Coroutines, Jsoup, Moshi, Coil, ML Kit Translate.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -183,34 +183,9 @@ fun ReaderScreen(
         outlineActive?.let { viewModel.repository.getChapterFlow(it.id) } ?: kotlinx.coroutines.flow.flowOf(null)
     }.collectAsState(null)
     // The full chapter (with text); null for the moment it takes to load.
-    val rawActiveChapter = fullActive?.takeIf { it.id == outlineActive?.id && !it.isDeleted }
-
-    // AI polish: show the polished copy when the novel has it switched on (the original stays
-    // in the database and is what editing tools change).
-    val polisher = remember { com.example.NovelHoarderApp.getContainer(context.applicationContext as android.app.Application).polisher }
-    var polishOn by remember(bookId) { mutableStateOf(polisher.isEnabled(bookId)) }
-    var showPolishDialog by remember { mutableStateOf(false) }
-    val polishedCopy by remember(rawActiveChapter?.id) {
-        rawActiveChapter?.let { viewModel.repository.getPolishedChapterFlow(it.id) } ?: kotlinx.coroutines.flow.flowOf(null)
-    }.collectAsState(null)
-    val activeChapter = remember(rawActiveChapter, polishedCopy, polishOn) {
-        val raw = rawActiveChapter
-        val p = polishedCopy
-        if (raw != null && polishOn && p != null && p.chapterId == raw.id && polisher.isCurrent(p, raw)) raw.copy(content = p.content) else raw
-    }
-    // Polish this chapter and the next two as they're reached.
-    LaunchedEffect(rawActiveChapter?.id, polishOn) {
-        val raw = rawActiveChapter ?: return@LaunchedEffect
-        if (!polishOn || !polisher.isAvailable()) return@LaunchedEffect
-        val idx = chapters.indexOfFirst { it.id == raw.id }
-        val ahead = listOf(raw) + (if (idx >= 0) chapters.drop(idx + 1).take(2) else emptyList())
-        com.example.NovelHoarderApp.getContainer(context.applicationContext as android.app.Application).appScope.launch {
-            for (ch in ahead) {
-                val full = viewModel.repository.getChapter(ch.id) ?: continue // the list has no text
-                if (full.content.isNotBlank()) polisher.polish(full)
-            }
-        }
-    }
+    val activeChapter = fullActive?.takeIf { it.id == outlineActive?.id && !it.isDeleted }
+    var showSummaryDialog by remember { mutableStateOf(false) }
+    var showListeningHistory by remember { mutableStateOf(false) }
 
     // In page-turn mode there is no scrolling list; PagedReader saves the paragraph on each page
     // turn, so that is the position to keep (the list's index is stale there).
@@ -224,7 +199,7 @@ fun ReaderScreen(
     }
 
     // Whenever active chapter ID changes, save reading progress in database and prefetch next chapters
-    LaunchedEffect(rawActiveChapter?.id, bookState?.id) {
+    LaunchedEffect(activeChapter?.id, bookState?.id) {
         val ch = activeChapter ?: return@LaunchedEffect
         val bk = bookState ?: return@LaunchedEffect
         val ttsActiveOtherChapter = viewModel.ttsPlayingBook?.id == bookId &&
@@ -244,7 +219,6 @@ fun ReaderScreen(
             viewModel.progress.setActiveReaderSession(bookId, ch.id)
         }
         viewModel.aiFeatures.triggerAutoDownloadNextChapters(bk, ch)
-        viewModel.tts.primeChapterOpening(ch.content)
     }
 
     // Keep UI chapter in sync with TTS playing chapter
@@ -259,7 +233,7 @@ fun ReaderScreen(
 
     // Restore scroll position or scroll to active TTS / initial target
     var initialTargetUsed by remember { mutableStateOf(false) }
-    val chapterTextLoaded = rawActiveChapter != null
+    val chapterTextLoaded = activeChapter != null
     LaunchedEffect(currentChapterId, chapterTextLoaded) {
         if (!chapterTextLoaded) return@LaunchedEffect // wait for the text, or the jump lands on an empty list
         if (currentChapterId.isNotEmpty()) {
@@ -460,8 +434,8 @@ fun ReaderScreen(
                     onOpenSourceMigration = { showSourceMigrationDialog = true },
                     onOpenTags = { showTagDialogForChapter = activeChapter },
                     onOpenRevisionHistory = { showRevisionHistoryDialog = true },
-                    onOpenPolish = { showPolishDialog = true },
-                    polishActive = polishOn
+                    onOpenSummary = { showSummaryDialog = true },
+                    onOpenListeningHistory = { showListeningHistory = true }
                 )
             },
             bottomBar = {
@@ -568,15 +542,26 @@ fun ReaderScreen(
     }
 
     // --- Dialogs ---
-    if (showPolishDialog) {
-        com.example.ui.components.PolishDialog(
-            bookId = bookId,
-            chapter = rawActiveChapter,
-            polisher = polisher,
-            hasPolishedCopy = polishedCopy?.let { p -> rawActiveChapter?.let { polisher.isCurrent(p, it) } } == true,
-            enabled = polishOn,
-            onEnabledChange = { on -> polishOn = on; polisher.setEnabled(bookId, on) },
-            onDismiss = { showPolishDialog = false }
+    if (showSummaryDialog && bookState != null) {
+        NovelSummaryDialog(
+            book = bookState!!,
+            chapter = activeChapter,
+            viewModel = viewModel,
+            onDismiss = { showSummaryDialog = false }
+        )
+    }
+    if (showListeningHistory) {
+        ListeningHistorySheet(
+            viewModel = viewModel,
+            onJump = { spot ->
+                showListeningHistory = false
+                if (spot.bookId == bookId) {
+                    currentChapterId = spot.chapterId
+                    scope.launch { lazyListState.scrollToItem(spot.paragraphIndex + READER_HEADER_ITEMS) }
+                }
+                viewModel.tts.jumpToSpot(spot)
+            },
+            onDismiss = { showListeningHistory = false }
         )
     }
     if (showSettingsDialog) {
@@ -604,7 +589,7 @@ fun ReaderScreen(
         ParagraphBookmarkActionDialog(
             bookId = bookId,
             currentChapterId = currentChapterId,
-            activeChapter = rawActiveChapter, // edits change the original text, never the polished copy
+            activeChapter = activeChapter,
             bookState = bookState,
             paragraphIndex = selectedParaIndexForBookmark!!,
             paragraphText = selectedParaTextForBookmark,

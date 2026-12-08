@@ -1,7 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -12,29 +14,37 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.GlossaryEntity
 import com.example.viewmodel.MainViewModel
 import kotlinx.coroutines.launch
 
+/**
+ * Clean Summary & Recap dialog (powered optionally by a free Gemini API key).
+ * Supports both a quick "This Chapter" recap and a spoiler-free "Story So Far" novel summary.
+ */
 @Composable
-fun ChapterRecapDialog(
-    chapter: ChapterEntity,
+fun NovelSummaryDialog(
+    book: BookEntity,
+    chapter: ChapterEntity?,
     viewModel: MainViewModel,
     onDismiss: () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
+    var selectedTab by remember { mutableStateOf(0) } // 0 = Story So Far (Novel Summary), 1 = This Chapter
     var isGenerating by remember { mutableStateOf(false) }
-    var summaryText by remember { mutableStateOf("") }
+    var novelSummaryText by remember(book.id) { mutableStateOf(viewModel.getCachedNovelSummary(book.id).orEmpty()) }
+    var chapterSummaryText by remember(chapter?.id) { mutableStateOf("") }
 
-    LaunchedEffect(chapter.id) {
-        isGenerating = true
-        val cached = viewModel.repository.getChapterRecap(chapter.id)
-        if (cached != null) {
-            summaryText = cached.summary
+    LaunchedEffect(chapter?.id) {
+        if (chapter != null) {
+            val cached = viewModel.repository.getChapterRecap(chapter.id)
+            if (cached != null) chapterSummaryText = cached.summary
         }
-        isGenerating = false
     }
+
+    val activeText = if (selectedTab == 0) novelSummaryText else chapterSummaryText
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -42,45 +52,68 @@ fun ChapterRecapDialog(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Summarize, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Chapter Recap")
+                Text("Novel Summary & Recap")
             }
         },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                TabRow(selectedTabIndex = selectedTab) {
+                    Tab(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        text = { Text("Story So Far", fontWeight = FontWeight.SemiBold) }
+                    )
+                    Tab(
+                        selected = selectedTab == 1,
+                        enabled = chapter != null,
+                        onClick = { selectedTab = 1 },
+                        text = { Text("This Chapter", fontWeight = FontWeight.SemiBold) }
+                    )
+                }
+
                 Text(
-                    text = "A concise AI summary of the events in: ${chapter.title}",
+                    text = if (selectedTab == 0) {
+                        "Spoiler-free catch-up for \"${book.title}\" up to your current chapter."
+                    } else {
+                        "Quick recap of ${chapter?.title ?: "current chapter"}."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 if (isGenerating) {
                     Box(
-                        modifier = Modifier.fillMaxWidth().height(120.dp),
+                        modifier = Modifier.fillMaxWidth().height(130.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator()
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text("AI is writing recap...", style = MaterialTheme.typography.bodyMedium)
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text("Summarizing…", style = MaterialTheme.typography.bodyMedium)
                         }
                     }
-                } else if (summaryText.isNotEmpty()) {
+                } else if (activeText.isNotEmpty()) {
                     OutlinedCard(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = CardDefaults.outlinedCardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                         )
                     ) {
-                        Text(
-                            text = summaryText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(16.dp),
-                            lineHeight = 20.sp
-                        )
+                        Column(
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(14.dp)
+                        ) {
+                            Text(
+                                text = activeText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                lineHeight = 20.sp
+                            )
+                        }
                     }
                 } else {
                     Box(
@@ -91,147 +124,40 @@ fun ChapterRecapDialog(
                             onClick = {
                                 isGenerating = true
                                 coroutineScope.launch {
-                                    val result = viewModel.getChapterRecap(chapter)
-                                    if (result != null) {
-                                        summaryText = result
+                                    if (selectedTab == 0) {
+                                        viewModel.getNovelSummary(book, chapter)?.let { novelSummaryText = it }
+                                    } else if (chapter != null) {
+                                        viewModel.getChapterRecap(chapter)?.let { chapterSummaryText = it }
                                     }
                                     isGenerating = false
                                 }
                             },
-                            shape = RoundedCornerShape(8.dp)
+                            shape = RoundedCornerShape(10.dp)
                         ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null)
+                            Icon(Icons.Default.Summarize, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Generate Recap with AI")
+                            Text(if (selectedTab == 0) "Generate Novel Summary" else "Generate Chapter Recap")
                         }
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Dismiss")
-            }
+            TextButton(onClick = onDismiss) { Text("Close") }
         },
         dismissButton = {
-            if (summaryText.isNotEmpty() && !isGenerating) {
+            if (activeText.isNotEmpty() && !isGenerating) {
                 TextButton(onClick = {
                     isGenerating = true
                     coroutineScope.launch {
-                        val result = viewModel.getChapterRecap(chapter, force = true)
-                        if (result != null) {
-                            summaryText = result
+                        if (selectedTab == 0) {
+                            viewModel.getNovelSummary(book, chapter, force = true)?.let { novelSummaryText = it }
+                        } else if (chapter != null) {
+                            viewModel.getChapterRecap(chapter, force = true)?.let { chapterSummaryText = it }
                         }
                         isGenerating = false
                     }
-                }) {
-                    Text("Regenerate")
-                }
-            }
-        }
-    )
-}
-
-@Composable
-fun AskAiDialog(
-    chapter: ChapterEntity,
-    viewModel: MainViewModel,
-    onDismiss: () -> Unit
-) {
-    val coroutineScope = rememberCoroutineScope()
-    var question by remember { mutableStateOf("") }
-    var answer by remember { mutableStateOf("") }
-    var isThinking by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Forum, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Ask AI Helper")
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Ask any question about characters, translation nuances, or plot context in: ${chapter.title}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                OutlinedTextField(
-                    value = question,
-                    onValueChange = { question = it },
-                    placeholder = { Text("e.g. Who is Master Lin Feng?") },
-                    label = { Text("Your Question") },
-                    modifier = Modifier.fillMaxWidth().testTag("ask_ai_input_field"),
-                    shape = RoundedCornerShape(8.dp),
-                    singleLine = true
-                )
-
-                if (isThinking) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().height(100.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator()
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text("AI is answering...", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                } else if (answer.isNotEmpty()) {
-                    Text(
-                        text = "Answer:",
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    OutlinedCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.outlinedCardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                        )
-                    ) {
-                        Text(
-                            text = answer,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(12.dp),
-                            lineHeight = 18.sp
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (question.isNotBlank()) {
-                        isThinking = true
-                        coroutineScope.launch {
-                            val resp = viewModel.askAboutSelection(
-                                selection = chapter.content.take(1000),
-                                question = question
-                            )
-                            answer = resp
-                            isThinking = false
-                        }
-                    }
-                },
-                enabled = question.isNotBlank() && !isThinking,
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Text("Ask")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close")
+                }) { Text("Refresh") }
             }
         }
     )

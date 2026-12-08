@@ -10,18 +10,13 @@ import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.NovelHoarderApp
 import com.example.data.ai.AiProviderRegistry
-import com.example.data.ai.ModelManager
-import com.example.data.ai.PiperModelManager
-import com.example.data.ai.PiperVoice
-import com.example.data.ai.PiperVoiceCatalog
-import com.example.data.ai.SherpaOnnxTtsEngine
 import com.example.data.local.*
 import com.example.data.plugin.PluginManager
 import com.example.data.repository.NovelRepository
+import com.example.data.sync.CloudSync
 import com.example.ui.theme.AppTheme
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import java.io.File
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -31,9 +26,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val settings: SettingsManager get() = container.settings
     val pluginManager: PluginManager get() = container.pluginManager
     val aiRegistry: AiProviderRegistry get() = container.aiRegistry
-    val aiModelManager: ModelManager get() = container.aiModelManager
-    val piperModelManager: PiperModelManager get() = container.piperModelManager
     val aiFeatures: AiFeaturesManager get() = container.aiFeatures
+    val cloudSync: CloudSync get() = container.cloudSync
     val scraping: ScrapingManager get() = container.scraping
     val tts: TtsPlaybackManager get() = container.tts
     val library: LibraryManager get() = container.library
@@ -88,8 +82,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         get() = progress.resumeChapterTitle
         set(value) { progress.resumeChapterTitle = value }
 
-    var showAiSettings by mutableStateOf(false)
-
     val currentTheme: AppTheme get() = settings.currentTheme
     val readerFontSize: Int get() = settings.readerFontSize
     val readerFontFamily: String get() = settings.readerFontFamily
@@ -109,9 +101,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val readerHyphenationEnabled: Boolean get() = settings.readerHyphenationEnabled
     val readerAmbientSyncEnabled: Boolean get() = settings.readerAmbientSyncEnabled
 
-    // --- Customizable AI Prompts ---
-    val glossaryPrompt: String get() = settings.glossaryPrompt
-    val polishPrompt: String get() = settings.polishPrompt
+    // --- Summary Prompt ---
     val recapPrompt: String get() = settings.recapPrompt
 
     // --- Multi-Select Mode for Library ---
@@ -256,8 +246,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         container.aiFeatures.aggressiveCleanProvider = { container.scraping.aggressiveClean }
         container.library.scheduleChapterUpdatesCheck()
-        // The player stays the size the user left it (small by default) instead of
-        // jumping open over the page each time playback starts.
     }
 
     // --- Stats state (Optimized Reactive Flows) ---
@@ -290,7 +278,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- TTS Minimize State ---
     var isTtsPlayerBarMinimized by mutableStateOf(true)
 
-    // --- Text To Speech (TTS) System ---
+    // --- Text To Speech (TTS) System (Native Android Voices) ---
     var isTtsReady: Boolean
         get() = tts.isTtsReady
         set(value) { tts.isTtsReady = value }
@@ -336,21 +324,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         get() = tts.ttsActiveParagraphIndex
         set(value) { tts.ttsActiveParagraphIndex = value }
 
-    val sherpaOnnxTtsEngine: SherpaOnnxTtsEngine
-        get() = tts.sherpaOnnxTtsEngine
-
-    val isPreparingVoice: Boolean
-        get() = tts.isPreparingVoice
-
-    val premiumVoiceDownloading: Boolean
-        get() = tts.premiumVoiceDownloading
-
-    val premiumVoiceDownloadProgress: Int
-        get() = tts.premiumVoiceDownloadProgress
-
-    val premiumVoiceDownloadError: String?
-        get() = tts.premiumVoiceDownloadError
-
     var sleepTimerMinutes: Int
         get() = tts.sleepTimerMinutes
         set(value) { tts.sleepTimerMinutes = value }
@@ -371,25 +344,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         get() = settings.autoGrabNewChapters
         set(value) { settings.updateAutoGrabNewChapters(value) }
 
-    // --- Glossary AI State ---
-    val isGeneratingGlossary: Boolean get() = aiFeatures.isGeneratingGlossary
-    val glossaryStatusMessage: String get() = aiFeatures.glossaryStatusMessage
-
-    // --- Translation Polish State ---
-    val polishedChaptersLoading get() = aiFeatures.polishedChaptersLoading
-
-    // --- Chapter Recap State ---
+    // --- Chapter Recap & Novel Summary State ---
     private val _chapterRecapLoading = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val chapterRecapLoading = _chapterRecapLoading.asStateFlow()
 
-    // --- AI Novel Discovery State ---
-    val discoveryItems: List<DiscoveryItem> get() = aiFeatures.discoveryItems
-    val isDiscovering: Boolean get() = aiFeatures.isDiscovering
-    val discoveryError: String get() = aiFeatures.discoveryError
-
     // --- Chapter Recap ---
     suspend fun getChapterRecap(passed: ChapterEntity, force: Boolean = false): String? {
-        // Always summarise the stored text (list rows in the reader carry no text).
         val chapter = repository.getChapter(passed.id) ?: passed
         if (!force) {
             val cached = repository.getChapterRecap(chapter.id)
@@ -400,7 +360,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         try {
             val provider = aiRegistry.best()
             if (!provider.isAvailable()) {
-                return "No AI set up yet. Add a free Gemini key or import an on-device model in Settings → AI."
+                return "Add a free Gemini API key in Settings → Summaries to enable chapter recaps and novel summaries."
             }
 
             val basePrompt = settings.recapPrompt.ifBlank {
@@ -417,7 +377,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             """.trimIndent()
 
             val response = provider.generate(prompt, jsonMode = false)
-            if (!response.startsWith("Error:") && !response.startsWith("No on-device") && !response.startsWith("That model")) {
+            if (!response.startsWith("Error:")) {
                 val recap = response.trim()
                 repository.insertChapterRecap(
                     ChapterRecapEntity(
@@ -437,28 +397,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return null
     }
 
+    /** Cached "Story So Far" novel summary up to the reader's current chapter. */
+    fun getCachedNovelSummary(bookId: String): String? =
+        prefs.getString("novel_summary_$bookId", null)?.takeIf { it.isNotBlank() }
+
+    /**
+     * Summarizes the novel's premise plus the last few chapters up to [currentChapter] so returning
+     * to a long novel after days or weeks is effortless. Uses the user's lightweight Gemini key.
+     */
+    suspend fun getNovelSummary(book: BookEntity, currentChapter: ChapterEntity?, force: Boolean = false): String? =
+        withContext(Dispatchers.IO) {
+            val cacheKey = "novel_summary_${book.id}"
+            val chapterTagKey = "novel_summary_ch_${book.id}"
+            val targetChId = currentChapter?.id ?: book.lastReadChapterId.orEmpty()
+            if (!force) {
+                val cached = prefs.getString(cacheKey, null)
+                val cachedCh = prefs.getString(chapterTagKey, null)
+                if (!cached.isNullOrBlank() && (targetChId.isBlank() || cachedCh == targetChId)) {
+                    return@withContext cached
+                }
+            }
+
+            val provider = aiRegistry.best()
+            if (!provider.isAvailable()) {
+                return@withContext "Add a free Gemini API key in Settings → Summaries to generate a 'Story So Far' novel summary."
+            }
+
+            val allChapters = repository.getChapters(book.id)
+            val currentIdx = currentChapter?.let { ch -> allChapters.indexOfFirst { it.id == ch.id } }
+                ?.takeIf { it >= 0 }
+                ?: allChapters.indexOfLast { it.isRead }.takeIf { it >= 0 }
+                ?: (allChapters.size - 1).coerceAtLeast(0)
+
+            val recentChapters = allChapters
+                .take(currentIdx + 1)
+                .filter { it.content.isNotBlank() }
+                .takeLast(4)
+
+            if (recentChapters.isEmpty() && book.synopsis.isBlank()) {
+                return@withContext "No downloaded chapters or synopsis available to summarize yet."
+            }
+
+            val excerptBlock = recentChapters.joinToString("\n\n---\n\n") { ch ->
+                "Chapter ${ch.chapterNumber}: ${ch.title}\n${ch.content.take(2600)}"
+            }.take(10_500)
+
+            val prompt = """
+                Write a spoiler-free "Story So Far" catch-up summary for the web novel "${book.title}".
+                Cover:
+                1. Premise & main character's current goal (2 sentences).
+                2. Recent events & active plot threads from the latest chapters (3-4 bullet points).
+                3. Key characters currently involved (brief list).
+                Keep it crisp, clear, and easy to skim. Do not mention anything beyond the provided text.
+
+                Synopsis:
+                ${book.synopsis.take(1200)}
+
+                Recent Chapters Read:
+                $excerptBlock
+            """.trimIndent()
+
+            val response = provider.generate(prompt, jsonMode = false)
+            if (!response.startsWith("Error:")) {
+                val clean = response.trim()
+                prefs.edit()
+                    .putString(cacheKey, clean)
+                    .putString(chapterTagKey, targetChId)
+                    .apply()
+                return@withContext clean
+            }
+            response
+        }
+
     /** The start and, most importantly, the end of the chapter (where "previously" left off). */
     private fun recapExcerpt(text: String): String =
         if (text.length <= 6000) text else text.take(2000) + "\n…\n" + text.takeLast(4000)
-
-    // --- Ask About Selection ---
-    suspend fun askAboutSelection(selection: String, question: String): String {
-        try {
-            val provider = aiRegistry.best()
-            if (!provider.isAvailable()) {
-                return "No AI set up yet. Add a free Gemini key or import an on-device model in Settings → AI."
-            }
-
-            val prompt = """
-                You are an expert novel reading assistant. A user has selected the following text from a novel: "$selection".
-                They have a question about it: "$question".
-                Provide a concise, helpful answer explaining the context, translating terms, or clarifying plot details as requested.
-            """.trimIndent()
-            return provider.generate(prompt, jsonMode = false)
-        } catch (e: Exception) {
-            return "Error: ${e.message}"
-        }
-    }
 
     // --- Bulk Find & Replace (Non-AI Utility) ---
     suspend fun bulkFindAndReplace(
@@ -479,10 +492,4 @@ data class VoiceOption(
     val id: String,
     val name: String,
     val locale: java.util.Locale
-)
-
-data class DiscoveryItem(
-    val title: String,
-    val description: String,
-    val searchUrl: String
 )

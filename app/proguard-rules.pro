@@ -27,14 +27,6 @@
 -keepattributes Signature, *Annotation*, InnerClasses, EnclosingMethod, Exceptions
 -keep class kotlin.Metadata { *; }
 
-# Native engines are called through JNI, so their Java side must keep its names.
--keep class com.k2fsa.** { *; }
--keep class ai.onnxruntime.** { *; }
--keep class com.google.mediapipe.** { *; }
--keep class com.google.protobuf.** { *; }
--dontwarn com.google.mediapipe.**
--dontwarn com.google.protobuf.**
-
 # Gson TypeToken generic signatures.
 -keep class com.google.gson.reflect.TypeToken { *; }
 -keep class * extends com.google.gson.reflect.TypeToken
