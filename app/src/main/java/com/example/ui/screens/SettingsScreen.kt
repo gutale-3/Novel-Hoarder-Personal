@@ -445,6 +445,28 @@ fun SettingsScreen(
             item {
                 SectionHeader("Downloads & Web Scraping")
 
+                var fastHttpEnabled by remember { mutableStateOf(com.example.util.FastHttpScraper.isEnabled(context)) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Fast HTTP-First Downloads")
+                        Text(
+                            "Fetch chapters directly before falling back to WebView (5× faster, saves battery)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = fastHttpEnabled,
+                        onCheckedChange = {
+                            fastHttpEnabled = it
+                            com.example.util.FastHttpScraper.setEnabled(context, it)
+                        }
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically

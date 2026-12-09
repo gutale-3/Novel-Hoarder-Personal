@@ -1089,10 +1089,13 @@ class ScrapingManager(
                         downloadSuccess = true
                         sessionDownloadedCount++
 
-                        // Save reading progress if not set
+                        // Save reading progress if not set (on a fresh row so edits made meanwhile stay intact)
                         if (index == 0 && currentBookState.lastReadChapterId == null) {
-                            currentBookState = currentBookState.copy(lastReadChapterId = fullChapId)
-                            repository.updateBook(currentBookState)
+                            val freshBook = repository.getBook(currentBookState.id) ?: currentBookState
+                            if (freshBook.lastReadChapterId == null) {
+                                currentBookState = freshBook.copy(lastReadChapterId = fullChapId)
+                                repository.updateBook(currentBookState)
+                            }
                         }
                     } catch (e: CloudflareException) {
                         com.example.data.scraper.HumanPacing.onChallenge(application, sourceKey)
@@ -1312,6 +1315,17 @@ class ScrapingManager(
         }
     }
 
+    private suspend fun tryFastHttpFetch(
+        scraper: com.example.data.scraper.NovelSource,
+        chapterUrl: String
+    ): Pair<String, String>? = when (scraper) {
+        is com.example.data.plugin.PluginExecutionEngine ->
+            com.example.util.FastHttpScraper.fetchPluginChapter(application, chapterUrl, scraper.config)
+        com.example.util.GenericScraper ->
+            com.example.util.FastHttpScraper.fetchGenericChapter(application, chapterUrl)
+        else -> null
+    }
+
     private suspend fun downloadSingleChapterInner(chapter: ChapterEntity): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             if (chapter.url.startsWith("local://")) {
@@ -1322,50 +1336,55 @@ class ScrapingManager(
             if (quota.remaining(sourceKey) <= 0) {
                 throw IOException("Download limit for $sourceKey reached; try again later")
             }
-            val webView = createFreshWebView()
-            try {
-                var usedBackup = false
-                val rawContent = try {
-                    scraper.scrapeChapterContent(webView, chapter.url) { false }
-                } catch (e: Exception) {
-                    if (e is CancellationException || !settings.sourceFallbackEnabled) throw e
-                    val book = repository.getBook(chapter.bookId) ?: throw e
-                    val alt = sourceFallback.fetchChapter(book, chapter.chapterNumber, webView) ?: throw e
-                    usedBackup = true
-                    alt.first to alt.second
-                }
-                var title = rawContent.first
-                var cleanedBody = cleanScrapedBody(
-                    if (usedBackup) com.example.util.GenericScraper else scraper, rawContent.second, aggressiveClean
-                )
-
-                val glossaries = repository.getGlossary(chapter.bookId)
-                com.example.data.scraper.RawTranslation.localize(
-                    application, chapter.bookId, chapter.url, title, cleanedBody, glossaries,
-                    allowMobileData = !settings.translationRequireWifi
-                ).let { (t, b) -> title = t; cleanedBody = b }
-                if (glossaries.isNotEmpty()) {
-                    cleanedBody = repository.applyGlossary(cleanedBody, glossaries)
-                }
-
-                val hash = com.example.util.ContentHash.of(cleanedBody)
-
-                val updatedChapter = chapter.copy(
-                    title = if (title.isNotBlank()) cleanTitleFor(chapter, title, scraper) else chapter.title,
-                    content = cleanedBody,
-                    hash = hash,
-                    downloadedAt = System.currentTimeMillis()
-                )
-
-                repository.deletePolishedChapter(chapter.id)
-                repository.deleteChapterRecap(chapter.id)
-                repository.insertChapter(updatedChapter)
-                if (!usedBackup) quota.record(sourceKey)
-            } finally {
-                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
-                    try { webView.destroy() } catch (_: Exception) {}
+            var usedBackup = false
+            val fastContent = tryFastHttpFetch(scraper, chapter.url)
+            val rawContent = if (fastContent != null) {
+                fastContent
+            } else {
+                val webView = createFreshWebView()
+                try {
+                    try {
+                        scraper.scrapeChapterContent(webView, chapter.url) { false }
+                    } catch (e: Exception) {
+                        if (e is CancellationException || !settings.sourceFallbackEnabled) throw e
+                        val book = repository.getBook(chapter.bookId) ?: throw e
+                        val alt = sourceFallback.fetchChapter(book, chapter.chapterNumber, webView) ?: throw e
+                        usedBackup = true
+                        alt.first to alt.second
+                    }
+                } finally {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                        com.example.util.WebViewFactory.destroySafely(webView)
+                    }
                 }
             }
+            var title = rawContent.first
+            var cleanedBody = cleanScrapedBody(
+                if (usedBackup) com.example.util.GenericScraper else scraper, rawContent.second, aggressiveClean
+            )
+
+            val glossaries = repository.getGlossary(chapter.bookId)
+            com.example.data.scraper.RawTranslation.localize(
+                application, chapter.bookId, chapter.url, title, cleanedBody, glossaries,
+                allowMobileData = !settings.translationRequireWifi
+            ).let { (t, b) -> title = t; cleanedBody = b }
+            if (glossaries.isNotEmpty()) {
+                cleanedBody = repository.applyGlossary(cleanedBody, glossaries)
+            }
+
+            val hash = com.example.util.ContentHash.of(cleanedBody)
+
+            val updatedChapter = chapter.copy(
+                title = if (title.isNotBlank()) cleanTitleFor(chapter, title, scraper) else chapter.title,
+                content = cleanedBody,
+                hash = hash,
+                downloadedAt = System.currentTimeMillis()
+            )
+
+            repository.deletePolishedChapter(chapter.id)
+            repository.deleteChapterRecap(chapter.id)
+            repository.insertChapter(updatedChapter)
+            if (!usedBackup) quota.record(sourceKey)
         }
     }
 
@@ -1479,7 +1498,7 @@ class ScrapingManager(
                     } ?: emptyList()
                 } finally {
                     withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
-                        try { webView.destroy() } catch (_: Exception) {}
+                        com.example.util.WebViewFactory.destroySafely(webView)
                     }
                 }
 

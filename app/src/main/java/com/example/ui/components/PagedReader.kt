@@ -135,21 +135,39 @@ fun PagedReader(
         val startPage = remember(pages) { pages.indexOfLast { it.firstParagraph <= savedPara }.coerceAtLeast(0) }
         val pagerState = rememberPagerState(initialPage = startPage) { pages.size + 1 } // +1: "next chapter" page
 
+        val latestChapters by rememberUpdatedState(chapters)
+        val latestChapterIndex by rememberUpdatedState(chapterIndex)
+
+        // Follow TTS progress smoothly in page-turn mode when Auto-Follow is enabled.
+        val ttsPara = viewModel.ttsActiveParagraphIndex ?: -1
+        val ttsFollowHere = viewModel.ttsAutoScrollEnabled &&
+            viewModel.ttsIsPlaying &&
+            viewModel.ttsPlayingBook?.id == bookId &&
+            viewModel.ttsPlayingChapter?.id == activeChapter.id
+        LaunchedEffect(ttsPara, ttsFollowHere, pages) {
+            if (ttsFollowHere && ttsPara >= 0) {
+                val targetPage = pages.indexOfLast { it.firstParagraph <= ttsPara }.coerceIn(0, pages.lastIndex)
+                if (pagerState.currentPage != targetPage) {
+                    pagerState.animateScrollToPage(targetPage)
+                }
+            }
+        }
+
         // Save position as the page changes; the extra last page opens the next chapter.
         LaunchedEffect(pagerState.settledPage, pages) {
             val p = pagerState.settledPage
             if (p < pages.size) {
                 viewModel.progress.saveReadingProgress(bookId, activeChapter.id, pages[p].firstParagraph)
             } else {
-                chapters.getOrNull(chapterIndex + 1)?.let { onSelectChapter(it.id) }
+                latestChapters.getOrNull(latestChapterIndex + 1)?.let { onSelectChapter(it.id) }
                     ?: pagerState.animateScrollToPage(pages.size - 1)
             }
         }
-        LaunchedEffect(pagerState, pages, chapterIndex) {
+        LaunchedEffect(pagerState, pages) {
             ReaderPaging.turns.collect { dir ->
                 val target = (pagerState.currentPage + dir).coerceIn(0, pages.size)
                 if (dir < 0 && pagerState.currentPage == 0) {
-                    chapters.getOrNull(chapterIndex - 1)?.let { onSelectChapter(it.id) }
+                    latestChapters.getOrNull(latestChapterIndex - 1)?.let { onSelectChapter(it.id) }
                 } else pagerState.animateScrollToPage(target)
             }
         }
@@ -164,7 +182,7 @@ fun PagedReader(
                         scope.launch {
                             when {
                                 offset.x < third -> if (pagerState.currentPage > 0) pagerState.animateScrollToPage(pagerState.currentPage - 1)
-                                    else chapters.getOrNull(chapterIndex - 1)?.let { onSelectChapter(it.id) }
+                                    else latestChapters.getOrNull(latestChapterIndex - 1)?.let { onSelectChapter(it.id) }
                                 offset.x > third * 2 -> pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(pages.size))
                                 else -> onToggleControls()
                             }

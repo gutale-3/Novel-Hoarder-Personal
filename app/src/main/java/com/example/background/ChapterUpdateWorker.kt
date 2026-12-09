@@ -125,7 +125,7 @@ class ChapterUpdateWorker(
                         e.printStackTrace()
                         checkError = e.message ?: "Could not load the chapter list"
                     } finally {
-                        try { webView.destroy() } catch (_: Exception) {}
+                        com.example.util.WebViewFactory.destroySafely(webView)
                     }
                     urls
                 }

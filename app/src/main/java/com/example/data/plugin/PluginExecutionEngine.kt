@@ -181,9 +181,14 @@ class PluginExecutionEngine(val config: PluginConfig) : NovelSource {
         webView: WebView,
         chapterUrl: String,
         shouldSkip: () -> Boolean
-    ): Pair<String, String> = withContext(Dispatchers.Main) {
-        evaluateJs(webView, PageExtractors.MARK_PREVIOUS_CONTENT_JS)
-        loadUrlAndWait(webView, chapterUrl)
+    ): Pair<String, String> {
+        if (!shouldSkip()) {
+            val fast = com.example.util.FastHttpScraper.fetchPluginChapter(webView.context, chapterUrl, config)
+            if (fast != null) return fast
+        }
+        return withContext(Dispatchers.Main) {
+            evaluateJs(webView, PageExtractors.MARK_PREVIOUS_CONTENT_JS)
+            loadUrlAndWait(webView, chapterUrl)
 
         val script = config.customChapterJs?.takeIf { it.isNotBlank() } ?: buildChapterContentScript()
         var jsonResult: String? = null
@@ -232,7 +237,8 @@ class PluginExecutionEngine(val config: PluginConfig) : NovelSource {
             )
         }
 
-        Pair(title, cleanBody)
+            Pair(title, cleanBody)
+        }
     }
 
     private fun buildBookInfoScript(): String {

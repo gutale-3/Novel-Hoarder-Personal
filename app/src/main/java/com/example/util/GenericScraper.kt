@@ -123,9 +123,14 @@ object GenericScraper : NovelSource {
         chapterUrl: String,
         expectedNumber: Int? = null,
         shouldSkip: () -> Boolean
-    ): Pair<String, String> = withContext(Dispatchers.Main) {
-        evaluateJs(webView, PageExtractors.MARK_PREVIOUS_CONTENT_JS)
-        loadUrlAndWait(webView, chapterUrl)
+    ): Pair<String, String> {
+        if (!shouldSkip()) {
+            val fast = FastHttpScraper.fetchGenericChapter(webView.context, chapterUrl)
+            if (fast != null) return fast
+        }
+        return withContext(Dispatchers.Main) {
+            evaluateJs(webView, PageExtractors.MARK_PREVIOUS_CONTENT_JS)
+            loadUrlAndWait(webView, chapterUrl)
 
         val readyJs = PageExtractors.chapterReadyJs(expectedNumber)
         val startTime = System.currentTimeMillis()
@@ -155,7 +160,8 @@ object GenericScraper : NovelSource {
             throw IOException("Page did not finish loading: $chapterUrl")
         }
 
-        Pair(ChapterCleaner.cleanTitle(title), sanitizeText(rawContent, aggressive = false))
+            Pair(ChapterCleaner.cleanTitle(title), sanitizeText(rawContent, aggressive = false))
+        }
     }
 
     fun parseTocEntries(raw: String?): List<TocEntry> {

@@ -8,7 +8,7 @@ object LibraryPrefs {
     val DEFAULT_SHELVES = listOf("Reading", "Plan to Read", "Waiting", "Completed", "Favorites")
     val SORTS = listOf("Recently read", "Title A-Z", "Title Z-A", "Most unread", "Total Chapters", "Last Updated")
     /** Quick filters shown as chips; "" = none. */
-    val FILTERS = listOf("Unread", "New chapters", "Not started", "Finished")
+    val FILTERS = listOf("Offline ready", "Unread", "New chapters", "Not started", "Finished")
 
     private fun prefs(c: Context) = c.getSharedPreferences("library_prefs", Context.MODE_PRIVATE)
 

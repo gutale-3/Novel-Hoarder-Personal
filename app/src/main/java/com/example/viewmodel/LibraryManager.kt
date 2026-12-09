@@ -477,7 +477,7 @@ class LibraryManager(
                         try {
                             scraper.scrapeChapterList(webView, book.url)
                         } finally {
-                            try { webView.destroy() } catch (_: Exception) {}
+                            com.example.util.WebViewFactory.destroySafely(webView)
                         }
                     }
                     if (urls.isNotEmpty()) {

@@ -406,7 +406,9 @@ interface BookDao {
             COUNT(CASE WHEN c.content != '' AND c.isDeleted = 0 THEN 1 END) AS downloadedCount,
             COALESCE(MAX(c.chapterNumber), 0) AS maxChapterNumber,
             COALESCE(MAX(CASE WHEN c.isRead = 1 AND c.isDeleted = 0 THEN c.chapterNumber ELSE 0 END), 0) AS maxReadChapterNumber,
-            COUNT(CASE WHEN c.isRead = 1 AND c.isDeleted = 0 THEN 1 END) AS readCount
+            COUNT(CASE WHEN c.isRead = 1 AND c.isDeleted = 0 THEN 1 END) AS readCount,
+            COUNT(CASE WHEN c.isRead = 0 AND c.content != '' AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN 1 END) AS downloadedUnreadCount,
+            COALESCE(SUM(CASE WHEN c.isRead = 0 AND c.content != '' AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN length(c.content) ELSE 0 END), 0) AS downloadedUnreadChars
         FROM books b
         LEFT JOIN chapters c ON b.id = c.bookId
         WHERE b.isDeleted = 0
@@ -422,7 +424,9 @@ interface BookDao {
             COUNT(CASE WHEN c.content != '' AND c.isDeleted = 0 THEN 1 END) AS downloadedCount,
             COALESCE(MAX(c.chapterNumber), 0) AS maxChapterNumber,
             COALESCE(MAX(CASE WHEN c.isRead = 1 AND c.isDeleted = 0 THEN c.chapterNumber ELSE 0 END), 0) AS maxReadChapterNumber,
-            COUNT(CASE WHEN c.isRead = 1 AND c.isDeleted = 0 THEN 1 END) AS readCount
+            COUNT(CASE WHEN c.isRead = 1 AND c.isDeleted = 0 THEN 1 END) AS readCount,
+            COUNT(CASE WHEN c.isRead = 0 AND c.content != '' AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN 1 END) AS downloadedUnreadCount,
+            COALESCE(SUM(CASE WHEN c.isRead = 0 AND c.content != '' AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN length(c.content) ELSE 0 END), 0) AS downloadedUnreadChars
         FROM books b
         LEFT JOIN chapters c ON b.id = c.bookId
         WHERE b.isDeleted = 0
@@ -500,6 +504,8 @@ data class BookStats(
     val downloadedCount: Int,
     val maxChapterNumber: Int = 0,
     val maxReadChapterNumber: Int = 0,
-    val readCount: Int = 0
+    val readCount: Int = 0,
+    val downloadedUnreadCount: Int = 0,
+    val downloadedUnreadChars: Long = 0L
 )
 

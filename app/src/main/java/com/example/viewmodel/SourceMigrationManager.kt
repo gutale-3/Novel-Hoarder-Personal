@@ -52,7 +52,7 @@ class SourceMigrationManager(
                 } catch (e: Exception) {
                     e.printStackTrace()
                 } finally {
-                    try { webView.destroy() } catch (_: Exception) {}
+                    com.example.util.WebViewFactory.destroySafely(webView)
                 }
 
                 if (newUrls.isEmpty()) {

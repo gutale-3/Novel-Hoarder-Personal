@@ -98,12 +98,17 @@ fun ReaderContent(
         )
     }
 
+    val latestParagraphIndex by rememberUpdatedState(currentParagraphIndex)
+    val latestChapter by rememberUpdatedState(activeChapter)
+    val latestBook by rememberUpdatedState(bookState)
+    val latestParagraphs by rememberUpdatedState(chapterParagraphs)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(readerBgColor)
             .onSizeChanged { canvasSize = it }
-            .pointerInput(viewModel.settings.enableTapZonesCustomization, currentParagraphIndex) {
+            .pointerInput(viewModel.settings.enableTapZonesCustomization) {
                 detectTapGestures(
                     onTap = { offset ->
                         if (viewModel.settings.enableTapZonesCustomization && canvasSize.width > 0 && canvasSize.height > 0) {
@@ -139,15 +144,18 @@ fun ReaderContent(
                                 "NEXT_PAGE" -> scope.launch { lazyListState.turnPage(1) }
                                 "TOGGLE_CONTROLS" -> onToggleControls()
                                 "QUICK_BOOKMARK" -> {
-                                    if (currentParagraphIndex >= 0 && activeChapter != null && bookState != null) {
+                                    val paraIdx = latestParagraphIndex
+                                    val ch = latestChapter
+                                    val bk = latestBook
+                                    if (paraIdx >= 0 && ch != null && bk != null) {
                                         scope.launch {
-                                            val paraText = chapterParagraphs.getOrNull(currentParagraphIndex) ?: ""
+                                            val paraText = latestParagraphs.getOrNull(paraIdx) ?: ""
                                             viewModel.repository.insertBookmark(
                                                 BookmarkEntity(
-                                                    id = "${bookState.id}_${activeChapter.id}_$currentParagraphIndex",
-                                                    bookId = bookState.id,
-                                                    chapterId = activeChapter.id,
-                                                    paragraphIndex = currentParagraphIndex,
+                                                    id = "${bk.id}_${ch.id}_$paraIdx",
+                                                    bookId = bk.id,
+                                                    chapterId = ch.id,
+                                                    paragraphIndex = paraIdx,
                                                     text = paraText.take(120),
                                                     note = "Quick Bookmark",
                                                     timestamp = System.currentTimeMillis()
@@ -204,16 +212,18 @@ fun ReaderContent(
                 }
             }
 
-            LaunchedEffect(isAutoScrollSuspended, isUserDragging, activePara) {
+            LaunchedEffect(isAutoScrollSuspended, isUserDragging) {
                 if (isAutoScrollSuspended && !isUserDragging) {
-                    delay(5000L)
+                    delay(6000L)
                     isAutoScrollSuspended = false
                 }
             }
 
-            LaunchedEffect(activePara, isTtsPlaying, playingChapterId, autoScrollEnabled, activeChapter.id, isAutoScrollSuspended) {
+            LaunchedEffect(activePara, isTtsPlaying, playingChapterId, autoScrollEnabled, activeChapter.id, isAutoScrollSuspended, chapterParagraphs.size) {
                 if (autoScrollEnabled && !isAutoScrollSuspended && isTtsPlaying && playingChapterId == activeChapter.id) {
-                    val targetItemIndex = if (activePara < 0) 0 else activePara + READER_HEADER_ITEMS
+                    val maxItemIndex = (chapterParagraphs.size + READER_HEADER_ITEMS - 1).coerceAtLeast(0)
+                    val targetItemIndex = (if (activePara < 0) 0 else activePara + READER_HEADER_ITEMS)
+                        .coerceIn(0, maxItemIndex)
                     val viewportHeight = lazyListState.layoutInfo.viewportEndOffset - lazyListState.layoutInfo.viewportStartOffset
                     val scrollOffset = if (viewportHeight > 0) -viewportHeight / 4 else -120
                     lazyListState.animateScrollToItem(targetItemIndex, scrollOffset)

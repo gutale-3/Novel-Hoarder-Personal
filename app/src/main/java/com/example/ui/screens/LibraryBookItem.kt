@@ -430,12 +430,27 @@ fun LibraryBookItem(
                     modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
                     trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 )
+                val cardContext = LocalContext.current
+                val listenEst = remember(book.id, bookStats, progress) {
+                    com.example.util.ListeningTimeEstimator.estimate(cardContext, book, bookStats, progress)
+                }
+                val offlineUnread = bookStats?.downloadedUnreadCount ?: 0
                 val offline = progress.downloaded
-                if (offline > 0 || book.url.startsWith("local://")) {
+                val metaParts = buildList {
+                    if (book.url.startsWith("local://")) add("Imported")
+                    if (offlineUnread > 0) add("$offlineUnread offline unread")
+                    else if (offline > 0) add("$offline offline")
+                    if (!progress.caughtUp) {
+                        listenEst.label?.let { add("🎧 $it") }
+                    }
+                }
+                if (metaParts.isNotEmpty()) {
                     Text(
-                        if (book.url.startsWith("local://")) "Imported · $offline offline" else "$offline offline",
+                        metaParts.joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

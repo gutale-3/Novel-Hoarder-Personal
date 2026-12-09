@@ -340,9 +340,10 @@ fun ReaderScreen(
                 val durationSec = ((System.currentTimeMillis() - sessionStartTime) / 1000).coerceIn(5L, 1800L)
                 if (viewModel.settings.enableReadingStats && durationSec >= 5) {
                     val lines = activeChapter.content.split("\n\n", "\n").filter { it.isNotBlank() }
-                    val newlyReadWords = if (currentParagraphIndex > lastLoggedParagraphIndex) {
+                    val newlyReadWords = if (currentParagraphIndex > lastLoggedParagraphIndex && lines.isNotEmpty()) {
                         val end = minOf(currentParagraphIndex + 1, lines.size)
-                        lines.subList(lastLoggedParagraphIndex, end).sumOf { it.split("\\s+".toRegex()).size }
+                        val start = lastLoggedParagraphIndex.coerceIn(0, end)
+                        lines.subList(start, end).sumOf { it.split("\\s+".toRegex()).size }
                     } else {
                         lines.getOrNull(currentParagraphIndex)?.split("\\s+".toRegex())?.size ?: 30
                     }.coerceIn(10, 8000)
@@ -365,6 +366,27 @@ fun ReaderScreen(
             customPhrases = viewModel.settings.getCustomWatermarkPhrasesList()
         )
     }
+    // Precompute suffix word counts ONCE per chapter so scrolling is O(1) with zero GC churn.
+    val suffixWordCounts = remember(activeParagraphs) {
+        val counts = IntArray(activeParagraphs.size + 1)
+        var running = 0
+        for (i in activeParagraphs.lastIndex downTo 0) {
+            val s = activeParagraphs[i]
+            var words = 0
+            var inWord = false
+            for (ch in s) {
+                if (ch.isWhitespace()) {
+                    inWord = false
+                } else if (!inWord) {
+                    inWord = true
+                    words++
+                }
+            }
+            running += words
+            counts[i] = running
+        }
+        counts
+    }
     val currentParagraphIndex by remember {
         derivedStateOf {
             val visibleIdx = lazyListState.firstVisibleItemIndex - READER_HEADER_ITEMS
@@ -378,10 +400,7 @@ fun ReaderScreen(
             240
         }
     }
-    val remainingWords = remember(activeParagraphs, currentParagraphIndex) {
-        if (currentParagraphIndex >= activeParagraphs.size) 0
-        else activeParagraphs.drop(currentParagraphIndex).sumOf { it.trim().split("\\s+".toRegex()).size }
-    }
+    val remainingWords = suffixWordCounts[currentParagraphIndex.coerceIn(0, activeParagraphs.size)]
     val estimatedMinutesLeft = remember(remainingWords, userWpm) {
         if (remainingWords <= 0) 0
         else kotlin.math.ceil(remainingWords.toDouble() / userWpm.toDouble()).toInt().coerceAtLeast(1)

@@ -220,8 +220,10 @@ fun LibraryScreen(
         }
         list = list.filter { b ->
             // Same chapter-number progress as the cards show.
-            val p = com.example.util.ReadingProgress.of(b, bookStatsMap[b.id])
+            val stats = bookStatsMap[b.id]
+            val p = com.example.util.ReadingProgress.of(b, stats)
             when (quickFilter) {
+                "Offline ready" -> (stats?.downloadedUnreadCount ?: 0) > 0
                 "Unread" -> p.left > 0
                 "New chapters" -> (updateEntries[b.id]?.newCount ?: 0) > 0
                 "Not started" -> !p.started
@@ -235,7 +237,7 @@ fun LibraryScreen(
             "Title A-Z" -> list.sortedBy { it.title.lowercase() }
             "Title Z-A" -> list.sortedByDescending { it.title.lowercase() }
             "Total Chapters" -> list.sortedByDescending { it.totalChapters }
-            "Most unread" -> list.sortedByDescending { bookStatsMap[it.id]?.unreadCount ?: 0 }
+            "Most unread" -> list.sortedByDescending { com.example.util.ReadingProgress.of(it, bookStatsMap[it.id]).left }
             "Last Updated" -> list.sortedByDescending { it.updatedAt }
             else -> list.sortedBy { it.title.lowercase() }
         }
@@ -414,6 +416,14 @@ fun LibraryScreen(
                 }
                 return Velocity.Zero
             }
+        }
+    }
+
+    // Reveal the header whenever filters/shelves change or the filtered list shrinks to empty,
+    // so the search bar and quick filters never get stuck hidden above a non-scrollable list.
+    LaunchedEffect(quickFilter, selectedCategory, filteredAndSortedBooks.isEmpty()) {
+        if (headerOffsetPx < 0f) {
+            animateHeaderTo(0f)
         }
     }
 
