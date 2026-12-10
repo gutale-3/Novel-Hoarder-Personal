@@ -45,6 +45,7 @@ fun ReaderDrawerContent(
     bookmarks: List<BookmarkEntity>,
     viewModel: MainViewModel,
     context: Context,
+    isDrawerOpen: Boolean = true,
     onSelectChapter: (String) -> Unit,
     onOpenAddChapterDialog: () -> Unit,
     onOpenResequenceDialog: () -> Unit,
@@ -440,6 +441,44 @@ fun ReaderDrawerContent(
                 mutableStateOf(initial.toSet())
             }
 
+            val chapterListState = androidx.compose.foundation.lazy.rememberLazyListState()
+            val hiddenInPlace = subdivisionMode == TocSubdivisionMode.AS_IS && chapterSubTab == 0 &&
+                viewModel.chapterTags.activeTagFilter == null && archivedChapters.isNotEmpty()
+            val hiddenSegments = remember(chapters, archivedChapters, hiddenInPlace) {
+                if (hiddenInPlace) hiddenRunSegments(chapters, archivedChapters) else emptyList()
+            }
+            val currentChapterObj = remember(chapters, archivedChapters, currentChapterId) {
+                chapters.find { it.id == currentChapterId } ?: archivedChapters.find { it.id == currentChapterId }
+            }
+
+            // Whenever the chapter menu opens (or the active chapter / grouping changes), keep the
+            // active chapter's group expanded and scroll directly to it instead of resetting to Ch. 1.
+            LaunchedEffect(isDrawerOpen, currentChapterId, subdivisionMode, chapterSubTab, activeListForTOC.size, drawerTabSelected) {
+                if (!isDrawerOpen || drawerTabSelected != 0 || currentChapterId.isBlank() || activeListForTOC.isEmpty()) {
+                    return@LaunchedEffect
+                }
+                var effectiveExpanded = expandedGroupIds
+                if (subdivisionMode != TocSubdivisionMode.AS_IS) {
+                    val activeGroupId = ChapterSubdivisionHelper.findGroupIdForChapter(currentGroups, currentChapterId)
+                    if (activeGroupId != null && activeGroupId !in effectiveExpanded) {
+                        effectiveExpanded = effectiveExpanded + activeGroupId
+                        expandedGroupIds = effectiveExpanded
+                    }
+                }
+                val targetIndex = findCurrentChapterLazyIndex(
+                    currentChapterId = currentChapterId,
+                    subdivisionMode = subdivisionMode,
+                    hiddenInPlace = hiddenInPlace,
+                    hiddenSegments = hiddenSegments,
+                    flatList = activeListForTOC,
+                    groups = currentGroups,
+                    expandedGroupIds = effectiveExpanded
+                )
+                if (targetIndex >= 0) {
+                    chapterListState.scrollToItem((targetIndex - 2).coerceAtLeast(0))
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -506,11 +545,61 @@ fun ReaderDrawerContent(
                     }
                 }
 
-                if (subdivisionMode != TocSubdivisionMode.AS_IS) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    // 1-tap Jump to Current Chapter button (handy if browsing Ch. 1 or Ch. 1000)
+                    if (currentChapterObj != null) {
+                        FilledTonalButton(
+                            onClick = {
+                                if (chapterSubTab != 0 && !currentChapterObj.isArchived) {
+                                    chapterSubTab = 0
+                                }
+                                var effectiveExpanded = expandedGroupIds
+                                if (subdivisionMode != TocSubdivisionMode.AS_IS) {
+                                    val activeGroupId = ChapterSubdivisionHelper.findGroupIdForChapter(currentGroups, currentChapterId)
+                                    if (activeGroupId != null && activeGroupId !in effectiveExpanded) {
+                                        effectiveExpanded = effectiveExpanded + activeGroupId
+                                        expandedGroupIds = effectiveExpanded
+                                    }
+                                }
+                                val targetIndex = findCurrentChapterLazyIndex(
+                                    currentChapterId = currentChapterId,
+                                    subdivisionMode = subdivisionMode,
+                                    hiddenInPlace = hiddenInPlace,
+                                    hiddenSegments = hiddenSegments,
+                                    flatList = activeListForTOC,
+                                    groups = currentGroups,
+                                    expandedGroupIds = effectiveExpanded
+                                )
+                                if (targetIndex >= 0) {
+                                    scope.launch {
+                                        chapterListState.animateScrollToItem((targetIndex - 2).coerceAtLeast(0))
+                                    }
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MyLocation,
+                                contentDescription = "Jump to current chapter",
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Ch. ${currentChapterObj.chapterNumber}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    if (subdivisionMode != TocSubdivisionMode.AS_IS) {
                         if (subdivisionMode == TocSubdivisionMode.VOLUMES) {
                             IconButton(
                                 onClick = { showVolumeSplitsDialog = true },
@@ -543,7 +632,7 @@ fun ReaderDrawerContent(
                             )
                             Spacer(Modifier.width(3.dp))
                             Text(
-                                text = if (allGroupsExpanded) "Collapse All" else "Expand All",
+                                text = if (allGroupsExpanded) "Collapse" else "Expand",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium
                             )
@@ -808,7 +897,6 @@ fun ReaderDrawerContent(
                     )
                 }
             } else {
-                val chapterListState = androidx.compose.foundation.lazy.rememberLazyListState()
                 LazyColumn(
                     state = chapterListState,
                     modifier = Modifier
@@ -823,12 +911,10 @@ fun ReaderDrawerContent(
                         ),
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
-                    val hiddenInPlace = subdivisionMode == TocSubdivisionMode.AS_IS && chapterSubTab == 0 &&
-                        viewModel.chapterTags.activeTagFilter == null && archivedChapters.isNotEmpty()
                     if (hiddenInPlace) {
                         // Hidden chapters stay where they are in the list, folded into one row per
                         // run ("3 hidden · Ch. 12–14"); tap to look inside and unhide any of them.
-                        hiddenRunSegments(chapters, archivedChapters).forEach { seg ->
+                        hiddenSegments.forEach { seg ->
                             if (seg.size == 1 && !seg[0].isArchived) {
                                 val ch = seg[0]
                                 item(key = ch.id) {
@@ -1202,16 +1288,36 @@ private fun ChapterDrawerRowItem(
                             )
                         }
                 ) {
-                    Text(
-                        text = com.example.viewmodel.ChapterNumbering.label(androidx.compose.ui.platform.LocalContext.current, ch),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                        color = if (isCurrent) MaterialTheme.colorScheme.primary 
-                                else if (isStub) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                                else if (ch.isRead) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                                else MaterialTheme.colorScheme.onSurface
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = com.example.viewmodel.ChapterNumbering.label(androidx.compose.ui.platform.LocalContext.current, ch),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isCurrent) MaterialTheme.colorScheme.primary
+                                    else if (isStub) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                                    else if (ch.isRead) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                    else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isCurrent) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                Text(
+                                    text = "NOW",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
                     if (chTags.isNotEmpty()) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1285,7 +1391,7 @@ private fun ChapterDrawerRowItem(
  * Splits the book into display segments in chapter order: a visible chapter on its own, or a run
  * of consecutive hidden chapters together.
  */
-private fun hiddenRunSegments(visible: List<ChapterEntity>, hidden: List<ChapterEntity>): List<List<ChapterEntity>> {
+internal fun hiddenRunSegments(visible: List<ChapterEntity>, hidden: List<ChapterEntity>): List<List<ChapterEntity>> {
     val all = (visible + hidden).sortedWith(compareBy({ it.chapterNumber }, { it.id }))
     val out = mutableListOf<MutableList<ChapterEntity>>()
     for (ch in all) {
@@ -1294,6 +1400,44 @@ private fun hiddenRunSegments(visible: List<ChapterEntity>, hidden: List<Chapter
         else out += mutableListOf(ch)
     }
     return out
+}
+
+/**
+ * Computes the exact LazyColumn item index of [currentChapterId] across all TOC display modes
+ * (flat list, folded hidden-run segments, and grouped batch/volume sections) so opening the
+ * Chapter Index always lands on the chapter currently being read instead of Chapter 1.
+ */
+internal fun findCurrentChapterLazyIndex(
+    currentChapterId: String,
+    subdivisionMode: TocSubdivisionMode,
+    hiddenInPlace: Boolean,
+    hiddenSegments: List<List<ChapterEntity>>,
+    flatList: List<ChapterEntity>,
+    groups: List<ChapterGroup>,
+    expandedGroupIds: Set<String>
+): Int {
+    if (currentChapterId.isBlank()) return -1
+    if (hiddenInPlace) {
+        return hiddenSegments.indexOfFirst { seg -> seg.any { it.id == currentChapterId } }
+    }
+    if (subdivisionMode == TocSubdivisionMode.AS_IS) {
+        return flatList.indexOfFirst { it.id == currentChapterId }
+    }
+    var itemIndex = 0
+    for (group in groups) {
+        val headerIndex = itemIndex
+        itemIndex++ // group header row
+        if (group.id in expandedGroupIds) {
+            val offsetInGroup = group.chapters.indexOfFirst { it.id == currentChapterId }
+            if (offsetInGroup >= 0) {
+                return itemIndex + offsetInGroup
+            }
+            itemIndex += group.chapters.size
+        } else if (group.chapters.any { it.id == currentChapterId }) {
+            return headerIndex
+        }
+    }
+    return -1
 }
 
 @Composable

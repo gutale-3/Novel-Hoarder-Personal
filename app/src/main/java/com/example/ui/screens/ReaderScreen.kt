@@ -429,6 +429,7 @@ fun ReaderScreen(
         else kotlin.math.ceil(remainingWords.toDouble() / userWpm.toDouble()).toInt().coerceAtLeast(1)
     }
 
+    val isExpandedScreen = com.example.ui.theme.rememberScreenSize() == com.example.ui.theme.ScreenSize.Expanded
     val readerDrawer: @Composable () -> Unit = {
             ReaderDrawerContent(
                 bookId = bookId,
@@ -438,6 +439,7 @@ fun ReaderScreen(
                 bookmarks = bookmarks,
                 viewModel = viewModel,
                 context = context,
+                isDrawerOpen = isExpandedScreen || drawerState.isOpen || drawerState.targetValue == DrawerValue.Open,
                 onSelectChapter = { chId ->
                     scope.launch {
                         currentChapterId = chId

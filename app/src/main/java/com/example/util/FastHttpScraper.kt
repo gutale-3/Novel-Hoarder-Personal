@@ -67,10 +67,17 @@ object FastHttpScraper {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
 
+    private fun isJsDecryptedOrRateSensitive(url: String, config: PluginConfig): Boolean {
+        if (config.id.equals("wtrlab", ignoreCase = true)) return true
+        val lower = url.lowercase()
+        return lower.contains("wtr-lab.com")
+    }
+
     /** True when the URL/plugin is a safe candidate for direct HTTP chapter fetch. */
     fun canTryPlugin(url: String, config: PluginConfig): Boolean {
         if (!url.startsWith("http://") && !url.startsWith("https://")) return false
         if (url.contains("#/")) return false // hash-routed SPA (e.g. TomatoMTL)
+        if (isJsDecryptedOrRateSensitive(url, config)) return false // WTR Lab decrypts chapters in JS & flags dual clients
         if (!config.customChapterJs.isNullOrBlank()) return false // site requires JS logic
         return true
     }
@@ -78,6 +85,7 @@ object FastHttpScraper {
     fun canTryPluginToc(url: String, config: PluginConfig): Boolean {
         if (!url.startsWith("http://") && !url.startsWith("https://")) return false
         if (url.contains("#/")) return false
+        if (isJsDecryptedOrRateSensitive(url, config)) return false
         if (!config.customTocJs.isNullOrBlank()) return false
         return true
     }
@@ -85,6 +93,7 @@ object FastHttpScraper {
     fun canTryPluginBookInfo(url: String, config: PluginConfig): Boolean {
         if (!url.startsWith("http://") && !url.startsWith("https://")) return false
         if (url.contains("#/")) return false
+        if (isJsDecryptedOrRateSensitive(url, config)) return false
         if (!config.customJs.isNullOrBlank()) return false
         return true
     }
@@ -92,6 +101,7 @@ object FastHttpScraper {
     fun canTryGeneric(url: String): Boolean {
         if (!url.startsWith("http://") && !url.startsWith("https://")) return false
         if (url.contains("#/")) return false
+        if (url.lowercase().contains("wtr-lab.com")) return false
         return true
     }
 
@@ -294,13 +304,14 @@ object FastHttpScraper {
             // Handle paginated TOCs (e.g., NovelFull, NovelFire, WuxiaBox, FanMTL) concurrently in small batches of 4.
             if (config.tocPaginationMode == "query") {
                 val lastPage = detectLastTocPage(firstDoc, config)
+                val paginationTemplate = findPaginationTemplateUrl(firstDoc, config) ?: tocPageUrl
                 if (lastPage > config.tocFirstPage) {
                     val pageNums = ((config.tocFirstPage + 1)..lastPage).toList()
                     for (batch in pageNums.chunked(4)) {
                         val docs = coroutineScope {
                             batch.map { pageNum ->
                                 async(Dispatchers.IO) {
-                                    val pageUrl = buildPaginatedUrl(tocPageUrl, config.tocPageParam, pageNum)
+                                    val pageUrl = buildPaginatedUrl(paginationTemplate, config.tocPageParam, pageNum)
                                     val html = downloadHtml(pageUrl, ua, config.language) ?: return@async null
                                     runCatching { Jsoup.parse(html, pageUrl) }.getOrNull()
                                 }
@@ -344,15 +355,43 @@ object FastHttpScraper {
     }
 
     internal fun detectLastTocPage(doc: Document, config: PluginConfig): Int {
-        var max = config.tocFirstPage
-        val paramRe = Regex("${Regex.escape(config.tocPageParam)}=(\\d+)")
-        val links = runCatching { doc.select(config.tocLastPageSelector) }.getOrNull() ?: return max
+        var maxFromParam = config.tocFirstPage
+        var maxFromLinkText = config.tocFirstPage
+        var sawParam = false
+        val paramRe = Regex("(?:[?&]|^)${Regex.escape(config.tocPageParam)}=(\\d+)")
+        val links = runCatching { doc.select(config.tocLastPageSelector) }.getOrNull() ?: return config.tocFirstPage
         for (a in links) {
-            a.text().trim().toIntOrNull()?.let { if (it > max) max = it }
-            val href = a.attr("href")
-            paramRe.find(href)?.groupValues?.get(1)?.toIntOrNull()?.let { if (it > max) max = it }
+            val href = a.attr("href").trim()
+            // Ignore non-link summary badges like WuxiaBox's `<a title="总数"><b>1738</b></a>`
+            if (href.isEmpty() || href.startsWith("#") || href.startsWith("javascript:", ignoreCase = true)) continue
+            val m = paramRe.find(href)
+            if (m != null) {
+                sawParam = true
+                m.groupValues[1].toIntOrNull()?.let { if (it > maxFromParam) maxFromParam = it }
+            } else {
+                a.text().trim().toIntOrNull()?.let { if (it > maxFromLinkText) maxFromLinkText = it }
+            }
         }
-        return max.coerceAtMost(config.tocMaxPages)
+        // Prefer actual query parameter values (handles 0-indexed sites like WuxiaBox where text says "87" but href has page=86)
+        val best = if (sawParam) maxFromParam else maxFromLinkText
+        return best.coerceAtMost(config.tocMaxPages)
+    }
+
+    /**
+     * Finds an actual pagination link containing `{tocPageParam}=` so sites whose pager lives on
+     * a separate endpoint or carries extra query params (e.g. WuxiaBox `wjm=` / `totalnum=`) keep
+     * those params intact when stepping through pages.
+     */
+    internal fun findPaginationTemplateUrl(doc: Document, config: PluginConfig): String? {
+        val paramRe = Regex("[?&]${Regex.escape(config.tocPageParam)}=\\d+")
+        val links = runCatching { doc.select(config.tocLastPageSelector) }.getOrNull() ?: return null
+        for (a in links) {
+            val absHref = a.absUrl("href").trim()
+            if (absHref.startsWith("http") && paramRe.containsMatchIn(absHref)) {
+                return absHref
+            }
+        }
+        return null
     }
 
     internal fun buildPaginatedUrl(baseUrl: String, param: String, page: Int): String {
@@ -389,13 +428,15 @@ object FastHttpScraper {
     suspend fun fetchSearchResults(
         context: Context,
         source: NovelSearch.SearchSource,
-        url: String
+        url: String,
+        postBody: String? = null
     ): List<NovelSearch.Result>? {
         if (!isEnabled(context)) return null
-        if (!source.customJs.isNullOrBlank() || source.postBody.isNotBlank()) return null
+        if (!source.customJs.isNullOrBlank()) return null
+        if (url.lowercase().contains("wtr-lab.com")) return null
         if (!url.startsWith("http://") && !url.startsWith("https://")) return null
         return withContext(Dispatchers.IO) {
-            val html = downloadHtml(url, DEFAULT_UA) ?: return@withContext null
+            val html = downloadHtml(url, DEFAULT_UA, postBody = postBody) ?: return@withContext null
             extractSearchResults(html, url, source)
         }
     }
@@ -488,15 +529,20 @@ object FastHttpScraper {
             .joinToString("\n\n")
     }
 
-    private fun downloadHtml(initialUrl: String, userAgent: String, languageHint: String = "en"): String? {
+    private fun downloadHtml(
+        initialUrl: String,
+        userAgent: String,
+        languageHint: String = "en",
+        postBody: String? = null
+    ): String? {
         var currentUrl = initialUrl
+        var currentPost = postBody
         for (redirect in 0..MAX_REDIRECTS) {
             val conn = runCatching { URL(currentUrl).openConnection() as HttpURLConnection }.getOrNull() ?: return null
             try {
                 conn.instanceFollowRedirects = false
                 conn.connectTimeout = CONNECT_TIMEOUT_MS
                 conn.readTimeout = READ_TIMEOUT_MS
-                conn.requestMethod = "GET"
                 conn.setRequestProperty("User-Agent", userAgent)
                 conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 conn.setRequestProperty("Accept-Language", if (languageHint == "zh") "zh-CN,zh;q=0.9,en;q=0.8" else "en-US,en;q=0.9")
@@ -507,10 +553,22 @@ object FastHttpScraper {
                     conn.setRequestProperty("Cookie", cookies)
                 }
 
+                if (!currentPost.isNullOrEmpty()) {
+                    conn.requestMethod = "POST"
+                    conn.doOutput = true
+                    conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                    val outBytes = currentPost.toByteArray(Charsets.UTF_8)
+                    conn.setFixedLengthStreamingMode(outBytes.size)
+                    conn.outputStream.use { it.write(outBytes) }
+                } else {
+                    conn.requestMethod = "GET"
+                }
+
                 val code = conn.responseCode
                 if (code in 300..399) {
                     val location = conn.getHeaderField("Location")?.takeIf { it.isNotBlank() } ?: return null
                     currentUrl = runCatching { URL(URL(currentUrl), location).toString() }.getOrNull() ?: return null
+                    if (code in 301..303) currentPost = null // standard browser POST -> GET redirect
                     continue
                 }
                 if (code != 200) return null

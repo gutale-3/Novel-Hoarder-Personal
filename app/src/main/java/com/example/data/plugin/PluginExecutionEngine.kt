@@ -280,7 +280,7 @@ class PluginExecutionEngine(val config: PluginConfig) : NovelSource {
                 const title = q($tSel) || document.title || "";
                 const author = q($aSel);
                 const synopsis = q($sSel) || attr($sSel, 'content');
-                let cover = attr($cSel, 'src') || attr($cSel, 'content');
+                let cover = attr($cSel, 'data-src') || attr($cSel, 'data-original') || attr($cSel, 'src') || attr($cSel, 'content');
                 if (cover && cover.indexOf('http') !== 0) {
                     try { cover = new URL(cover, location.href).href; } catch(e) { cover = ""; }
                 }
@@ -332,20 +332,33 @@ class PluginExecutionEngine(val config: PluginConfig) : NovelSource {
                     return out;
                 };
 
+                let pagerTemplate = null;
                 const lastPage = () => {
-                    let max = FIRST_PAGE;
+                    let maxParam = FIRST_PAGE;
+                    let maxText = FIRST_PAGE;
+                    let sawParam = false;
+                    const paramRe = new RegExp('(?:[?&]|^)' + PAGE_PARAM + '=(\\d+)');
                     document.querySelectorAll(PAGER_SEL).forEach(a => {
-                        const fromText = parseInt((a.innerText || '').trim(), 10);
-                        if (!isNaN(fromText) && fromText > max) max = fromText;
-                        const href = a.getAttribute('href') || '';
-                        const m = href.match(new RegExp(PAGE_PARAM + '=(\\\\d+)'));
-                        if (m) { const n = parseInt(m[1], 10); if (!isNaN(n) && n > max) max = n; }
+                        const href = (a.getAttribute('href') || '').trim();
+                        if (!href || href.startsWith('#') || href.toLowerCase().startsWith('javascript:')) return;
+                        const m = href.match(paramRe);
+                        if (m) {
+                            sawParam = true;
+                            if (!pagerTemplate) {
+                                try { pagerTemplate = new URL(href, location.href).href; } catch (e) {}
+                            }
+                            const n = parseInt(m[1], 10);
+                            if (!isNaN(n) && n > maxParam) maxParam = n;
+                        } else {
+                            const fromText = parseInt((a.innerText || '').trim(), 10);
+                            if (!isNaN(fromText) && fromText > maxText) maxText = fromText;
+                        }
                     });
-                    return Math.min(max, MAX_PAGES);
+                    return Math.min(sawParam ? maxParam : maxText, MAX_PAGES);
                 };
 
                 const pageUrl = (n) => {
-                    const u = new URL(location.href);
+                    const u = new URL(pagerTemplate || location.href);
                     u.searchParams.set(PAGE_PARAM, String(n));
                     return u.href;
                 };

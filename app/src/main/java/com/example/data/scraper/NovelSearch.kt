@@ -85,8 +85,9 @@ class NovelSearch(private val context: Context, private val pluginManager: Plugi
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         val url = source.urlTemplate.replace("{query}", encoded)
 
-        // Fast HTTP-first search: avoids spinning up WebViews for plain-HTML sites.
-        val fastResults = com.example.util.FastHttpScraper.fetchSearchResults(context, source, url)
+        // Fast HTTP-first search: avoids spinning up WebViews for plain-HTML sites (including POST forms like WuxiaBox).
+        val postBody = source.postBody.takeIf { it.isNotBlank() }?.replace("{query}", encoded)
+        val fastResults = com.example.util.FastHttpScraper.fetchSearchResults(context, source, url, postBody)
         if (!fastResults.isNullOrEmpty()) {
             return SourceResults(source, Status.OK, fastResults)
         }

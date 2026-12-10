@@ -41,7 +41,11 @@ object TomatoScraper : NovelSource {
     )
 
     override fun parseBookId(url: String): String? {
-        val cleanUrl = url.trim().replace("https://", "").replace("http://", "")
+        val cleanUrl = url.trim()
+            .substringBefore("#")
+            .substringBefore("?")
+            .replace("https://", "")
+            .replace("http://", "")
         val segments = cleanUrl.split("/").filter { it.isNotEmpty() }
         val bookIndex = segments.indexOf("book")
         if (bookIndex != -1 && bookIndex + 1 < segments.size) {
@@ -51,7 +55,11 @@ object TomatoScraper : NovelSource {
     }
 
     override fun parseChapterId(url: String): String? {
-        val cleanUrl = url.trim().replace("https://", "").replace("http://", "")
+        val cleanUrl = url.trim()
+            .substringBefore("#")
+            .substringBefore("?")
+            .replace("https://", "")
+            .replace("http://", "")
         val segments = cleanUrl.split("/").filter { it.isNotEmpty() }
         val bookIndex = segments.indexOf("book")
         if (bookIndex != -1 && bookIndex + 2 < segments.size) {
@@ -156,6 +164,7 @@ object TomatoScraper : NovelSource {
                 // ignore
             }
             webView.loadUrl(url)
+            val challengeWatch = CloudflareDetector.ChallengeWatch("TomatoMTL")
             var attempts = 0
             val totalAttempts = maxWaitSeconds * 2 // check every 500ms
             var result = "null"
@@ -174,63 +183,34 @@ object TomatoScraper : NovelSource {
                     continue
                 }
 
-                // 1. Detect Cloudflare via page Title
-                val title = webView.title ?: ""
-                val lowerTitle = title.lowercase()
-                if (lowerTitle.contains("just a moment") || 
-                    lowerTitle.contains("please wait... | cloudflare") || 
-                    lowerTitle.contains("attention required! | cloudflare") ||
-                    lowerTitle.contains("cloudflare-nginx") ||
-                    lowerTitle.contains("ddos protection")
-                ) {
-                    throw CloudflareException("Cloudflare challenge page encountered in Title")
-                }
+                // 1. Unified Cloudflare / Turnstile / security-check detection with grace window
+                challengeWatch.check(webView)
 
-                // 2. Detect Cloudflare via body text
-                val checkLower = webView.evaluateJs("""
-                    (() => {
-                        const lower = document.body?.innerText?.toLowerCase() || "";
-                        return lower.includes("verify you are human") || 
-                               lower.includes("cf-challenge") || 
-                               lower.includes("checking your browser") ||
-                               lower.includes("are you a robot");
-                    })()
-                """.trimIndent())
-                if (checkLower == "true") {
-                    throw CloudflareException("Cloudflare challenge page detected in Body")
-                }
-
-                // 3. Evaluate page readiness
+                // 2. Evaluate page readiness
                 val readyRes = webView.evaluateJs(checkReadyJs)
                 if (readyRes != "null" && readyRes != "\"null\"" && readyRes.trim().isNotEmpty()) {
                     result = readyRes
-                    if (readyRes.startsWith("{") || readyRes.startsWith("[")) {
-                        try {
-                            if (readyRes.startsWith("{")) {
-                                val json = JSONObject(readyRes)
-                                if (json.optBoolean("ready", false)) {
-                                    break
-                                }
-                                // Long text that has stopped growing for ~2 s is the chapter, even if
-                                // some small "loading" bits on the page never clear.
-                                val len = json.optString("body").length
-                                if (len >= 1500 && len == lastBodyLength) {
-                                    if (++stableChecks >= 4) break
-                                } else {
-                                    stableChecks = 0
-                                }
-                                lastBodyLength = len
-                            } else {
-                                val jsonArray = JSONArray(readyRes)
-                                if (jsonArray.length() > 0) {
-                                    break
-                                }
-                            }
-                        } catch (e: Exception) {
-                            // ignore json parse error
+                    val parsedObj = JsResultParser.toJsonObject(readyRes)
+                    if (parsedObj != null) {
+                        if (parsedObj.optBoolean("ready", false)) {
+                            break
                         }
-                    } else if (readyRes != "[]" && readyRes != "\"[]\"") {
-                        break
+                        // Long text that has stopped growing for ~2 s is the chapter, even if
+                        // some small "loading" bits on the page never clear.
+                        val len = parsedObj.optString("body").length
+                        if (len >= 1500 && len == lastBodyLength) {
+                            if (++stableChecks >= 4) break
+                        } else {
+                            stableChecks = 0
+                        }
+                        lastBodyLength = len
+                    } else {
+                        val parsedArr = JsResultParser.toJsonArray(readyRes)
+                        if (parsedArr != null && parsedArr.length() > 0) {
+                            break
+                        } else if (readyRes != "[]" && readyRes != "\"[]\"" && !readyRes.startsWith("{")) {
+                            break
+                        }
                     }
                 }
                 attempts++
@@ -257,9 +237,11 @@ object TomatoScraper : NovelSource {
                     }
                 });
                 
-                // Resilient cover extraction
+                // Resilient cover extraction (prefer data-src/og:image)
                 let cover = attr('meta[property="og:image"]', 'content') || 
+                            attr('img.book-cover', 'data-src') ||
                             attr('img.book-cover', 'src') || 
+                            attr('.book-cover img', 'data-src') ||
                             attr('.book-cover img', 'src') || 
                             attr('img[src*="cover"]', 'src') || "";
                 
@@ -277,19 +259,19 @@ object TomatoScraper : NovelSource {
         """.trimIndent()
 
         val jsonStr = loadUrlAndWait(webView, url, checkJs, 25)
-        if (jsonStr == "null" || jsonStr == "\"null\"" || jsonStr.trim().isEmpty()) {
-            throw IOException("Failed to load and parse book details")
-        }
+        val json = JsResultParser.toJsonObject(jsonStr)
+            ?: throw IOException("Failed to load and parse book details")
 
-        val json = JSONObject(jsonStr)
         val bookId = parseBookId(url) ?: "unknown_book"
-        val title = json.optString("title", "").trim().ifEmpty { "Tomato Novel $bookId" }
-        val author = json.optString("author", "Unknown").trim()
+        val title = ChapterCleaner.cleanBookTitle(json.optString("title", "").trim())
+            .ifEmpty { "Tomato Novel $bookId" }
+        val author = json.optString("author", "Unknown").trim().ifEmpty { "Unknown" }
         val synopsis = json.optString("synopsis", "No synopsis available.").trim()
         var coverUrl = json.optString("cover", "").trim()
 
-        if (coverUrl.isNotEmpty() && !coverUrl.contains("wsrv.nl") && coverUrl.startsWith("http")) {
-            coverUrl = "https://images.weserv.nl/?url=${coverUrl}&output=jpg&w=400"
+        if (coverUrl.isNotEmpty() && !coverUrl.contains("wsrv.nl") && !coverUrl.contains("weserv.nl") && coverUrl.startsWith("http")) {
+            val encodedCover = java.net.URLEncoder.encode(coverUrl, "UTF-8")
+            coverUrl = "https://images.weserv.nl/?url=$encodedCover&output=jpg&w=400"
         }
 
         return BookEntity(
@@ -309,7 +291,7 @@ object TomatoScraper : NovelSource {
     override suspend fun scrapeChapterList(webView: WebView, bookUrl: String): List<String> {
         val checkJs = """
             (() => {
-                const links = document.querySelectorAll('a.chapter-link, .chapter-container a, .chapter-list a');
+                const links = document.querySelectorAll('a.chapter-link, .chapter-container a, .chapter-list a, #chapter-list a');
                 return {
                     ready: links.length > 0,
                     count: links.length
@@ -320,15 +302,20 @@ object TomatoScraper : NovelSource {
         loadUrlAndWait(webView, bookUrl, checkJs, 30)
 
         val bookId = parseBookId(bookUrl) ?: return emptyList()
+        val safeBookId = JsResultParser.jsLiteral(bookId)
         val extractJs = """
             (() => {
-                const bookId = "$bookId";
-                const re = new RegExp('^/book/' + bookId + '/\\d+/?${'$'}');
-                const JUNK = ['start reading', 'continue reading', 'read now', 'latest'];
+                const bookId = $safeBookId;
+                const esc = bookId.replace(/[.*+?^${'$'}()|[\]\\]/g, '\\$&');
+                const re = new RegExp('^/book/' + esc + '/([^/?#]+)/?${'$'}', 'i');
+                const NON_CHAPTER = new Set(['comments', 'reviews', 'review', 'edit', 'report', 'bookmark', 'bookmarks', 'info']);
+                const JUNK = ['start reading', 'continue reading', 'read now', 'latest', 'first chapter', 'last chapter'];
                 const seen = [];
+                const seenSet = new Set();
                 
                 const collect = (elements) => {
                     elements.forEach(a => {
+                        if (a.closest('.latest-chapters, .recent-chapters, .newest-chapters')) return;
                         const h = a.getAttribute('href');
                         if (!h) return;
                         const txt = (a.textContent || '').trim().toLowerCase();
@@ -336,14 +323,19 @@ object TomatoScraper : NovelSource {
                         try {
                             const u = new URL(h, location.href);
                             if (u.hostname !== location.hostname) return;
-                            if (!re.test(u.pathname)) return;
+                            const m = u.pathname.match(re);
+                            if (!m) return;
+                            if (NON_CHAPTER.has(m[1].toLowerCase())) return;
                             const norm = u.origin + u.pathname.replace(/\/$/, '');
-                            if (!seen.includes(norm)) { seen.push(norm); }
+                            if (!seenSet.has(norm)) {
+                                seenSet.add(norm);
+                                seen.push(norm);
+                            }
                         } catch(e) {}
                     });
                 };
 
-                const containers = document.querySelectorAll('.chapter-container');
+                const containers = document.querySelectorAll('.chapter-container, .chapter-list, #chapter-list');
                 if (containers.length) {
                     containers.forEach(c => collect(c.querySelectorAll('a')));
                 }
@@ -360,7 +352,7 @@ object TomatoScraper : NovelSource {
             val titlesJs = """
                 (() => {
                     const out = {};
-                    document.querySelectorAll('a[href*="/book/$bookId/"]').forEach(a => {
+                    document.querySelectorAll('a[href*="/book/' + $safeBookId + '/"]').forEach(a => {
                         try {
                             const u = new URL(a.getAttribute('href'), location.href);
                             const t = (a.textContent || '').trim();
@@ -371,18 +363,16 @@ object TomatoScraper : NovelSource {
                 })()
             """.trimIndent()
             val raw = withContext(Dispatchers.Main) { webView.evaluateJs(titlesJs) }
-            com.example.util.JsResultParser.toJsonObject(raw)?.let { o ->
-                o.keys().forEach { k -> com.example.util.TocTitles.put(k, o.optString(k)) }
+            JsResultParser.toJsonObject(raw)?.let { o ->
+                o.keys().forEach { k -> TocTitles.put(k, o.optString(k)) }
             }
         }
         val urls = mutableListOf<String>()
-        try {
-            val jsonArray = JSONArray(listJson)
+        JsResultParser.toJsonArray(listJson)?.let { jsonArray ->
             for (i in 0 until jsonArray.length()) {
-                urls.add(jsonArray.getString(i))
+                val u = jsonArray.optString(i)
+                if (u.isNotBlank()) urls.add(u)
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
         }
         return urls
     }
@@ -394,10 +384,29 @@ object TomatoScraper : NovelSource {
     ): Pair<String, String> {
         val checkJs = """
             (() => {
-                const art = document.querySelector('#chapter_content');
-                const wrap = document.querySelector('#noidung');
-                const ph = art ? art.querySelectorAll('.placeholder').length : 0;
-                const body = art ? art.innerText.trim() : (wrap ? wrap.innerText.trim() : '');
+                const container = document.querySelector('#chapter_content') ||
+                                  document.querySelector('#noidung') ||
+                                  document.querySelector('.chapter-content') ||
+                                  document.querySelector('#chapter-content') ||
+                                  document.querySelector('article');
+                const ph = container ? container.querySelectorAll('.placeholder, .loading').length : 0;
+                let body = '';
+                if (container) {
+                    const clone = container.cloneNode(true);
+                    clone.querySelectorAll(
+                        'script, style, noscript, iframe, ins, button, form, nav, ' +
+                        '.ad, .ads, .adsbygoogle, .ad-container, .chapter-nav, .nav-links, ' +
+                        '.comments, #comments, .share, .social, .placeholder, .loading'
+                    ).forEach(el => el.remove());
+                    clone.querySelectorAll('br').forEach(br => {
+                        if (br.parentNode) br.parentNode.replaceChild(document.createTextNode('\n'), br);
+                    });
+                    clone.querySelectorAll('p, div, li, blockquote, h1, h2, h3, h4').forEach(el => {
+                        el.appendChild(document.createTextNode('\n\n'));
+                    });
+                    body = (clone.textContent || '')
+                        .split('\n').map(s => s.trim()).filter(s => s.length > 0).join('\n\n');
+                }
                 const title = document.querySelector('h1, h2, .chapter-title, .chapter-heading')?.innerText?.trim() || 'Chapter';
                 
                 return {
@@ -411,12 +420,10 @@ object TomatoScraper : NovelSource {
         // Tomato is slow but reliable: give it the full wait it always had (the short wait and
         // instant prompt are for sites with bot checks).
         val jsonStr = loadUrlAndWait(webView, chapterUrl, checkJs, CHAPTER_WAIT_SECONDS, shouldSkip)
-        if (jsonStr == "null" || jsonStr == "\"null\"" || jsonStr.trim().isEmpty()) {
-            throw IOException("Failed to scrape chapter text content")
-        }
-
         if (shouldSkip()) throw IOException("Chapter skipped")
-        val json = JSONObject(jsonStr)
+        val json = JsResultParser.toJsonObject(jsonStr)
+            ?: throw IOException("Failed to scrape chapter text content")
+
         val title = json.optString("title", "Chapter").trim()
         val body = json.optString("body", "").trim()
 
