@@ -79,48 +79,60 @@ class PluginExecutionEngine(val config: PluginConfig) : NovelSource {
         return if (clean.isNotBlank()) "${config.id}_ch_" + clean.hashCode().toString() else null
     }
 
-    override suspend fun scrapeBookInfo(webView: WebView, url: String): BookEntity = withContext(Dispatchers.Main) {
-        loadUrlAndWait(webView, url)
-
-        val script = config.customJs?.takeIf { it.isNotBlank() } ?: buildBookInfoScript()
-        var jsonResult: String? = null
-        val startTime = System.currentTimeMillis()
-
-        val watch = CloudflareDetector.ChallengeWatch(config.name)
-        while (coroutineContext.isActive && (System.currentTimeMillis() - startTime) < 20000) {
-            watch.check(webView)
-            val eval = evaluateJs(webView, script)
-            if (JsResultParser.isReady(eval)) {
-                jsonResult = eval
-                break
-            }
-            delay(500)
-        }
-
-        val jsonObj = JsResultParser.toJsonObject(jsonResult)
-        val title = jsonObj?.optString("title")?.ifBlank { null }
-            ?.let { com.example.util.ChapterCleaner.cleanBookTitle(it) } ?: "Unknown Book"
-        val author = jsonObj?.optString("author")?.ifBlank { "Unknown Author" } ?: "Unknown Author"
-        val synopsis = jsonObj?.optString("synopsis") ?: ""
-        val cover = jsonObj?.optString("cover") ?: ""
-
+    override suspend fun scrapeBookInfo(webView: WebView, url: String): BookEntity {
         val bookId = parseBookId(url) ?: ("${config.id}_" + url.hashCode())
+        val fast = com.example.util.FastHttpScraper.fetchPluginBookInfo(webView.context, url, config, bookId)
+        if (fast != null) return fast
 
-        BookEntity(
-            id = bookId,
-            url = url,
-            title = title,
-            author = author,
-            synopsis = synopsis,
-            coverUrl = cover,
-            coverLocalPath = null,
-            lastReadChapterId = null,
-            totalChapters = 0
-        )
+        return withContext(Dispatchers.Main) {
+            loadUrlAndWait(webView, url)
+
+            val script = config.customJs?.takeIf { it.isNotBlank() } ?: buildBookInfoScript()
+            var jsonResult: String? = null
+            val startTime = System.currentTimeMillis()
+
+            val watch = CloudflareDetector.ChallengeWatch(config.name)
+            while (coroutineContext.isActive && (System.currentTimeMillis() - startTime) < 20000) {
+                watch.check(webView)
+                val eval = evaluateJs(webView, script)
+                if (JsResultParser.isReady(eval)) {
+                    jsonResult = eval
+                    break
+                }
+                delay(500)
+            }
+
+            val jsonObj = JsResultParser.toJsonObject(jsonResult)
+            val title = jsonObj?.optString("title")?.ifBlank { null }
+                ?.let { com.example.util.ChapterCleaner.cleanBookTitle(it) } ?: "Unknown Book"
+            val author = jsonObj?.optString("author")?.ifBlank { "Unknown Author" } ?: "Unknown Author"
+            val synopsis = jsonObj?.optString("synopsis") ?: ""
+            val cover = jsonObj?.optString("cover") ?: ""
+
+            BookEntity(
+                id = bookId,
+                url = url,
+                title = title,
+                author = author,
+                synopsis = synopsis,
+                coverUrl = cover,
+                coverLocalPath = null,
+                lastReadChapterId = null,
+                totalChapters = 0
+            )
+        }
     }
 
-    override suspend fun scrapeChapterList(webView: WebView, bookUrl: String): List<String> =
-        withContext(Dispatchers.Main) {
+    override suspend fun scrapeChapterList(webView: WebView, bookUrl: String): List<String> {
+        val fast = com.example.util.FastHttpScraper.fetchPluginToc(
+            context = webView.context,
+            bookUrl = bookUrl,
+            config = config,
+            onProgress = { count -> progressListener?.invoke(count) }
+        )
+        if (!fast.isNullOrEmpty()) return fast
+
+        return withContext(Dispatchers.Main) {
             loadTocPage(webView, bookUrl)
 
             val script = config.customTocJs?.takeIf { it.isNotBlank() }
@@ -176,6 +188,7 @@ class PluginExecutionEngine(val config: PluginConfig) : NovelSource {
 
             urls
         }
+    }
 
     override suspend fun scrapeChapterContent(
         webView: WebView,

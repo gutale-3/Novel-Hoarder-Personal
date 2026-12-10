@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -346,11 +347,15 @@ fun ParagraphBookmarkActionDialog(
     viewModel: MainViewModel,
     context: Context,
     onScrollToParagraph: (Int) -> Unit,
+    onTrackTerm: (String, List<String>) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var bookmarkNoteText by remember { mutableStateOf(existingBookmark?.note ?: "") }
     var showDeleteLikeThis by remember { mutableStateOf(false) }
+    val candidateTerms = remember(paragraphText) {
+        com.example.util.CharacterTermTracker.extractCandidateTerms(paragraphText)
+    }
     if (showDeleteLikeThis) {
         DeleteLinesLikeThisDialog(bookId, activeChapter, paragraphText, viewModel, context) {
             showDeleteLikeThis = false
@@ -475,6 +480,61 @@ fun ParagraphBookmarkActionDialog(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.7f)
                                 )
+                            }
+                        }
+                    }
+
+                    // Action 3: Who Is This Again? (Offline Character & Term Tracker)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                onDismiss()
+                                onTrackTerm(candidateTerms.firstOrNull().orEmpty(), candidateTerms)
+                            }
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PersonSearch,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Who Is This? · Track Name or Term",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "See first mention, peek scenes offline, or fix TTS pronunciation",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                                )
+                            }
+                        }
+                        if (candidateTerms.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                candidateTerms.take(6).forEach { term ->
+                                    AssistChip(
+                                        onClick = {
+                                            onDismiss()
+                                            onTrackTerm(term, candidateTerms)
+                                        },
+                                        label = { Text(term, fontSize = 11.sp, maxLines = 1) }
+                                    )
+                                }
                             }
                         }
                     }

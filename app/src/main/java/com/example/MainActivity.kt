@@ -42,12 +42,12 @@ class MainActivity : ComponentActivity() {
     private val pendingRoute = mutableStateOf<String?>(null)
     private val pendingEpubUri = mutableStateOf<Uri?>(null)
 
-    // Device sync: pick up other devices' progress when the app comes forward, publish ours
-    // when it goes away.
+    // Device sync: pick up other devices' progress right away when the app comes forward,
+    // and publish ours when it goes away.
     override fun onStart() {
         super.onStart()
         val container = NovelHoarderApp.getContainer(application)
-        container.appScope.launch { container.cloudSync.syncIfDue() }
+        container.appScope.launch { container.cloudSync.syncIfDue(minGapMs = 15_000L) }
     }
 
     override fun onStop() {
@@ -424,7 +424,12 @@ class MainActivity : ComponentActivity() {
                             }
 
                             composable("scrape") {
-                                ScrapeScreen(viewModel = viewModel)
+                                ScrapeScreen(
+                                    viewModel = viewModel,
+                                    onNavigateToSearch = {
+                                        navController.navigate("search") { launchSingleTop = true }
+                                    }
+                                )
                             }
 
                             composable("search") {

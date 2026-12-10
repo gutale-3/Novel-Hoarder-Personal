@@ -1181,12 +1181,24 @@ class ScrapingManager(
                     continue
                 }
 
-                // Uneven, human-like gaps; slower for a site that has recently shown a bot check.
+                // Adaptive pacing: fast static-HTML sites with no bot challenges use crisp ~500-900ms gaps;
+                // Cloudflare/JS-heavy or challenged sites keep full uneven HumanPacing with periodic pauses.
                 if (isScraping && index < chaptersToProcess.size - 1) {
                     val source = SourceManager.getSourceForUrl(chapterUrl, pluginManager)
-                    val siteDelay = (source as? com.example.data.plugin.PluginExecutionEngine)?.config?.requestDelayMs ?: 0
+                    val pluginCfg = (source as? com.example.data.plugin.PluginExecutionEngine)?.config
+                    val siteDelay = pluginCfg?.requestDelayMs ?: 0
                     val base = (if (siteDelay > 0) siteDelay.toLong() else settings.requestDelayMs.toLong()).coerceAtLeast(300L)
-                    val wait = com.example.data.scraper.HumanPacing.nextDelayMs(application, sourceKey, base, index + 1)
+                    val isFastStaticSite = com.example.util.FastHttpScraper.isEnabled(application) &&
+                        pluginCfg != null &&
+                        pluginCfg.customChapterJs.isNullOrBlank() &&
+                        pluginCfg.id != "wtrlab" &&
+                        com.example.data.scraper.HumanPacing.slowdownFactor(application, sourceKey) <= 1.0f
+                    val wait = if (isFastStaticSite) {
+                        val fastBase = minOf(base, 750L).coerceAtLeast(350L)
+                        fastBase + kotlin.random.Random.nextLong(100L, 400L)
+                    } else {
+                        com.example.data.scraper.HumanPacing.nextDelayMs(application, sourceKey, base, index + 1)
+                    }
                     if (wait > 15_000L) {
                         addLog("Pausing ${wait / 1000}s between chapters to keep the pace human…")
                         scrapingStatus = "● Short pause (${wait / 1000}s)"

@@ -57,10 +57,10 @@ fun PhoneSyncCard() {
                 if (on) Text("On", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
             }
             Text(
-                "Your library, chapter lists, read marks, bookmarks and exactly where you are in each novel, " +
-                    "kept the same on every phone where you enter the same sync password. Everything is " +
-                    "encrypted with your password before it leaves the phone. Downloaded chapters are copied " +
-                    "too, so nothing needs downloading again.",
+                "Your library, chapter lists, downloaded chapters, read marks, bookmarks, exact reading & " +
+                    "listening spot, glossaries, text replacement rules, TTS pronunciation rules, per-novel " +
+                    "voice/speed presets, and Up Next queue stay in step on every phone using the same sync " +
+                    "password. Everything is end-to-end encrypted with your password before leaving the phone.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

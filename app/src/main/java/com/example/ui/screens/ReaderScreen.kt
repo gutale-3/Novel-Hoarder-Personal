@@ -186,6 +186,11 @@ fun ReaderScreen(
     val activeChapter = fullActive?.takeIf { it.id == outlineActive?.id && !it.isDeleted }
     var showSummaryDialog by remember { mutableStateOf(false) }
     var showListeningHistory by remember { mutableStateOf(false) }
+    var showTermTrackerDialog by remember { mutableStateOf(false) }
+    var termTrackerInitialQuery by remember { mutableStateOf("") }
+    var termTrackerCandidates by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingJumpParagraph by remember { mutableStateOf<Int?>(null) }
+    val handoffOffer by viewModel.cloudSync.handoffOffer.collectAsState()
 
     // In page-turn mode there is no scrolling list; PagedReader saves the paragraph on each page
     // turn, so that is the position to keep (the list's index is stale there).
@@ -231,11 +236,17 @@ fun ReaderScreen(
         }
     }
 
-    // Restore scroll position or scroll to active TTS / initial target
+    // Restore scroll position or scroll to active TTS / initial / explicit jump target
     var initialTargetUsed by remember { mutableStateOf(false) }
     val chapterTextLoaded = activeChapter != null
-    LaunchedEffect(currentChapterId, chapterTextLoaded) {
+    LaunchedEffect(currentChapterId, chapterTextLoaded, pendingJumpParagraph) {
         if (!chapterTextLoaded) return@LaunchedEffect // wait for the text, or the jump lands on an empty list
+        val explicitPara = pendingJumpParagraph
+        if (explicitPara != null) {
+            pendingJumpParagraph = null
+            lazyListState.scrollToItem(explicitPara.coerceAtLeast(0) + READER_HEADER_ITEMS)
+            return@LaunchedEffect
+        }
         if (currentChapterId.isNotEmpty()) {
             val ttsOnThisChapter = viewModel.ttsPlayingBook?.id == bookId &&
                 viewModel.ttsPlayingChapter?.id == currentChapterId &&
@@ -311,6 +322,12 @@ fun ReaderScreen(
                         sessionStartTime = System.currentTimeMillis()
                     }
                 }
+                if (viewModel.cloudSync.isEnabled) {
+                    val container = com.example.NovelHoarderApp.getContainer(context.applicationContext as android.app.Application)
+                    container.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { container.cloudSync.syncNow() }
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -349,6 +366,12 @@ fun ReaderScreen(
                     }.coerceIn(10, 8000)
                     lastLoggedParagraphIndex = currentParagraphIndex
                     viewModel.stats.recordReadingSession(bookId, activeChapter.id, durationSec, newlyReadWords)
+                }
+            }
+            if (viewModel.cloudSync.isEnabled && latestCurrentChapterId == activeChapter?.id) {
+                val container = com.example.NovelHoarderApp.getContainer(context.applicationContext as android.app.Application)
+                container.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { container.cloudSync.syncNow() }
                 }
             }
         }
@@ -454,7 +477,12 @@ fun ReaderScreen(
                     onOpenTags = { showTagDialogForChapter = activeChapter },
                     onOpenRevisionHistory = { showRevisionHistoryDialog = true },
                     onOpenSummary = { showSummaryDialog = true },
-                    onOpenListeningHistory = { showListeningHistory = true }
+                    onOpenListeningHistory = { showListeningHistory = true },
+                    onOpenTermTracker = {
+                        termTrackerInitialQuery = ""
+                        termTrackerCandidates = emptyList()
+                        showTermTrackerDialog = true
+                    }
                 )
             },
             bottomBar = {
@@ -536,6 +564,73 @@ fun ReaderScreen(
                     viewModel = viewModel,
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
+
+                // Live Cross-Device Sync Handoff Banner inside the Reader
+                val activeOffer = handoffOffer
+                val isTtsPlayingHere = viewModel.ttsPlayingBook?.id == bookId && viewModel.ttsIsPlaying
+                val offerDiffersFromHere = activeOffer != null &&
+                    activeOffer.bookId == bookId &&
+                    (activeOffer.chapterId != currentChapterId ||
+                        kotlin.math.abs(activeOffer.paragraphIndex - currentParagraphIndex) > 2)
+                if (activeOffer != null && offerDiffersFromHere && !isTtsPlayingHere) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .fillMaxWidth(),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        tonalElevation = 6.dp,
+                        shadowElevation = 6.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Synced from your other phone",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "Stopped at Ch. ${activeOffer.chapterNumber}" +
+                                        if (activeOffer.paragraphIndex > 0) " · ¶${activeOffer.paragraphIndex + 1}" else "",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    val targetChapterId = activeOffer.chapterId
+                                    val targetPara = activeOffer.paragraphIndex.coerceAtLeast(0)
+                                    viewModel.cloudSync.dismissHandoff()
+                                    viewModel.progress.saveReadingProgress(bookId, targetChapterId, targetPara)
+                                    pendingJumpParagraph = targetPara
+                                    if (currentChapterId == targetChapterId) {
+                                        scope.launch {
+                                            lazyListState.scrollToItem(targetPara + READER_HEADER_ITEMS)
+                                        }
+                                    } else {
+                                        currentChapterId = targetChapterId
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Jump", fontWeight = FontWeight.Bold)
+                            }
+                            IconButton(
+                                onClick = { viewModel.cloudSync.dismissHandoff() },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Dismiss")
+                            }
+                        }
+                    }
+                }
 
                 // Extra-Dim Sub-Zero Night Scrim
                 if (viewModel.settings.readerExtraDimEnabled && viewModel.settings.readerExtraDimPercent > 0) {
@@ -620,7 +715,35 @@ fun ReaderScreen(
                     lazyListState.scrollToItem(pIdx + READER_HEADER_ITEMS)
                 }
             },
+            onTrackTerm = { term, candidates ->
+                termTrackerInitialQuery = term
+                termTrackerCandidates = candidates
+                showTermTrackerDialog = true
+            },
             onDismiss = { showBookmarkDialog = false }
+        )
+    }
+
+    if (showTermTrackerDialog) {
+        TermTrackerDialog(
+            bookId = bookId,
+            bookTitle = bookState?.title ?: "Novel",
+            initialQuery = termTrackerInitialQuery,
+            initialCandidates = termTrackerCandidates,
+            viewModel = viewModel,
+            context = context,
+            onJumpToChapter = { targetChapterId, targetPara ->
+                val cleanPara = targetPara.coerceAtLeast(0)
+                pendingJumpParagraph = cleanPara
+                if (currentChapterId == targetChapterId) {
+                    scope.launch {
+                        lazyListState.scrollToItem(cleanPara + READER_HEADER_ITEMS)
+                    }
+                } else {
+                    currentChapterId = targetChapterId
+                }
+            },
+            onDismiss = { showTermTrackerDialog = false }
         )
     }
 

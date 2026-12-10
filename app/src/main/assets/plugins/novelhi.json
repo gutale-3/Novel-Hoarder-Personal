@@ -1,0 +1,27 @@
+{
+  "id": "novelhi",
+  "name": "NovelHi",
+  "version": "1.0.0",
+  "baseUrl": "novelhi.com",
+  "extraHosts": ["www.novelhi.com"],
+  "author": "Built-in",
+  "description": "Clean English & MTL web novel site with fast HTTP chapters and built-in search.",
+
+  "titleSelector": "h1.tit, .book_info h1, h1",
+  "authorSelector": ".author a, .book_info .author, .list_xm a",
+  "synopsisSelector": ".book_intro, #bookIntro, .intro",
+  "coverSelector": ".book_cover img, .cover img, meta[property='og:image']",
+
+  "chapterListSelector": "#indexList li a, .chapter-list li a, .dir_list li a",
+  "chapterTitleSelector": "h1, .book_title h1",
+  "chapterBodySelector": "#showReading, .readBox, #chapterContent",
+  "chapterReadySelector": "#showReading",
+
+  "junkSelectors": [".ad", ".ads", ".adsbygoogle", ".read_tip", ".next_bar"],
+  "tocPaginationMode": "none",
+  "requestDelayMs": 900,
+  "searchUrlTemplate": "https://novelhi.com/book/searchByPageInShelf?curr=1&limit=20&keyword={query}",
+  "searchResultSelector": ".book_name a, .item a[href*='/s/'], h3 a",
+  "browseUrl": "https://novelhi.com/",
+  "isEnabled": true
+}

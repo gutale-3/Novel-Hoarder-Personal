@@ -2,19 +2,30 @@ package com.example.util
 
 import android.content.Context
 import android.webkit.CookieManager
+import com.example.data.local.BookEntity
 import com.example.data.plugin.PluginConfig
+import com.example.data.plugin.PluginExecutionEngine
+import com.example.data.scraper.NovelSearch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.charset.Charset
 import java.util.zip.GZIPInputStream
 import java.util.zip.InflaterInputStream
 
 /**
- * Fast HTTP + Jsoup chapter fetcher tried before spinning up an Android WebView.
+ * Fast HTTP + Jsoup scraper tried before spinning up an Android WebView for:
+ *  - Chapters (`fetchPluginChapter`, `fetchGenericChapter`)
+ *  - Book info (`fetchPluginBookInfo`, `fetchGenericBookInfo`)
+ *  - Tables of Contents (`fetchPluginToc`, `fetchGenericToc` — including AJAX `{novelId}` and paginated TOCs!)
+ *  - Multi-site Novel Search (`fetchSearchResults`)
  *
  * Reuses WebView's CookieManager cookies and Chrome mobile User-Agent so sites that already
  * cleared Cloudflare work directly over HTTP (5-10x faster, fraction of the battery).
@@ -56,11 +67,25 @@ object FastHttpScraper {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
 
-    /** True when the URL/plugin is a safe candidate for direct HTTP fetch. */
+    /** True when the URL/plugin is a safe candidate for direct HTTP chapter fetch. */
     fun canTryPlugin(url: String, config: PluginConfig): Boolean {
         if (!url.startsWith("http://") && !url.startsWith("https://")) return false
         if (url.contains("#/")) return false // hash-routed SPA (e.g. TomatoMTL)
         if (!config.customChapterJs.isNullOrBlank()) return false // site requires JS logic
+        return true
+    }
+
+    fun canTryPluginToc(url: String, config: PluginConfig): Boolean {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+        if (url.contains("#/")) return false
+        if (!config.customTocJs.isNullOrBlank()) return false
+        return true
+    }
+
+    fun canTryPluginBookInfo(url: String, config: PluginConfig): Boolean {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+        if (url.contains("#/")) return false
+        if (!config.customJs.isNullOrBlank()) return false
         return true
     }
 
@@ -70,10 +95,8 @@ object FastHttpScraper {
         return true
     }
 
-    /**
-     * Fetches and parses a chapter for a selector-based plugin.
-     * Returns `Pair(title, cleanBody)` on high-confidence success, or `null` to fall back to WebView.
-     */
+    // ---------------- Chapter Content ----------------
+
     suspend fun fetchPluginChapter(
         context: Context,
         chapterUrl: String,
@@ -82,15 +105,11 @@ object FastHttpScraper {
         if (!isEnabled(context) || !canTryPlugin(chapterUrl, config)) return null
         return withContext(Dispatchers.IO) {
             val ua = config.customUserAgent.ifBlank { DEFAULT_UA }
-            val html = downloadHtml(chapterUrl, ua) ?: return@withContext null
+            val html = downloadHtml(chapterUrl, ua, config.language) ?: return@withContext null
             extractPluginChapter(html, chapterUrl, config)
         }
     }
 
-    /**
-     * Fetches and parses a chapter using generic selectors.
-     * Returns `Pair(title, cleanBody)` on high-confidence success, or `null` to fall back to WebView.
-     */
     suspend fun fetchGenericChapter(
         context: Context,
         chapterUrl: String
@@ -102,7 +121,7 @@ object FastHttpScraper {
         }
     }
 
-    /** Pure HTML parser for plugin configs (unit-testable without network/WebView). */
+    /** Pure HTML parser for plugin chapters (unit-testable without network/WebView). */
     fun extractPluginChapter(
         html: String,
         baseUrl: String,
@@ -131,7 +150,7 @@ object FastHttpScraper {
         return Pair(ChapterCleaner.cleanTitle(title), cleanBody)
     }
 
-    /** Pure HTML parser for generic pages (unit-testable without network/WebView). */
+    /** Pure HTML parser for generic chapters (unit-testable without network/WebView). */
     fun extractGenericChapter(html: String, baseUrl: String): Pair<String, String>? {
         val doc = runCatching { Jsoup.parse(html, baseUrl) }.getOrNull() ?: return null
         if (isChallengeDocument(doc)) return null
@@ -159,6 +178,285 @@ object FastHttpScraper {
         return Pair(ChapterCleaner.cleanTitle(title), cleanBody)
     }
 
+    // ---------------- Book Info ----------------
+
+    suspend fun fetchPluginBookInfo(
+        context: Context,
+        bookUrl: String,
+        config: PluginConfig,
+        bookId: String
+    ): BookEntity? {
+        if (!isEnabled(context) || !canTryPluginBookInfo(bookUrl, config)) return null
+        return withContext(Dispatchers.IO) {
+            val ua = config.customUserAgent.ifBlank { DEFAULT_UA }
+            val html = downloadHtml(bookUrl, ua, config.language) ?: return@withContext null
+            extractPluginBookInfo(html, bookUrl, config, bookId)
+        }
+    }
+
+    fun extractPluginBookInfo(
+        html: String,
+        bookUrl: String,
+        config: PluginConfig,
+        bookId: String
+    ): BookEntity? {
+        val doc = runCatching { Jsoup.parse(html, bookUrl) }.getOrNull() ?: return null
+        if (isChallengeDocument(doc)) return null
+
+        fun queryText(sel: String): String {
+            if (sel.isBlank()) return ""
+            return runCatching {
+                val el = doc.selectFirst(sel) ?: return ""
+                el.text().trim().ifBlank { el.attr("content").trim() }
+            }.getOrDefault("")
+        }
+
+        fun queryAttr(sel: String, vararg attrs: String): String {
+            if (sel.isBlank()) return ""
+            return runCatching {
+                val el = doc.selectFirst(sel) ?: return ""
+                for (a in attrs) {
+                    val v = el.absUrl(a).ifBlank { el.attr(a).trim() }
+                    if (v.isNotBlank()) return v
+                }
+                ""
+            }.getOrDefault("")
+        }
+
+        val rawTitle = queryText(config.titleSelector).ifBlank { doc.title() }
+        val cleanTitle = ChapterCleaner.cleanBookTitle(rawTitle)
+        if (cleanTitle.isBlank() || cleanTitle.equals("Unknown Book", ignoreCase = true)) return null
+
+        val author = queryText(config.authorSelector).ifBlank { "Unknown Author" }
+        val synopsis = queryText(config.synopsisSelector)
+        val cover = queryAttr(config.coverSelector, "data-src", "data-original", "src", "content")
+
+        return BookEntity(
+            id = bookId,
+            url = bookUrl,
+            title = cleanTitle,
+            author = author,
+            synopsis = synopsis,
+            coverUrl = cover.ifBlank { null },
+            coverLocalPath = null,
+            lastReadChapterId = null,
+            totalChapters = 0
+        )
+    }
+
+    // ---------------- Table of Contents (TOC) ----------------
+
+    suspend fun fetchPluginToc(
+        context: Context,
+        bookUrl: String,
+        config: PluginConfig,
+        onProgress: ((Int) -> Unit)? = null
+    ): List<String>? {
+        if (!isEnabled(context) || !canTryPluginToc(bookUrl, config)) return null
+        return withContext(Dispatchers.IO) {
+            val ua = config.customUserAgent.ifBlank { DEFAULT_UA }
+            val template = config.tocUrlTemplate
+            val tocPageUrl: String
+            val firstHtml: String
+
+            if (template.isNotBlank()) {
+                var novelId: String? = null
+                if (template.contains("{novelId}")) {
+                    val bookHtml = downloadHtml(bookUrl, ua, config.language) ?: return@withContext null
+                    val bookDoc = runCatching { Jsoup.parse(bookHtml, bookUrl) }.getOrNull() ?: return@withContext null
+                    if (isChallengeDocument(bookDoc)) return@withContext null
+                    novelId = bookDoc.selectFirst("[data-novel-id]")?.attr("data-novel-id")?.takeIf { it.isNotBlank() }
+                    if (novelId == null) return@withContext null
+                }
+                tocPageUrl = PluginExecutionEngine.resolveTocUrl(template, bookUrl, novelId)
+                firstHtml = downloadHtml(tocPageUrl, ua, config.language) ?: return@withContext null
+            } else {
+                tocPageUrl = bookUrl
+                firstHtml = downloadHtml(bookUrl, ua, config.language) ?: return@withContext null
+            }
+
+            val firstDoc = runCatching { Jsoup.parse(firstHtml, tocPageUrl) }.getOrNull() ?: return@withContext null
+            if (isChallengeDocument(firstDoc)) return@withContext null
+
+            val seen = LinkedHashSet<String>()
+            val allEntries = ArrayList<TocEntry>()
+            fun addFromDoc(doc: Document) {
+                for (entry in extractTocEntriesFromDoc(doc, config.chapterListSelector)) {
+                    if (seen.add(entry.href)) {
+                        allEntries.add(entry)
+                    }
+                }
+            }
+
+            addFromDoc(firstDoc)
+            if (allEntries.isEmpty()) return@withContext null
+
+            // Handle paginated TOCs (e.g., NovelFull, NovelFire, WuxiaBox, FanMTL) concurrently in small batches of 4.
+            if (config.tocPaginationMode == "query") {
+                val lastPage = detectLastTocPage(firstDoc, config)
+                if (lastPage > config.tocFirstPage) {
+                    val pageNums = ((config.tocFirstPage + 1)..lastPage).toList()
+                    for (batch in pageNums.chunked(4)) {
+                        val docs = coroutineScope {
+                            batch.map { pageNum ->
+                                async(Dispatchers.IO) {
+                                    val pageUrl = buildPaginatedUrl(tocPageUrl, config.tocPageParam, pageNum)
+                                    val html = downloadHtml(pageUrl, ua, config.language) ?: return@async null
+                                    runCatching { Jsoup.parse(html, pageUrl) }.getOrNull()
+                                }
+                            }.awaitAll()
+                        }
+                        for (doc in docs) {
+                            if (doc != null && !isChallengeDocument(doc)) {
+                                addFromDoc(doc)
+                            }
+                        }
+                        onProgress?.invoke(allEntries.size)
+                    }
+                }
+            }
+
+            finalizePluginToc(allEntries, config).takeIf { it.isNotEmpty() }
+        }
+    }
+
+    internal fun extractTocEntriesFromDoc(doc: Document, selector: String): List<TocEntry> {
+        val baseOrigin = runCatching {
+            val u = URL(doc.baseUri())
+            "${u.protocol}://${u.host}"
+        }.getOrNull()
+        val out = ArrayList<TocEntry>()
+        val links = runCatching { doc.select(selector) }.getOrNull() ?: return emptyList()
+        for (a in links) {
+            val absHref = a.absUrl("href").trim()
+            if (absHref.isBlank()) continue
+            if (baseOrigin != null) {
+                val linkOrigin = runCatching {
+                    val u = URL(absHref)
+                    "${u.protocol}://${u.host}"
+                }.getOrNull()
+                if (linkOrigin != null && !linkOrigin.equals(baseOrigin, ignoreCase = true)) continue
+            }
+            val text = a.text().trim().take(160)
+            out.add(TocEntry(GenericScraper.normalizeChapterUrl(absHref), text))
+        }
+        return out
+    }
+
+    internal fun detectLastTocPage(doc: Document, config: PluginConfig): Int {
+        var max = config.tocFirstPage
+        val paramRe = Regex("${Regex.escape(config.tocPageParam)}=(\\d+)")
+        val links = runCatching { doc.select(config.tocLastPageSelector) }.getOrNull() ?: return max
+        for (a in links) {
+            a.text().trim().toIntOrNull()?.let { if (it > max) max = it }
+            val href = a.attr("href")
+            paramRe.find(href)?.groupValues?.get(1)?.toIntOrNull()?.let { if (it > max) max = it }
+        }
+        return max.coerceAtMost(config.tocMaxPages)
+    }
+
+    internal fun buildPaginatedUrl(baseUrl: String, param: String, page: Int): String {
+        val clean = baseUrl.substringBefore("#")
+        val regex = Regex("([?&])${Regex.escape(param)}=[^&]*")
+        if (regex.containsMatchIn(clean)) {
+            return regex.replace(clean) { "${it.groupValues[1]}$param=$page" }
+        }
+        val sep = if ('?' in clean) '&' else '?'
+        return "$clean$sep$param=$page"
+    }
+
+    internal fun finalizePluginToc(entries: List<TocEntry>, config: PluginConfig): List<String> {
+        entries.forEach { TocTitles.put(it.href, it.text) }
+        var urls = GenericScraper.buildChapterList(entries)
+        if (config.chapterLinkFilterRegex.isNotBlank()) {
+            runCatching {
+                val filterRe = Regex(config.chapterLinkFilterRegex, RegexOption.IGNORE_CASE)
+                urls = urls.filter { filterRe.containsMatchIn(it) }
+            }
+        }
+        if (config.chapterLinkExcludeRegex.isNotBlank()) {
+            runCatching {
+                val excludeRe = Regex(config.chapterLinkExcludeRegex, RegexOption.IGNORE_CASE)
+                urls = urls.filterNot { excludeRe.containsMatchIn(it) }
+            }
+        }
+        if (config.reverseOrder) urls = urls.reversed()
+        return urls
+    }
+
+    // ---------------- Fast HTTP Novel Search ----------------
+
+    suspend fun fetchSearchResults(
+        context: Context,
+        source: NovelSearch.SearchSource,
+        url: String
+    ): List<NovelSearch.Result>? {
+        if (!isEnabled(context)) return null
+        if (!source.customJs.isNullOrBlank() || source.postBody.isNotBlank()) return null
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null
+        return withContext(Dispatchers.IO) {
+            val html = downloadHtml(url, DEFAULT_UA) ?: return@withContext null
+            extractSearchResults(html, url, source)
+        }
+    }
+
+    fun extractSearchResults(
+        html: String,
+        pageUrl: String,
+        source: NovelSearch.SearchSource
+    ): List<NovelSearch.Result>? {
+        val doc = runCatching { Jsoup.parse(html, pageUrl) }.getOrNull() ?: return null
+        if (isChallengeDocument(doc)) return null
+
+        val selector = source.resultSelector.ifBlank { "a[href]" }
+        val urlRegex = source.bookUrlRegex.takeIf { it.isNotBlank() }?.let { runCatching { Regex(it) }.getOrNull() }
+        val links = runCatching { doc.select(selector) }.getOrNull() ?: return null
+
+        val seen = HashSet<String>()
+        val out = ArrayList<NovelSearch.Result>()
+        for (a in links) {
+            val absHref = a.absUrl("href").trim()
+            if (absHref.isBlank()) continue
+            if (urlRegex != null) {
+                val path = runCatching { URL(absHref).path }.getOrDefault("")
+                if (!urlRegex.containsMatchIn(path)) continue
+            }
+            if (!seen.add(absHref)) continue
+
+            var node: Element? = a
+            var img: Element? = a.selectFirst("img")
+            var steps = 0
+            while (img == null && steps < 5 && node?.parent() != null) {
+                node = node.parent()
+                img = node?.selectFirst("img")
+                steps++
+            }
+
+            val title = a.attr("title").trim()
+                .ifBlank { a.text().trim() }
+                .ifBlank { img?.attr("alt")?.trim().orEmpty() }
+                .replace(Regex("\\s+"), " ")
+            if (title.isBlank() || title.length > 200) continue
+
+            val cover = img?.let {
+                it.absUrl("data-src").ifBlank {
+                    it.absUrl("data-original").ifBlank {
+                        it.absUrl("src").ifBlank {
+                            it.attr("data-src").ifBlank { it.attr("src") }
+                        }
+                    }
+                }
+            }.orEmpty()
+
+            out.add(NovelSearch.Result(title, absHref, cover, source.key, source.name))
+            if (out.size >= NovelSearch.MAX_RESULTS) break
+        }
+
+        return out.takeIf { it.isNotEmpty() }
+    }
+
+    // ---------------- Shared Helpers ----------------
+
     internal fun isChallengeDocument(doc: Document): Boolean {
         val hasChallengeEl = runCatching {
             doc.selectFirst(
@@ -179,7 +477,6 @@ object FastHttpScraper {
     private fun extractCleanTextFromElement(source: Element, junkSelector: String): String {
         val clone = source.clone()
         runCatching { clone.select(junkSelector).remove() }
-        // Preserve paragraph breaks like the WebView JS extractor does.
         clone.select("br").forEach { br -> br.replaceWith(org.jsoup.nodes.TextNode("\n")) }
         clone.select("p, div, li, blockquote, h1, h2, h3, h4, h5, h6").forEach { el ->
             el.appendText("\n\n")
@@ -191,7 +488,7 @@ object FastHttpScraper {
             .joinToString("\n\n")
     }
 
-    private fun downloadHtml(initialUrl: String, userAgent: String): String? {
+    private fun downloadHtml(initialUrl: String, userAgent: String, languageHint: String = "en"): String? {
         var currentUrl = initialUrl
         for (redirect in 0..MAX_REDIRECTS) {
             val conn = runCatching { URL(currentUrl).openConnection() as HttpURLConnection }.getOrNull() ?: return null
@@ -202,7 +499,7 @@ object FastHttpScraper {
                 conn.requestMethod = "GET"
                 conn.setRequestProperty("User-Agent", userAgent)
                 conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                conn.setRequestProperty("Accept-Language", if (languageHint == "zh") "zh-CN,zh;q=0.9,en;q=0.8" else "en-US,en;q=0.9")
                 conn.setRequestProperty("Accept-Encoding", "gzip, deflate")
 
                 val cookies = runCatching { CookieManager.getInstance().getCookie(currentUrl) }.getOrNull()
@@ -232,7 +529,7 @@ object FastHttpScraper {
                 }
                 val bytes = stream.use { it.readBytes() }
                 if (bytes.size < 256) return null
-                val charset = parseCharset(conn.contentType) ?: Charsets.UTF_8
+                val charset = detectCharset(conn.contentType, bytes)
                 return String(bytes, charset)
             } catch (_: Exception) {
                 return null
@@ -243,10 +540,24 @@ object FastHttpScraper {
         return null
     }
 
-    private fun parseCharset(contentType: String?): java.nio.charset.Charset? {
+    internal fun detectCharset(contentType: String?, bytes: ByteArray): Charset {
+        parseCharsetFromHeader(contentType)?.let { return it }
+        // Inspect first 2KB as ASCII for HTML <meta charset="..."> or http-equiv content-type
+        val head = String(bytes, 0, bytes.size.coerceAtMost(2048), Charsets.ISO_8859_1)
+        val metaMatch = Regex("charset=[\"']?([A-Za-z0-9._-]+)", RegexOption.IGNORE_CASE).find(head)
+        if (metaMatch != null) {
+            val raw = metaMatch.groupValues[1].lowercase()
+            val resolved = if (raw == "gb2312" || raw == "gbk") "GB18030" else metaMatch.groupValues[1]
+            runCatching { Charset.forName(resolved) }.getOrNull()?.let { return it }
+        }
+        return Charsets.UTF_8
+    }
+
+    private fun parseCharsetFromHeader(contentType: String?): Charset? {
         if (contentType.isNullOrBlank()) return null
         val match = Regex("charset=([^;\\s]+)", RegexOption.IGNORE_CASE).find(contentType) ?: return null
         val name = match.groupValues[1].trim('"', '\'')
-        return runCatching { java.nio.charset.Charset.forName(name) }.getOrNull()
+        val resolved = if (name.equals("gb2312", true) || name.equals("gbk", true)) "GB18030" else name
+        return runCatching { Charset.forName(resolved) }.getOrNull()
     }
 }

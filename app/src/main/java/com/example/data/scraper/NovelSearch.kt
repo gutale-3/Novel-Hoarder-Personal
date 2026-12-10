@@ -81,22 +81,30 @@ class NovelSearch(private val context: Context, private val pluginManager: Plugi
         }.awaitAll()
     }
 
-    suspend fun searchOne(source: SearchSource, query: String): SourceResults = withContext(Dispatchers.Main) {
+    suspend fun searchOne(source: SearchSource, query: String): SourceResults {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         val url = source.urlTemplate.replace("{query}", encoded)
-        var webView: WebView? = null
-        try {
-            webView = WebViewFactory.create(context)
-            if (source.postBody.isNotBlank()) {
-                webView.postUrl(url, source.postBody.replace("{query}", encoded).toByteArray())
-            } else {
-                webView.loadUrl(url)
-            }
-            val script = source.customJs?.takeIf { it.isNotBlank() } ?: resultsScript(source)
-            val start = System.currentTimeMillis()
-            var last: List<Result> = emptyList()
-            var stableRounds = 0
-            var challengeSince = 0L
+
+        // Fast HTTP-first search: avoids spinning up WebViews for plain-HTML sites.
+        val fastResults = com.example.util.FastHttpScraper.fetchSearchResults(context, source, url)
+        if (!fastResults.isNullOrEmpty()) {
+            return SourceResults(source, Status.OK, fastResults)
+        }
+
+        return withContext(Dispatchers.Main) {
+            var webView: WebView? = null
+            try {
+                webView = WebViewFactory.create(context)
+                if (source.postBody.isNotBlank()) {
+                    webView.postUrl(url, source.postBody.replace("{query}", encoded).toByteArray())
+                } else {
+                    webView.loadUrl(url)
+                }
+                val script = source.customJs?.takeIf { it.isNotBlank() } ?: resultsScript(source)
+                val start = System.currentTimeMillis()
+                var last: List<Result> = emptyList()
+                var stableRounds = 0
+                var challengeSince = 0L
             while (coroutineContext.isActive && System.currentTimeMillis() - start < 25_000) {
                 delay(700)
                 if (CloudflareDetector.isChallenge(webView)) {
@@ -122,8 +130,9 @@ class NovelSearch(private val context: Context, private val pluginManager: Plugi
             else SourceResults(source, Status.EMPTY, emptyList())
         } catch (e: Exception) {
             SourceResults(source, Status.FAILED, emptyList(), e.message ?: e::class.simpleName.orEmpty())
-        } finally {
-            WebViewFactory.destroySafely(webView)
+            } finally {
+                WebViewFactory.destroySafely(webView)
+            }
         }
     }
 

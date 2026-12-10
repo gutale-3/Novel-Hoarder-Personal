@@ -758,6 +758,70 @@ private fun SpeedAndSleepTab(
                 onCheckedChange = { viewModel.tts.toggleTtsAutoScroll() }
             )
         }
+
+        HorizontalDivider()
+
+        val speechCtx = LocalContext.current
+        var speechCleanerOn by remember { mutableStateOf(com.example.util.TtsSpeechCleaner.isEnabled(speechCtx)) }
+        var skipStatBoxesOn by remember { mutableStateOf(com.example.util.TtsSpeechCleaner.isSkipStatBoxes(speechCtx)) }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "MTL & LitRPG Audio Cleanup (Spoken Only)",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Smart MTL Speech Cleaner", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
+                    Text(
+                        "Skips ===/*** dividers & raw URLs, expands Lv./Ch./Vol./10,000+ without changing displayed text",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = speechCleanerOn,
+                    onCheckedChange = { checked ->
+                        speechCleanerOn = checked
+                        com.example.util.TtsSpeechCleaner.setEnabled(speechCtx, checked)
+                        viewModel.tts.refreshCurrentPlayback()
+                    }
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Skip LitRPG / System Stat Boxes", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
+                    Text(
+                        "Skips [Status Window] & HP/MP/STR stat tables in audio while keeping them visible on screen",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = skipStatBoxesOn,
+                    onCheckedChange = { checked ->
+                        skipStatBoxesOn = checked
+                        com.example.util.TtsSpeechCleaner.setSkipStatBoxes(speechCtx, checked)
+                        viewModel.tts.refreshCurrentPlayback()
+                    }
+                )
+            }
+        }
     }
 }
 

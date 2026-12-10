@@ -338,6 +338,55 @@ fun SettingsScreen(
                     Text("Open Android TTS Engine & Voices")
                 }
 
+                Spacer(modifier = Modifier.height(10.dp))
+                var speechCleanerEnabled by remember { mutableStateOf(com.example.util.TtsSpeechCleaner.isEnabled(context)) }
+                var skipStatBoxesEnabled by remember { mutableStateOf(com.example.util.TtsSpeechCleaner.isSkipStatBoxes(context)) }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Smart MTL Speech Cleaner", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Spoken-only: skips ===/*** dividers & URLs, reads Lv./Ch./Vol./10,000+ naturally",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = speechCleanerEnabled,
+                        onCheckedChange = { checked ->
+                            speechCleanerEnabled = checked
+                            com.example.util.TtsSpeechCleaner.setEnabled(context, checked)
+                            viewModel.tts.refreshCurrentPlayback()
+                        }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Skip LitRPG / System Stat Boxes in Audio", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Skips [Status Window] & HP/MP/STR tables while listening (text stays visible)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = skipStatBoxesEnabled,
+                        onCheckedChange = { checked ->
+                            skipStatBoxesEnabled = checked
+                            com.example.util.TtsSpeechCleaner.setSkipStatBoxes(context, checked)
+                            viewModel.tts.refreshCurrentPlayback()
+                        }
+                    )
+                }
+
                 HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
             }
 

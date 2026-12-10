@@ -1,11 +1,11 @@
 {
   "id": "novelfull",
   "name": "NovelFull",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "baseUrl": "novelfull.com",
-  "extraHosts": ["novelfull.net", "www.novelfull.com", "www.novelfull.net"],
+  "extraHosts": ["novelfull.net", "www.novelfull.com", "www.novelfull.net", "allnovelfull.net"],
   "author": "Built-in",
-  "description": "Popular translated web novel aggregator with paginated table of contents.",
+  "description": "Popular translated web novel aggregator with paginated table of contents and built-in search.",
 
   "titleSelector": "h3.title, .desc h3, h1",
   "authorSelector": ".info a[href*='/author/'], .info div a",
@@ -23,6 +23,9 @@
   "tocFirstPage": 1,
   "tocLastPageSelector": "ul.pagination li.last a, .pagination a",
   "tocMaxPages": 150,
-  "requestDelayMs": 1800,
+  "requestDelayMs": 1000,
+  "searchUrlTemplate": "https://novelfull.com/search?keyword={query}",
+  "searchResultSelector": ".list-truyen .row h3.truyen-title a, .list-truyen h3 a",
+  "browseUrl": "https://novelfull.com/hot-novel",
   "isEnabled": true
 }

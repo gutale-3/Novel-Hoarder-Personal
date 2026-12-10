@@ -953,10 +953,15 @@ class TtsPlaybackManager(
             3800
         }
 
+        val cleanerOn = com.example.util.TtsSpeechCleaner.isEnabled(application)
+        val skipStats = com.example.util.TtsSpeechCleaner.isSkipStatBoxes(application)
+
         val units = mutableListOf<SpeechUnit>()
         paragraphs.forEachIndexed { idx, rawParagraph ->
             if (idx < startParagraph) return@forEachIndexed
-            val paragraph = PronunciationRules.apply(rawParagraph, pronunciationRules)
+            val cleaned = com.example.util.TtsSpeechCleaner.cleanForSpeech(rawParagraph, cleanerOn, skipStats)
+            if (cleaned.isBlank()) return@forEachIndexed
+            val paragraph = PronunciationRules.apply(cleaned, pronunciationRules)
             if (paragraph.isBlank()) return@forEachIndexed
             if (paragraph.length <= maxLen) {
                 units.add(SpeechUnit(idx, paragraph))
@@ -1355,6 +1360,7 @@ class TtsPlaybackManager(
         loadResumableTtsSession()
 
         if (!isTransientFocusLoss) {
+            triggerQuickCloudSync()
             cancelExactSleepAlarm()
             sleepTimerJob?.cancel()
             sleepTimerJob = null
@@ -1369,6 +1375,15 @@ class TtsPlaybackManager(
                     }
                     sleepTimerTargetElapsedRealtime = null
                 }
+            }
+        }
+    }
+
+    private fun triggerQuickCloudSync() {
+        coroutineScope.launch(Dispatchers.IO) {
+            runCatching {
+                val sync = com.example.NovelHoarderApp.getContainer(application).cloudSync
+                if (sync.isEnabled) sync.syncNow()
             }
         }
     }
@@ -1410,6 +1425,7 @@ class TtsPlaybackManager(
                 .apply()
             coroutineScope.launch(Dispatchers.IO) {
                 saveBookPosition(finalBook.id, finalChapter)
+                triggerQuickCloudSync()
             }
             runCatching { com.example.background.ContinueReadingWidget.refresh(application) }
         }

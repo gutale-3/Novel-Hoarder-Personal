@@ -1,0 +1,31 @@
+{
+  "id": "fanmtl",
+  "name": "FanMTL",
+  "version": "1.0.0",
+  "baseUrl": "fanmtl.com",
+  "extraHosts": ["www.fanmtl.com", "wuxiamtl.com", "www.wuxiamtl.com"],
+  "author": "Built-in",
+  "description": "Fast machine-translated Chinese & Korean web novel library with paginated TOC and clean HTML.",
+
+  "titleSelector": "h1.novel-title, .novel-info h1, h1",
+  "authorSelector": ".author span[itemprop='author'], .author a, .author span",
+  "synopsisSelector": ".summary .content, .description, .novel-synopsis",
+  "coverSelector": ".fixed-img img, .cover img, meta[property='og:image']",
+
+  "chapterListSelector": "ul.chapter-list li a, .chapter-list a",
+  "chapterTitleSelector": ".titles h2, h1.chapter-title, h2",
+  "chapterBodySelector": ".chapter-content, #chapter-article .chapter-content",
+  "chapterReadySelector": ".chapter-content",
+
+  "junkSelectors": [".ads", ".ad-container", ".adsbygoogle", ".chapter-nav", ".recommend"],
+  "tocPaginationMode": "query",
+  "tocPageParam": "page",
+  "tocFirstPage": 0,
+  "tocLastPageSelector": "ul.pagination li a, .pagination a",
+  "tocMaxPages": 200,
+  "requestDelayMs": 900,
+  "searchUrlTemplate": "https://www.fanmtl.com/e/search/index.php?show=title&tempid=1&tbname=news&keyboard={query}",
+  "searchResultSelector": "ul.novel-list li.novel-item a, .novel-item h4.novel-title a, .novel-item a",
+  "browseUrl": "https://www.fanmtl.com/list/all/all-onclick-0.html",
+  "isEnabled": true
+}

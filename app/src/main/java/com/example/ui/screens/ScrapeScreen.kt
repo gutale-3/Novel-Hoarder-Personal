@@ -50,12 +50,14 @@ import com.example.viewmodel.MainViewModel
 @Composable
 fun ScrapeScreen(
     viewModel: MainViewModel,
+    onNavigateToSearch: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val logs by viewModel.scrapeLogs.collectAsState()
     val terminalListState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
 
     // Auto-scroll logs to bottom when new items are added
     LaunchedEffect(logs.size) {
@@ -75,6 +77,69 @@ fun ScrapeScreen(
         ) {
         item {
             com.example.ui.components.InterruptedDownloadCard(viewModel.scraping)
+        }
+
+        // Quick Search & Browse All Supported Sites Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f)
+                ),
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.TravelExplore,
+                                contentDescription = "Search Novel Sites",
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Search Across Novel Sites",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            )
+                            Text(
+                                text = "Fast HTTP search across NovelBin, NovelFull, FreeWebNovel, RoyalRoad, FanMTL & more.",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    FilledTonalButton(
+                        onClick = onNavigateToSearch,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text("Search", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
         }
 
         // Interactive Browser Launcher Card
@@ -172,8 +237,8 @@ fun ScrapeScreen(
                     OutlinedTextField(
                         value = viewModel.scrapeUrl,
                         onValueChange = { viewModel.scrapeUrl = it },
-                        label = { Text("TomatoMTL Novel / Chapter URL") },
-                        placeholder = { Text("https://tomatomtl.com/book/...") },
+                        label = { Text("Novel or Chapter URL (Any Supported Site)") },
+                        placeholder = { Text("Paste URL from NovelBin, FreeWebNovel, RoyalRoad, FanMTL...") },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("scrape_url_input"),
@@ -184,9 +249,19 @@ fun ScrapeScreen(
                             imeAction = ImeAction.Next
                         ),
                         trailingIcon = {
-                            if (viewModel.scrapeUrl.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.scrapeUrl = "" }) {
-                                    Icon(imageVector = Icons.Default.Clear, contentDescription = "Clear")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = {
+                                    val pasted = clipboardManager.getText()?.text?.trim()
+                                    if (!pasted.isNullOrBlank()) {
+                                        viewModel.scrapeUrl = pasted
+                                    }
+                                }) {
+                                    Icon(imageVector = Icons.Default.ContentPaste, contentDescription = "Paste URL")
+                                }
+                                if (viewModel.scrapeUrl.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.scrapeUrl = "" }) {
+                                        Icon(imageVector = Icons.Default.Clear, contentDescription = "Clear")
+                                    }
                                 }
                             }
                         }

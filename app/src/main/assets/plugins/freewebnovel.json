@@ -1,24 +1,27 @@
 {
   "id": "freewebnovel",
   "name": "FreeWebNovel",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "baseUrl": "freewebnovel.com",
-  "extraHosts": ["www.freewebnovel.com"],
+  "extraHosts": ["www.freewebnovel.com", "libread.com", "bednovel.com"],
   "author": "Built-in",
-  "description": "Comprehensive web novel library with clean chapter texts.",
+  "description": "Comprehensive web novel library with fast static HTML and clean chapter texts.",
 
   "titleSelector": "h1.tit, h1.title, h1",
   "authorSelector": ".m-desc .item a, .author a",
   "synopsisSelector": ".inner .txt, .m-desc .desc",
   "coverSelector": ".pic img, meta[property='og:image']",
 
-  "chapterListSelector": ".m-newest2 ul.ul-list5 li a, .ul-list5 a",
-  "chapterTitleSelector": "h1.tit, h1",
+  "chapterListSelector": ".m-newest2 ul.ul-list5 li a, .ul-list5 a, #idData li a",
+  "chapterTitleSelector": "h1.tit, .top span.chapter, h1",
   "chapterBodySelector": ".txt #article, .m-read .txt",
   "chapterReadySelector": "#article",
 
   "junkSelectors": [".ad", ".ads", ".notice", ".chapter-nav"],
   "tocPaginationMode": "none",
-  "requestDelayMs": 1500,
+  "requestDelayMs": 900,
+  "searchUrlTemplate": "https://freewebnovel.com/search?searchkey={query}",
+  "searchResultSelector": ".li-row h3.tit a, .ul-list1 .txt h3 a",
+  "browseUrl": "https://freewebnovel.com/sort/most-popular",
   "isEnabled": true
 }

@@ -1,7 +1,7 @@
 {
   "id": "scribblehub",
   "name": "Scribble Hub",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "baseUrl": "scribblehub.com",
   "extraHosts": ["www.scribblehub.com"],
   "author": "Built-in",
@@ -19,6 +19,9 @@
 
   "junkSelectors": [".sp-head", ".sp-body", ".ad", ".sp_head", ".author_note", ".btn_wrapper"],
   "tocPaginationMode": "none",
-  "requestDelayMs": 1500,
+  "requestDelayMs": 1200,
+  "searchUrlTemplate": "https://www.scribblehub.com/?s={query}&post_type=fictionposts",
+  "searchResultSelector": ".search_title a, .search_main_box .search_title a",
+  "browseUrl": "https://www.scribblehub.com/series-ranking/",
   "isEnabled": true
 }

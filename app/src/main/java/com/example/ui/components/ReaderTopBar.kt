@@ -40,7 +40,8 @@ fun ReaderTopBar(
     onOpenTags: () -> Unit = {},
     onOpenRevisionHistory: () -> Unit = {},
     onOpenSummary: () -> Unit = {},
-    onOpenListeningHistory: () -> Unit = {}
+    onOpenListeningHistory: () -> Unit = {},
+    onOpenTermTracker: () -> Unit = {}
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -237,6 +238,15 @@ fun ReaderTopBar(
                             onClick = {
                                 showMenu = false
                                 onOpenListeningHistory()
+                            }
+                        )
+
+                        DropdownMenuItem(
+                            text = { Text("Character & Term Tracker (Who Is This?)") },
+                            leadingIcon = { Icon(Icons.Default.PersonSearch, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) },
+                            onClick = {
+                                showMenu = false
+                                onOpenTermTracker()
                             }
                         )
 

@@ -1,8 +1,13 @@
 {
   "plugins": [
     {
-      "id": "freewebnovel",
+      "id": "fanmtl",
       "version": "1.0.0",
+      "file": "fanmtl.json"
+    },
+    {
+      "id": "freewebnovel",
+      "version": "1.1.0",
       "file": "freewebnovel.json"
     },
     {
@@ -22,12 +27,17 @@
     },
     {
       "id": "novelfull",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "file": "novelfull.json"
     },
     {
-      "id": "ranobes",
+      "id": "novelhi",
       "version": "1.0.0",
+      "file": "novelhi.json"
+    },
+    {
+      "id": "ranobes",
+      "version": "1.1.0",
       "file": "ranobes.json"
     },
     {
@@ -37,12 +47,12 @@
     },
     {
       "id": "royalroad",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "file": "royalroad.json"
     },
     {
       "id": "scribblehub",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "file": "scribblehub.json"
     },
     {

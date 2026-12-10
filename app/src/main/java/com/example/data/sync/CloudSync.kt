@@ -160,10 +160,10 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         progressPrefs.edit().putLong("progress_at_$bookId", System.currentTimeMillis()).apply()
     }
 
-    /** Automatic syncs (app opened/closed) at most every two minutes; "Sync now" always runs. */
-    suspend fun syncIfDue() {
+    /** Automatic syncs (app opened/closed) respect [minGapMs]; "Sync now" always runs. */
+    suspend fun syncIfDue(minGapMs: Long = 2 * 60 * 1000L) {
         if (!isEnabled) return
-        if (System.currentTimeMillis() - lastSync() < 2 * 60 * 1000L) return
+        if (System.currentTimeMillis() - lastSync() < minGapMs) return
         syncNow()
     }
 
@@ -176,10 +176,15 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             runCatching {
                 val dir = openStore()
                 val pulledKey = if (dir.id == "cloud") KEY_PULLED + "_cloud" else KEY_PULLED
-                // One-time (text copy v2): read every novel file again so this phone learns which
-                // text bundles the other phone has.
-                if (!syncPrefs.getBoolean(KEY_TEXT_V2, false)) {
-                    syncPrefs.edit().remove(KEY_PULLED).remove(KEY_PULLED + "_cloud").putBoolean(KEY_TEXT_V2, true).apply()
+                // One-time (text copy v2 / rules sync v1): re-read every novel file once so both
+                // phones learn text bundles, glossaries, pronunciation rules, and TTS presets.
+                if (!syncPrefs.getBoolean(KEY_TEXT_V2, false) || !syncPrefs.getBoolean(KEY_RULES_V1, false)) {
+                    syncPrefs.edit()
+                        .remove(KEY_PULLED)
+                        .remove(KEY_PULLED + "_cloud")
+                        .putBoolean(KEY_TEXT_V2, true)
+                        .putBoolean(KEY_RULES_V1, true)
+                        .apply()
                 }
                 var total = Summary(0, 0, 0, 0)
 
@@ -210,6 +215,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     JSONObject().put("books", changed)
                         .put("bookmarks", manifest.optJSONArray("bookmarks") ?: JSONArray())
                         .put("removed", manifest.optJSONObject("removed") ?: JSONObject())
+                        .put("globalPronunciation", manifest.optJSONArray("globalPronunciation") ?: JSONArray())
+                        .put("textRules", manifest.optJSONArray("textRules") ?: JSONArray())
+                        .put("audioQueue", manifest.optJSONArray("audioQueue") ?: JSONArray())
                 )
                 // Chapter text is copied afterwards by [syncText] (in the background, resumable);
                 // here we only note which bundles the other device has.
@@ -232,7 +240,12 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 // The manifest is only rewritten when something in it changed (keeps the cloud
                 // service well inside its free daily writes).
                 val newManifest = JSONObject().put("version", 2)
-                    .put("books", newStamps).put("bookmarks", bookmarksJson()).put("removed", removals())
+                    .put("books", newStamps)
+                    .put("bookmarks", bookmarksJson())
+                    .put("removed", removals())
+                    .put("globalPronunciation", pronunciationJson(null))
+                    .put("textRules", textRulesJson())
+                    .put("audioQueue", audioQueueJson())
                 val oldComparable = JSONObject(manifest.toString()).apply { remove("savedAt") }.toString()
                 if (newManifest.toString() != oldComparable) {
                     dir.write(MANIFEST, JSONObject(newManifest.toString()).put("savedAt", System.currentTimeMillis()).toString())
@@ -317,6 +330,18 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     .put("hidden", c.isArchived)
             )
         }
+        val glossaryArr = JSONArray()
+        for (g in repository.getGlossary(b.id)) {
+            glossaryArr.put(JSONObject().put("o", g.originalText).put("r", g.replacementText))
+        }
+        val ttsObj = JSONObject().apply {
+            val sp = progressPrefs.getFloat("tts_speed_${b.id}", -1f)
+            val pi = progressPrefs.getFloat("tts_pitch_${b.id}", -1f)
+            val vo = progressPrefs.getString("tts_voice_${b.id}", null)
+            if (sp > 0f) put("speed", sp.toDouble())
+            if (pi > 0f) put("pitch", pi.toDouble())
+            if (!vo.isNullOrBlank()) put("voice", vo)
+        }
         val chapterId = progressPrefs.getString("progress_chapter_${b.id}", null) ?: b.lastReadChapterId
         return JSONObject()
             .put("id", b.id).put("url", b.url).put("title", b.title).put("author", b.author)
@@ -326,7 +351,40 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             .put("para", chapterId?.let { progressPrefs.getInt("progress_para_${b.id}_$it", 0) } ?: 0)
             .put("progressAt", progressAt(b.id))
             .put("chapters", chapters)
+            .put("glossary", glossaryArr)
+            .put("pronunciation", pronunciationJson(b.id))
+            .put("tts", ttsObj)
             .put("text", textInfo(rows))
+    }
+
+    private fun pronunciationJson(bookId: String?): JSONArray {
+        val arr = JSONArray()
+        for (r in com.example.util.PronunciationRules.load(context, bookId)) {
+            arr.put(JSONObject().put("w", r.written).put("s", r.spoken).put("ww", r.wholeWord))
+        }
+        return arr
+    }
+
+    private suspend fun textRulesJson(): JSONArray {
+        val arr = JSONArray()
+        for (r in repository.getAllReplacementRules()) {
+            arr.put(
+                JSONObject()
+                    .put("bookId", r.bookId ?: "")
+                    .put("find", r.pattern)
+                    .put("replace", r.replacement)
+                    .put("regex", r.isRegex)
+                    .put("case", r.isCaseSensitive)
+                    .put("enabled", r.isEnabled)
+            )
+        }
+        return arr
+    }
+
+    private fun audioQueueJson(): JSONArray {
+        val arr = JSONArray()
+        for (id in com.example.util.AudioQueueManager.load(context)) arr.put(id)
+        return arr
     }
 
     // ---------------- chapter text ----------------
@@ -488,6 +546,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             .put("books", books)
             .put("bookmarks", bookmarksJson())
             .put("removed", removals())
+            .put("globalPronunciation", pronunciationJson(null))
+            .put("textRules", textRulesJson())
+            .put("audioQueue", audioQueueJson())
     }
 
     private fun progressAt(bookId: String) = progressPrefs.getLong("progress_at_$bookId", 0L)
@@ -568,7 +629,8 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             val remotePara = rb.optInt("para")
             val prevChapterId = progressPrefs.getString("progress_chapter_$id", null) ?: local.lastReadChapterId
             val prevPara = prevChapterId?.let { progressPrefs.getInt("progress_para_${id}_$it", 0) } ?: 0
-            if (remoteAt > progressAt(id) && chapterId.isNotBlank()) {
+            val remoteIsNewer = remoteAt > progressAt(id)
+            if (remoteIsNewer && chapterId.isNotBlank()) {
                 val fresh = repository.getBook(id) ?: local
                 val syncedChapterNum = repository.getChapter(chapterId)?.chapterNumber
                     ?: rb.optInt("lastReadChapterNumber").takeIf { it > 0 }
@@ -579,11 +641,16 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                         lastReadChapterNumber = maxOf(fresh.lastReadChapterNumber, rb.optInt("lastReadChapterNumber"))
                     )
                 )
-                progressPrefs.edit()
+                val editor = progressPrefs.edit()
                     .putString("progress_chapter_$id", chapterId)
                     .putInt("progress_para_${id}_$chapterId", remotePara)
                     .putLong("progress_at_$id", remoteAt)
-                    .apply()
+                // If this novel is the active reader session on this phone, keep its launch spot aligned too.
+                if (progressPrefs.getString("active_reading_book_id", null) == id) {
+                    editor.putString("active_reading_chapter_id", chapterId)
+                    editor.putInt("active_reading_para_index", remotePara)
+                }
+                editor.apply()
                 positions++
                 val moved = chapterId != prevChapterId || remotePara != prevPara
                 val currentOffer = _handoffOffer.value
@@ -598,6 +665,95 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                             syncedAt = remoteAt
                         )
                     )
+                }
+            }
+
+            // Per-book Glossary (additive merge by originalText)
+            rb.optJSONArray("glossary")?.let { arr ->
+                if (arr.length() > 0) {
+                    val existing = repository.getGlossary(id).map { it.originalText.lowercase() }.toHashSet()
+                    for (gIdx in 0 until arr.length()) {
+                        val go = arr.optJSONObject(gIdx) ?: continue
+                        val orig = go.optString("o").trim()
+                        val repl = go.optString("r").trim()
+                        if (orig.isNotEmpty() && existing.add(orig.lowercase())) {
+                            repository.insertGlossary(
+                                com.example.data.local.GlossaryEntity(
+                                    bookId = id,
+                                    originalText = orig,
+                                    replacementText = repl
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Per-book Spoken Pronunciation Dictionary (additive merge)
+            rb.optJSONArray("pronunciation")?.let { arr ->
+                mergePronunciationArray(id, arr)
+            }
+
+            // Per-novel TTS presets (apply if remote is newer or unset locally)
+            rb.optJSONObject("tts")?.let { ttsObj ->
+                val ed = progressPrefs.edit()
+                var changedTts = false
+                if (ttsObj.has("speed") && (remoteIsNewer || !progressPrefs.contains("tts_speed_$id"))) {
+                    val sp = ttsObj.optDouble("speed", -1.0).toFloat()
+                    if (sp in 0.5f..3.0f) { ed.putFloat("tts_speed_$id", sp); changedTts = true }
+                }
+                if (ttsObj.has("pitch") && (remoteIsNewer || !progressPrefs.contains("tts_pitch_$id"))) {
+                    val pi = ttsObj.optDouble("pitch", -1.0).toFloat()
+                    if (pi in 0.5f..2.0f) { ed.putFloat("tts_pitch_$id", pi); changedTts = true }
+                }
+                val vo = ttsObj.optString("voice").trim()
+                if (vo.isNotEmpty() && (remoteIsNewer || !progressPrefs.contains("tts_voice_$id"))) {
+                    ed.putString("tts_voice_$id", vo); changedTts = true
+                }
+                if (changedTts) ed.apply()
+            }
+        }
+
+        // Global Spoken Pronunciation Dictionary
+        remote.optJSONArray("globalPronunciation")?.let { mergePronunciationArray(null, it) }
+
+        // Text Replacement Rules (additive merge)
+        remote.optJSONArray("textRules")?.let { arr ->
+            if (arr.length() > 0) {
+                val existingKeys = repository.getAllReplacementRules().map {
+                    "${it.bookId.orEmpty()}|${it.pattern}|${it.replacement}|${it.isRegex}"
+                }.toHashSet()
+                for (idx in 0 until arr.length()) {
+                    val o = arr.optJSONObject(idx) ?: continue
+                    val bid = o.optString("bookId").takeIf { it.isNotBlank() }
+                    val find = o.optString("find")
+                    if (find.isBlank()) continue
+                    if (bid != null && repository.getBook(bid) == null) continue
+                    val replace = o.optString("replace")
+                    val regex = o.optBoolean("regex", false)
+                    val key = "${bid.orEmpty()}|$find|$replace|$regex"
+                    if (existingKeys.add(key)) {
+                        repository.insertReplacementRule(
+                            com.example.data.local.TextReplacementRuleEntity(
+                                bookId = bid,
+                                pattern = find,
+                                replacement = replace,
+                                isRegex = regex,
+                                isCaseSensitive = o.optBoolean("case", false),
+                                isEnabled = o.optBoolean("enabled", true)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // Smart Audio Reading Queue ("Up Next")
+        remote.optJSONArray("audioQueue")?.let { arr ->
+            for (idx in 0 until arr.length()) {
+                val bid = arr.optString(idx)
+                if (bid.isNotBlank() && repository.getBook(bid) != null) {
+                    com.example.util.AudioQueueManager.enqueue(context, bid)
                 }
             }
         }
@@ -618,6 +774,27 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         return Summary(added, positions, marked, removed)
     }
 
+    private fun mergePronunciationArray(bookId: String?, arr: JSONArray) {
+        if (arr.length() == 0) return
+        val existing = com.example.util.PronunciationRules.load(context, bookId)
+            .map { it.written.lowercase() }.toHashSet()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val w = o.optString("w").trim()
+            if (w.isNotEmpty() && existing.add(w.lowercase())) {
+                com.example.util.PronunciationRules.addOrUpdate(
+                    context,
+                    bookId,
+                    com.example.util.PronunciationRules.Rule(
+                        written = w,
+                        spoken = o.optString("s").trim(),
+                        wholeWord = o.optBoolean("ww", true)
+                    )
+                )
+            }
+        }
+    }
+
     companion object {
         const val LEGACY_FILE_NAME = "NovelHoarder-sync.json"
         const val SUBFOLDER = "Inkvault-sync"
@@ -627,6 +804,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         private const val KEY_TEXT_ERROR = "text_error"
         private const val KEY_TEXT_LAST = "text_last"
         private const val KEY_TEXT_V2 = "text_v2_reset"
+        private const val KEY_RULES_V1 = "rules_sync_v1_reset"
         private const val MANIFEST = "manifest.json"
         private const val KEY_PULLED = "pulled_stamps"
         private const val KEY_LEGACY_DONE = "legacy_imported"

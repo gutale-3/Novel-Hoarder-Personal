@@ -1,9 +1,9 @@
 {
   "id": "ranobes",
   "name": "Ranobes",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "baseUrl": "ranobes.top",
-  "extraHosts": ["ranobes.net", "www.ranobes.top", "www.ranobes.net"],
+  "extraHosts": ["ranobes.net", "www.ranobes.top", "www.ranobes.net", "ranobes.org"],
   "author": "Built-in",
   "description": "Extensive library of Asian and English translated light novels and web novels.",
 
@@ -19,6 +19,9 @@
 
   "junkSelectors": [".ad", ".ads", ".banner", ".social-shares", ".r-fullstory__nav"],
   "tocPaginationMode": "none",
-  "requestDelayMs": 1500,
+  "requestDelayMs": 1200,
+  "searchUrlTemplate": "https://ranobes.top/index.php?do=search&subaction=search&story={query}",
+  "searchResultSelector": "h2.title a, .short-cont h2 a",
+  "browseUrl": "https://ranobes.top/novels/",
   "isEnabled": true
 }
