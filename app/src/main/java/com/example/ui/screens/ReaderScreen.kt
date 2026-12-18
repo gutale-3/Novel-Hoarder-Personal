@@ -203,16 +203,41 @@ fun ReaderScreen(
         }
     }
 
+    // Centralized chapter switch: updates UI immediately and persists progress so nothing can revert it.
+    fun navigateToChapter(targetChapterId: String, targetParagraph: Int? = null) {
+        if (targetChapterId.isBlank()) return
+        val effectivePara = targetParagraph?.coerceAtLeast(0)
+            ?: viewModel.progress.getSavedParagraphIndex(bookId, targetChapterId).coerceAtLeast(0)
+        if (targetParagraph != null) {
+            pendingJumpParagraph = effectivePara
+        }
+        val ttsPlayingOtherChapter = viewModel.ttsPlayingBook?.id == bookId &&
+            viewModel.ttsIsPlaying &&
+            viewModel.ttsPlayingChapter?.id != null &&
+            viewModel.ttsPlayingChapter?.id != targetChapterId
+        if (!ttsPlayingOtherChapter) {
+            viewModel.progress.saveReadingProgress(bookId, targetChapterId, effectivePara)
+            viewModel.progress.setActiveReaderSession(bookId, targetChapterId, effectivePara)
+        }
+        if (currentChapterId == targetChapterId && targetParagraph != null) {
+            scope.launch {
+                lazyListState.scrollToItem(effectivePara + READER_HEADER_ITEMS)
+            }
+        } else {
+            currentChapterId = targetChapterId
+        }
+    }
+
     // Whenever active chapter ID changes, save reading progress in database and prefetch next chapters
     LaunchedEffect(activeChapter?.id, bookState?.id) {
         val ch = activeChapter ?: return@LaunchedEffect
         val bk = bookState ?: return@LaunchedEffect
-        val ttsActiveOtherChapter = viewModel.ttsPlayingBook?.id == bookId &&
-            (viewModel.ttsIsPlaying || viewModel.ttsIsPaused) &&
+        val ttsPlayingOtherChapter = viewModel.ttsPlayingBook?.id == bookId &&
+            viewModel.ttsIsPlaying &&
             viewModel.ttsPlayingChapter?.id != null &&
             viewModel.ttsPlayingChapter?.id != ch.id
 
-        if (!ttsActiveOtherChapter) {
+        if (!ttsPlayingOtherChapter) {
             if (bk.lastReadChapterId != ch.id || bk.lastReadChapterNumber < ch.chapterNumber) {
                 viewModel.repository.updateBook(
                     bk.copy(
@@ -226,9 +251,9 @@ fun ReaderScreen(
         viewModel.aiFeatures.triggerAutoDownloadNextChapters(bk, ch)
     }
 
-    // Keep UI chapter in sync with TTS playing chapter
-    LaunchedEffect(viewModel.ttsPlayingChapter?.id) {
-        if (viewModel.ttsPlayingBook?.id == bookId) {
+    // Keep UI chapter in sync when active TTS advances to a new chapter
+    LaunchedEffect(viewModel.ttsPlayingChapter?.id, viewModel.ttsIsPlaying) {
+        if (viewModel.ttsPlayingBook?.id == bookId && viewModel.ttsIsPlaying) {
             val ttsChId = viewModel.ttsPlayingChapter?.id
             if (!ttsChId.isNullOrEmpty() && ttsChId != currentChapterId) {
                 currentChapterId = ttsChId
@@ -270,55 +295,62 @@ fun ReaderScreen(
         }
     }
 
-    // Auto-save reading progress on pause / stop / dispose, AND re-sync to TTS on resume
-    // so leaving the app while listening and returning NEVER jumps back to an earlier chapter.
+    // Lifecycle observer keyed ONLY on lifecycleOwner (never activeChapter?.id!) so switching
+    // chapters never re-registers the observer or triggers a synthetic ON_RESUME replay.
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestCurrentChapterId by rememberUpdatedState(currentChapterId)
+    val latestActiveChapter by rememberUpdatedState(activeChapter)
     val latestChapters by rememberUpdatedState(chapters)
-    DisposableEffect(lifecycleOwner, activeChapter?.id) {
+    DisposableEffect(lifecycleOwner) {
+        var wasBackgrounded = false
+        var backgroundedAtMs = 0L
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                if (!wasBackgrounded) return@LifecycleEventObserver
+                wasBackgrounded = false
                 val ttsCh = if (viewModel.ttsPlayingBook?.id == bookId) viewModel.ttsPlayingChapter else null
-                if (ttsCh != null && (viewModel.ttsIsPlaying || viewModel.ttsIsPaused)) {
+                val ttsActivelyPlaying = ttsCh != null && viewModel.ttsIsPlaying
+                val resolved = resolveChapterOnResume(
+                    currentChapterId = latestCurrentChapterId,
+                    ttsPlayingChapterId = if (ttsActivelyPlaying) ttsCh?.id else null,
+                    savedChapterId = viewModel.progress.getSavedChapterId(bookId),
+                    progressUpdatedAtMs = viewModel.progress.getProgressUpdatedAt(bookId),
+                    backgroundedAtMs = backgroundedAtMs,
+                    knownChapterIds = latestChapters.mapTo(HashSet()) { it.id }
+                )
+                if (resolved != null && resolved != latestCurrentChapterId) {
+                    currentChapterId = resolved
+                } else if (ttsActivelyPlaying && ttsCh?.id == latestCurrentChapterId) {
                     val ttsPara = (viewModel.ttsActiveParagraphIndex ?: 0).coerceAtLeast(0)
-                    if (latestCurrentChapterId != ttsCh.id) {
-                        currentChapterId = ttsCh.id
-                    } else {
-                        scope.launch {
-                            lazyListState.scrollToItem(ttsPara + READER_HEADER_ITEMS)
-                        }
-                    }
-                } else {
-                    val savedChId = viewModel.progress.getSavedChapterId(bookId)
-                    if (!savedChId.isNullOrEmpty() &&
-                        savedChId != latestCurrentChapterId &&
-                        latestChapters.any { it.id == savedChId }
-                    ) {
-                        currentChapterId = savedChId
+                    scope.launch {
+                        lazyListState.scrollToItem(ttsPara + READER_HEADER_ITEMS)
                     }
                 }
             } else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                val isTtsActiveForBook = viewModel.ttsPlayingBook?.id == bookId &&
+                wasBackgrounded = true
+                backgroundedAtMs = System.currentTimeMillis()
+                val ch = latestActiveChapter
+                val isTtsPlayingForBook = viewModel.ttsPlayingBook?.id == bookId &&
                     viewModel.ttsPlayingChapter != null &&
-                    (viewModel.ttsIsPlaying || viewModel.ttsIsPaused)
+                    viewModel.ttsIsPlaying
 
-                if (isTtsActiveForBook) {
+                if (isTtsPlayingForBook) {
                     viewModel.tts.saveTtsProgress(notify = false)
-                } else if (activeChapter != null) {
+                } else if (ch != null) {
                     val currentParagraphIndex = currentReadingParagraph()
-                    val lines = activeChapter.content.split("\n\n", "\n").filter { it.isNotBlank() }
+                    val lines = ch.content.split("\n\n", "\n").filter { it.isNotBlank() }
                     val currentParaText = lines.getOrNull(currentParagraphIndex) ?: ""
                     viewModel.progress.autoSaveProgressAndBookmark(
                         bookId = bookId,
-                        chapterId = activeChapter.id,
+                        chapterId = ch.id,
                         paragraphIndex = currentParagraphIndex,
                         paragraphText = currentParaText
                     )
-                    viewModel.progress.setActiveReaderSession(bookId, activeChapter.id, currentParagraphIndex)
+                    viewModel.progress.setActiveReaderSession(bookId, ch.id, currentParagraphIndex)
                     val durationSec = ((System.currentTimeMillis() - sessionStartTime) / 1000)
                     if (viewModel.settings.enableReadingStats && durationSec >= 5) {
                         val wordsInSession = lines.take(currentParagraphIndex + 1).sumOf { it.split("\\s+".toRegex()).size }.coerceAtLeast(10)
-                        viewModel.stats.recordReadingSession(bookId, activeChapter.id, durationSec, wordsInSession)
+                        viewModel.stats.recordReadingSession(bookId, ch.id, durationSec, wordsInSession)
                         sessionStartTime = System.currentTimeMillis()
                     }
                 }
@@ -333,30 +365,37 @@ fun ReaderScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            val isTtsActiveForBook = viewModel.ttsPlayingBook?.id == bookId &&
-                viewModel.ttsPlayingChapter != null &&
-                (viewModel.ttsIsPlaying || viewModel.ttsIsPaused)
+        }
+    }
 
-            if (isTtsActiveForBook) {
+    // Save chapter paragraph & reading stats when switching chapters or leaving ReaderScreen
+    DisposableEffect(activeChapter?.id) {
+        val ch = activeChapter
+        onDispose {
+            val isTtsPlayingForBook = viewModel.ttsPlayingBook?.id == bookId &&
+                viewModel.ttsPlayingChapter != null &&
+                viewModel.ttsIsPlaying
+
+            if (isTtsPlayingForBook) {
                 viewModel.tts.saveTtsProgress(notify = false)
-            } else if (activeChapter != null) {
+            } else if (ch != null) {
                 val currentParagraphIndex = currentReadingParagraph()
-                if (latestCurrentChapterId != activeChapter.id) {
-                    // Chapter switched (e.g., TTS or user moved chapters): never overwrite active chapter!
-                    viewModel.progress.saveChapterParagraphOnly(bookId, activeChapter.id, currentParagraphIndex)
+                if (latestCurrentChapterId != ch.id) {
+                    // Chapter switched by user: only remember paragraph of the old chapter, never overwrite active chapter!
+                    viewModel.progress.saveChapterParagraphOnly(bookId, ch.id, currentParagraphIndex)
                 } else {
-                    val lines = activeChapter.content.split("\n\n", "\n").filter { it.isNotBlank() }
+                    val lines = ch.content.split("\n\n", "\n").filter { it.isNotBlank() }
                     val currentParaText = lines.getOrNull(currentParagraphIndex) ?: ""
                     viewModel.progress.autoSaveProgressAndBookmark(
                         bookId = bookId,
-                        chapterId = activeChapter.id,
+                        chapterId = ch.id,
                         paragraphIndex = currentParagraphIndex,
                         paragraphText = currentParaText
                     )
                 }
                 val durationSec = ((System.currentTimeMillis() - sessionStartTime) / 1000).coerceIn(5L, 1800L)
                 if (viewModel.settings.enableReadingStats && durationSec >= 5) {
-                    val lines = activeChapter.content.split("\n\n", "\n").filter { it.isNotBlank() }
+                    val lines = ch.content.split("\n\n", "\n").filter { it.isNotBlank() }
                     val newlyReadWords = if (currentParagraphIndex > lastLoggedParagraphIndex && lines.isNotEmpty()) {
                         val end = minOf(currentParagraphIndex + 1, lines.size)
                         val start = lastLoggedParagraphIndex.coerceIn(0, end)
@@ -365,10 +404,10 @@ fun ReaderScreen(
                         lines.getOrNull(currentParagraphIndex)?.split("\\s+".toRegex())?.size ?: 30
                     }.coerceIn(10, 8000)
                     lastLoggedParagraphIndex = currentParagraphIndex
-                    viewModel.stats.recordReadingSession(bookId, activeChapter.id, durationSec, newlyReadWords)
+                    viewModel.stats.recordReadingSession(bookId, ch.id, durationSec, newlyReadWords)
                 }
             }
-            if (viewModel.cloudSync.isEnabled && latestCurrentChapterId == activeChapter?.id) {
+            if (viewModel.cloudSync.isEnabled && latestCurrentChapterId == ch?.id) {
                 val container = com.example.NovelHoarderApp.getContainer(context.applicationContext as android.app.Application)
                 container.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     runCatching { container.cloudSync.syncNow() }
@@ -441,8 +480,8 @@ fun ReaderScreen(
                 context = context,
                 isDrawerOpen = isExpandedScreen || drawerState.isOpen || drawerState.targetValue == DrawerValue.Open,
                 onSelectChapter = { chId ->
+                    navigateToChapter(chId)
                     scope.launch {
-                        currentChapterId = chId
                         drawerState.close()
                     }
                 },
@@ -495,7 +534,7 @@ fun ReaderScreen(
                     viewModel = viewModel,
                     barBgColor = barBgColor,
                     barContentColor = barContentColor,
-                    onSelectChapter = { chId -> currentChapterId = chId },
+                    onSelectChapter = { chId -> navigateToChapter(chId) },
                     estimatedMinutesLeft = estimatedMinutesLeft
                 )
             }
@@ -526,7 +565,7 @@ fun ReaderScreen(
                             fontFamily = selectedFontFamily,
                             textColor = readerTextColor,
                             onToggleControls = { showControls = !showControls },
-                            onSelectChapter = { chId -> currentChapterId = chId }
+                            onSelectChapter = { chId -> navigateToChapter(chId) }
                         )
                     }
                 } else {
@@ -547,7 +586,7 @@ fun ReaderScreen(
                         onToggleControls = { showControls = !showControls },
                         onOpenFindReplace = { showFindReplaceDialog = true },
                         onOpenRsvp = { showRsvpModal = true },
-                        onSelectChapter = { chId -> currentChapterId = chId },
+                        onSelectChapter = { chId -> navigateToChapter(chId) },
                         onParagraphLongClick = { idx, text ->
                             selectedParaIndexForBookmark = idx
                             selectedParaTextForBookmark = text
@@ -607,18 +646,8 @@ fun ReaderScreen(
                             }
                             Button(
                                 onClick = {
-                                    val targetChapterId = activeOffer.chapterId
-                                    val targetPara = activeOffer.paragraphIndex.coerceAtLeast(0)
                                     viewModel.cloudSync.dismissHandoff()
-                                    viewModel.progress.saveReadingProgress(bookId, targetChapterId, targetPara)
-                                    pendingJumpParagraph = targetPara
-                                    if (currentChapterId == targetChapterId) {
-                                        scope.launch {
-                                            lazyListState.scrollToItem(targetPara + READER_HEADER_ITEMS)
-                                        }
-                                    } else {
-                                        currentChapterId = targetChapterId
-                                    }
+                                    navigateToChapter(activeOffer.chapterId, activeOffer.paragraphIndex.coerceAtLeast(0))
                                 },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
@@ -648,7 +677,7 @@ fun ReaderScreen(
     }
 
     // Tablets / unfolded foldables: keep the chapter list open beside the text.
-    if (com.example.ui.theme.rememberScreenSize() == com.example.ui.theme.ScreenSize.Expanded) {
+    if (isExpandedScreen) {
         PermanentNavigationDrawer(drawerContent = readerDrawer) { readerBody() }
     } else {
         ModalNavigationDrawer(
@@ -672,8 +701,7 @@ fun ReaderScreen(
             onJump = { spot ->
                 showListeningHistory = false
                 if (spot.bookId == bookId) {
-                    currentChapterId = spot.chapterId
-                    scope.launch { lazyListState.scrollToItem(spot.paragraphIndex + READER_HEADER_ITEMS) }
+                    navigateToChapter(spot.chapterId, spot.paragraphIndex)
                 }
                 viewModel.tts.jumpToSpot(spot)
             },
@@ -735,15 +763,7 @@ fun ReaderScreen(
             viewModel = viewModel,
             context = context,
             onJumpToChapter = { targetChapterId, targetPara ->
-                val cleanPara = targetPara.coerceAtLeast(0)
-                pendingJumpParagraph = cleanPara
-                if (currentChapterId == targetChapterId) {
-                    scope.launch {
-                        lazyListState.scrollToItem(cleanPara + READER_HEADER_ITEMS)
-                    }
-                } else {
-                    currentChapterId = targetChapterId
-                }
+                navigateToChapter(targetChapterId, targetPara)
             },
             onDismiss = { showTermTrackerDialog = false }
         )
@@ -948,4 +968,35 @@ private fun PreviouslyOnCard(
             Text(shown, style = MaterialTheme.typography.bodyMedium)
         }
     }
+}
+
+/**
+ * Resolves which chapter should be shown when returning to the reader after a genuine
+ * ON_PAUSE/ON_STOP -> ON_RESUME cycle.
+ *
+ * - If TTS is actively playing this book, always follow the playing chapter (handles background
+ *   listening advancing chapters while the screen was off).
+ * - Otherwise, only switch to [savedChapterId] if progress was actually updated *after* the
+ *   reader went to the background (e.g., background TTS finished a chapter or sync updated it).
+ *   Never reverts a chapter the user chose in the foreground.
+ */
+internal fun resolveChapterOnResume(
+    currentChapterId: String,
+    ttsPlayingChapterId: String?,
+    savedChapterId: String?,
+    progressUpdatedAtMs: Long,
+    backgroundedAtMs: Long,
+    knownChapterIds: Set<String>
+): String? {
+    if (!ttsPlayingChapterId.isNullOrBlank()) {
+        return ttsPlayingChapterId
+    }
+    if (!savedChapterId.isNullOrBlank() &&
+        savedChapterId != currentChapterId &&
+        progressUpdatedAtMs > backgroundedAtMs &&
+        savedChapterId in knownChapterIds
+    ) {
+        return savedChapterId
+    }
+    return null
 }

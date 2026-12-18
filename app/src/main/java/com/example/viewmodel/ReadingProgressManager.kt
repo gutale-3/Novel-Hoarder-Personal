@@ -183,6 +183,10 @@ class ReadingProgressManager(
         return if (id.isNullOrBlank()) null else id
     }
 
+    fun getProgressUpdatedAt(bookId: String): Long {
+        return prefs.getLong("progress_at_$bookId", 0L)
+    }
+
     fun saveChapterParagraphOnly(bookId: String, chapterId: String, paragraphIndex: Int) {
         prefs.edit()
             .putInt("progress_para_${bookId}_${chapterId}", paragraphIndex.coerceAtLeast(0))
