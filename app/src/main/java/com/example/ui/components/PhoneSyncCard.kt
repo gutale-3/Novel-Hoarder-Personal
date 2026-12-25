@@ -140,7 +140,11 @@ fun PhoneSyncCard() {
                         onDismissRequest = { confirmCloudDelete = false },
                         title = { Text("Delete cloud sync data?") },
                         text = {
-                            Text("This removes your encrypted copy from the sync server and signs out on this phone. Novels saved on this phone are NOT deleted.")
+                            Text(
+                                "This removes your encrypted copy from the sync server and signs out on this phone. " +
+                                    "Novels saved on this phone are NOT deleted.\n\n" +
+                                    "Important: Turn off sync on any other phone first — otherwise its next sync will upload its library back to the server."
+                            )
                         },
                         confirmButton = {
                             TextButton(

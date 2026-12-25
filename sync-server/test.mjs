@@ -3,6 +3,8 @@ import worker from "./worker.js";
 import assert from "node:assert";
 const kv = new Map();
 const env = {
+  MAX_SPACE_BYTES: 100,
+  MAX_SPACE_KEYS: 2,
   SYNC: {
     get: async (k) => kv.get(k) ?? null,
     put: async (k, v) => void kv.set(k, v),
@@ -30,7 +32,11 @@ assert.equal((await req("GET", "manifest.json", bad)).status, 403);
 assert.equal((await req("PUT", "manifest.json", bad, "evil")).status, 403);
 assert.equal((await req("GET", "manifest.json", "")).status, 401);
 assert.equal((await req("PUT", "__auth", good, "x")).status, 400);
-// Authenticated cloud deletion wipes the space, wrong token rejected
+// Per-space byte & key quota enforcement
+assert.equal((await req("PUT", "book_1.json", good, "x".repeat(95))).status, 413);
+assert.equal((await req("PUT", "book_1.json", good, "ok")).status, 204);
+assert.equal((await req("PUT", "book_2.json", good, "third-key")).status, 413);
+// Authenticated cloud deletion wipes the space + quota, wrong token rejected
 assert.equal((await req("DELETE", null, bad)).status, 403);
 assert.equal((await req("DELETE", null, good)).status, 204);
 assert.equal((await req("GET", "manifest.json", good)).status, 404);

@@ -53,9 +53,9 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
         }
         try {
             when (c.responseCode) {
-                in 200..299, 404 -> {}
+                in 200..299 -> {}
                 403 -> throw WrongPasswordException()
-                405 -> throw java.io.IOException("Sync server needs to be updated to support cloud deletion")
+                404, 405 -> throw java.io.IOException("Sync server does not support cloud deletion yet — update and deploy sync-server first")
                 else -> throw java.io.IOException("Sync service answered ${c.responseCode}")
             }
         } finally { c.disconnect() }

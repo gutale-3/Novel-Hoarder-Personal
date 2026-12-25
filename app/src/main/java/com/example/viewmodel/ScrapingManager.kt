@@ -860,10 +860,16 @@ class ScrapingManager(
         bookName: String,
         specificChapters: List<MissingChapter>? = null
     ) {
-        val scraper = SourceManager.getSourceForUrl(url, pluginManager)
+        val secureUrl = if (url.trim().startsWith("http://", ignoreCase = true)) {
+            addLog("Unencrypted http:// links are blocked for security — automatically switching to https://.")
+            "https://" + url.trim().substring(7)
+        } else {
+            url.trim()
+        }
+        val scraper = SourceManager.getSourceForUrl(secureUrl, pluginManager)
         addLog("Using source: ${scraper.sourceName}")
-        val bookId = scraper.parseBookId(url) ?: "novel_${System.currentTimeMillis()}"
-        val bookUrl = canonicalBookUrl(url, scraper)
+        val bookId = scraper.parseBookId(secureUrl) ?: "novel_${System.currentTimeMillis()}"
+        val bookUrl = canonicalBookUrl(secureUrl, scraper)
 
         addLog("Initializing scraping WebView on Main thread...")
         var webView = createFreshWebView()

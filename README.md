@@ -11,12 +11,15 @@ Inkvault is an offline-first Android web-novel reader, downloader, and Android T
 
 ## Building & Testing
 
+Requires Android SDK and Gradle 9.x (or Android Studio).
+
 ```bash
 # Run Android unit tests
-./gradlew :app:testDebugUnitTest
+gradle :app:testDebugUnitTest
 
 # Test the Cloudflare Worker sync service
 node sync-server/test.mjs
 ```
 
 Releases are built, tested, R8-shrunk, and signed automatically via GitHub Actions on pushes to `main`.
+To deploy sync-server updates to Cloudflare Workers, run `./sync-server/deploy.sh`.

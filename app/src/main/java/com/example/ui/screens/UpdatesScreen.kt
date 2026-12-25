@@ -119,13 +119,44 @@ fun UpdatesScreen(
                         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 )
             }
+            var deniedOnce by remember { mutableStateOf(false) }
+            val openAppNotificationSettings: () -> Unit = {
+                val intent = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { context.startActivity(intent) }.onFailure {
+                    Toast.makeText(context, "Open system Settings -> Apps -> Inkvault -> Notifications", Toast.LENGTH_LONG).show()
+                }
+            }
             val notifPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
                 contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
             ) { granted ->
                 hasNotifPermission = granted
                 if (!granted) {
-                    Toast.makeText(context, "Notifications are blocked in system settings", Toast.LENGTH_SHORT).show()
+                    val activity = context as? android.app.Activity
+                    val permanentlyBlocked = activity != null &&
+                        !androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(
+                            activity, android.Manifest.permission.POST_NOTIFICATIONS
+                        )
+                    if (permanentlyBlocked || deniedOnce) {
+                        openAppNotificationSettings()
+                    }
+                    deniedOnce = true
                 }
+            }
+            // Refresh permission state when returning from system Settings.
+            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && needsNotifPermission) {
+                        hasNotifPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+                            context, android.Manifest.permission.POST_NOTIFICATIONS
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
             }
             LaunchedEffect(showNotifications) { if (!showNotifications) alertsOn = nPrefs.newChapters }
             Row(
@@ -150,7 +181,8 @@ fun UpdatesScreen(
                         alertsOn = enabled
                         nPrefs.newChapters = enabled
                         if (enabled && needsNotifPermission && !hasNotifPermission) {
-                            notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            if (deniedOnce) openAppNotificationSettings()
+                            else notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }
                 )
@@ -167,15 +199,19 @@ fun UpdatesScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            "Allow notifications so Inkvault can alert you when new chapters arrive.",
+                            if (deniedOnce) "Notifications are blocked in Android Settings. Tap Settings to enable them."
+                            else "Allow notifications so Inkvault can alert you when new chapters arrive.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.weight(1f)
                         )
                         FilledTonalButton(
-                            onClick = { notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+                            onClick = {
+                                if (deniedOnce) openAppNotificationSettings()
+                                else notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            }
                         ) {
-                            Text("Allow")
+                            Text(if (deniedOnce) "Settings" else "Allow")
                         }
                     }
                 }

@@ -143,15 +143,19 @@ class SettingsManager(val application: Application) {
     var enableSourceMigration by mutableStateOf(true)
 
     init {
-        val themeName = prefs.getString("selected_theme", AppTheme.CLASSIC_LIGHT.name)
-        currentTheme = AppTheme.valueOf(themeName ?: AppTheme.CLASSIC_LIGHT.name)
-        readerFontSize = prefs.getInt("reader_font_size", 18)
-        readerFontFamily = prefs.getString("reader_font_family", "serif") ?: "serif"
-        defaultUserAgent = prefs.getString("user_agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36") ?: ""
-
         if (prefs.contains("gemini_api_key") || prefs.contains("active_ai_provider")) {
             prefs.edit().remove("gemini_api_key").remove("active_ai_provider").apply()
         }
+        reloadFromPrefs()
+    }
+
+    fun reloadFromPrefs() {
+        val themeName = prefs.getString("selected_theme", AppTheme.CLASSIC_LIGHT.name)
+        currentTheme = runCatching { AppTheme.valueOf(themeName ?: AppTheme.CLASSIC_LIGHT.name) }
+            .getOrDefault(AppTheme.CLASSIC_LIGHT)
+        readerFontSize = prefs.getInt("reader_font_size", 18)
+        readerFontFamily = prefs.getString("reader_font_family", "serif") ?: "serif"
+        defaultUserAgent = prefs.getString("user_agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36") ?: ""
 
         autoDownloadNextEnabled = prefs.getBoolean("auto_download_next", true)
         requestDelayMs = prefs.getInt("request_delay_ms", 3000)
@@ -615,11 +619,11 @@ class SettingsManager(val application: Application) {
     }
 
     suspend fun exportLibraryMetadataJson(repository: NovelRepository): String = withContext(Dispatchers.IO) {
-        com.example.util.BackupRestoreManager.generateBackupMetadataJson(repository)
+        com.example.util.BackupRestoreManager.generateBackupMetadataJson(repository, context = application)
     }
 
     suspend fun importLibraryMetadataJson(repository: NovelRepository, jsonStr: String): Int = withContext(Dispatchers.IO) {
-        com.example.util.BackupRestoreManager.importJsonString(repository, jsonStr)
+        com.example.util.BackupRestoreManager.importJsonString(repository, jsonStr, context = application)
     }
 
     // --- Table of Contents Subdivision Per-Book and Global API ---

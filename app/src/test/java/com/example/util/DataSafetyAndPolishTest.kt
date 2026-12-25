@@ -547,4 +547,109 @@ class DataSafetyAndPolishTest {
         @Suppress("DEPRECATION")
         assertFalse(client.shouldOverrideUrlLoading(null, "https://wtr-lab.com/en/novel/123"))
     }
+
+    @Test
+    fun cloudStoreDeleteSpaceFailsOn404InsteadOfReportingSuccess() {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val msg = "not found".toByteArray()
+            ex.sendResponseHeaders(404, msg.size.toLong())
+            ex.responseBody.use { it.write(msg) }
+        }
+        server.start()
+        try {
+            val crypto = com.example.data.sync.SyncCrypto.fromPassword("test-strong-pass-123")
+            val store = com.example.data.sync.CloudStore("http://127.0.0.1:${server.address.port}", crypto)
+            var threw = false
+            try {
+                store.deleteSpace()
+            } catch (e: java.io.IOException) {
+                threw = true
+            }
+            assertTrue("HTTP 404 from an old sync server must fail, never report deletion success", threw)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun signOutClearsCloudTextBundleCachesSoChaptersReUpload() {
+        val syncPrefs = context.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE)
+        syncPrefs.edit()
+            .putString("tpush_cloud_b1", """{"n":1,"s":["abc"]}""")
+            .putString("tpull_cloud_b1", """{"n":1,"s":["def"]}""")
+            .putString("rtext_cloud_b1", """{"n":1,"s":["ghi"]}""")
+            .putString("pulled_stamps_cloud", """{"b1":"xyz"}""")
+            .commit()
+
+        val sync = CloudSync(context, repoA)
+        sync.signOut()
+
+        assertFalse(syncPrefs.contains("tpush_cloud_b1"))
+        assertFalse(syncPrefs.contains("tpull_cloud_b1"))
+        assertFalse(syncPrefs.contains("rtext_cloud_b1"))
+        assertFalse(syncPrefs.contains("pulled_stamps_cloud"))
+    }
+
+    @Test
+    fun backupRestoreKeepsRestoredBookmarksTextRulesAndPronunciationAfterSync() = runBlocking {
+        val book = BookEntity("b1", "https://site/b1", "Novel One", "Author", "", null, null, null, 1)
+        repoA.insertBook(book)
+        repoA.insertBookmark(BookmarkEntity("bm_keep", "b1", "b1_1", 5, "Great line", "Saved", timestamp = 1000L))
+        val ruleId = repoA.insertReplacementRule(
+            TextReplacementRuleEntity(
+                bookId = "b1", pattern = "Cultivator", replacement = "Sage",
+                isRegex = false, isCaseSensitive = false, isEnabled = true, createdAt = 1000L
+            )
+        )
+        PronunciationRules.save(context, "b1", emptyList())
+        PronunciationRules.saveDeletedMap(context, org.json.JSONObject())
+        PronunciationRules.addOrUpdate(context, "b1", PronunciationRules.Rule("Qi", "Chee", true, updatedAt = 1000L))
+
+        val backupFile = BackupRestoreManager.createLocalAutoBackup(context, repoA).getOrThrow()
+
+        // Delete all 3 items and record sync tombstones
+        val syncA = CloudSync(context, repoA)
+        delay(5)
+        repoA.deleteBookmark("bm_keep")
+        syncA.recordBookmarkRemoval("bm_keep")
+        val rule = repoA.getAllReplacementRules().first { it.id == ruleId }
+        repoA.deleteReplacementRule(rule)
+        syncA.recordTextRuleRemoval(rule.bookId, rule.pattern, rule.replacement, rule.isRegex)
+        PronunciationRules.remove(context, "b1", "Qi")
+        val deletedSnapshot = syncA.snapshot()
+
+        // Restore from backup and then sync against the deleted snapshot
+        delay(5)
+        BackupRestoreManager.restoreFullBackupZip(context, repoA, Uri.fromFile(backupFile)).getOrThrow()
+        syncA.merge(deletedSnapshot)
+
+        assertTrue("Restored bookmark must survive next sync", repoA.getAllBookmarks().any { it.id == "bm_keep" })
+        assertTrue("Restored text rule must survive next sync", repoA.getAllReplacementRules().any { it.pattern == "Cultivator" && it.replacement == "Sage" })
+        assertTrue("Restored pronunciation rule must survive next sync", PronunciationRules.load(context, "b1").any { it.written == "Qi" && it.spoken == "Chee" })
+    }
+
+    @Test
+    fun metadataJsonExportIncludesSettingsAndReloadsLiveWithoutRestart() = runBlocking {
+        val book = BookEntity("b1", "https://site/b1", "Novel One", "Author", "", null, null, null, 1)
+        repoA.insertBook(book)
+        val container = com.example.NovelHoarderApp.getContainer(app)
+        val settings = container.settings
+        settings.updateReaderPageTurnMode(true)
+        settings.updateReaderParagraphSpacing(24)
+        settings.updateAutoDownloadNextEnabled(false)
+
+        val json = settings.exportLibraryMetadataJson(repoA)
+
+        // Flip settings locally to opposite values
+        settings.updateReaderPageTurnMode(false)
+        settings.updateReaderParagraphSpacing(8)
+        settings.updateAutoDownloadNextEnabled(true)
+
+        // Importing metadata JSON must restore AND reload live settings immediately!
+        settings.importLibraryMetadataJson(repoB, json)
+        assertTrue(settings.readerPageTurnMode)
+        assertEquals(24, settings.readerParagraphSpacing)
+        assertFalse(settings.autoDownloadNextEnabled)
+    }
 }

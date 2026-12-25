@@ -353,7 +353,14 @@ fun ReaderScreen(
                     if (!alreadyPaused) {
                         val durationSec = ((now - sessionStartTime) / 1000L).coerceAtMost(1800L)
                         if (viewModel.settings.enableReadingStats && durationSec >= 5L) {
-                            val wordsInSession = lines.take(currentParagraphIndex + 1).sumOf { it.split("\\s+".toRegex()).size }.coerceAtLeast(10)
+                            val wordsInSession = if (currentParagraphIndex > lastLoggedParagraphIndex && lines.isNotEmpty()) {
+                                val end = minOf(currentParagraphIndex + 1, lines.size)
+                                val start = lastLoggedParagraphIndex.coerceIn(0, end)
+                                lines.subList(start, end).sumOf { it.split("\\s+".toRegex()).size }
+                            } else {
+                                lines.getOrNull(currentParagraphIndex)?.split("\\s+".toRegex())?.size ?: 10
+                            }.coerceIn(10, 8000)
+                            lastLoggedParagraphIndex = maxOf(lastLoggedParagraphIndex, currentParagraphIndex)
                             viewModel.stats.recordReadingSession(bookId, ch.id, durationSec, wordsInSession)
                         }
                     }
@@ -377,7 +384,7 @@ fun ReaderScreen(
     DisposableEffect(activeChapter?.id) {
         val ch = activeChapter
         sessionStartTime = System.currentTimeMillis()
-        lastLoggedParagraphIndex = 0
+        lastLoggedParagraphIndex = ch?.let { viewModel.progress.getSavedParagraphIndex(bookId, it.id).coerceAtLeast(0) } ?: 0
         onDispose {
             val isTtsPlayingForBook = viewModel.ttsPlayingBook?.id == bookId &&
                 viewModel.ttsPlayingChapter != null &&

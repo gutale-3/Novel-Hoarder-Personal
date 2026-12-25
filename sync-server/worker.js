@@ -7,13 +7,15 @@
  *
  *   GET    /v1/<space>/<name>   -> the blob, or 404
  *   PUT    /v1/<space>/<name>   -> stores the blob
- *   DELETE /v1/<space>          -> deletes all blobs + auth for this space
+ *   DELETE /v1/<space>          -> deletes all blobs + auth + quota for this space
  *
  * Every request carries X-Sync-Token (also derived from the password). The first write to a
  * space records a hash of it; afterwards only requests with the same token are accepted.
- * Per-IP rate limiting and per-space blob limits guard KV quota against abuse.
+ * Enforces per-IP rate limiting (240 req/min) AND per-space storage quotas (100 MB, 500 blobs).
  */
 const MAX_BYTES = 5 * 1024 * 1024;
+const MAX_SPACE_BYTES = 100 * 1024 * 1024;
+const MAX_SPACE_KEYS = 500;
 const MAX_REQUESTS_PER_MINUTE = 240;
 const RATE_WINDOW_MS = 60_000;
 const ITEM_PATH = /^\/v1\/([0-9a-f]{32})\/([A-Za-z0-9._-]{1,100})$/;
@@ -41,6 +43,17 @@ function checkRateLimit(request, now = Date.now()) {
 async function sha256Hex(text) {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function readQuota(env, space) {
+  const raw = await env.SYNC.get(`${space}/__quota`);
+  if (!raw) return { files: {} };
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed.files === "object" ? parsed : { files: {} };
+  } catch {
+    return { files: {} };
+  }
 }
 
 export default {
@@ -76,6 +89,7 @@ export default {
         } while (cursor);
       } else if (typeof env.SYNC.delete === "function") {
         await env.SYNC.delete(authKey);
+        await env.SYNC.delete(`${space}/__quota`);
       }
       return new Response(null, { status: 204 });
     }
@@ -99,9 +113,22 @@ export default {
     if (request.method === "PUT") {
       if (stored && stored !== tokenHash) return new Response("wrong password", { status: 403 });
       const body = await request.text();
-      if (body.length > MAX_BYTES) return new Response("too large", { status: 413 });
+      const maxBlob = env.MAX_BYTES ?? MAX_BYTES;
+      const maxSpaceBytes = env.MAX_SPACE_BYTES ?? MAX_SPACE_BYTES;
+      const maxSpaceKeys = env.MAX_SPACE_KEYS ?? MAX_SPACE_KEYS;
+      if (body.length > maxBlob) return new Response("too large", { status: 413 });
+
+      const quota = await readQuota(env, space);
+      const nextFiles = { ...quota.files, [name]: body.length };
+      const keyCount = Object.keys(nextFiles).length;
+      const totalBytes = Object.values(nextFiles).reduce((a, b) => a + b, 0);
+      if (keyCount > maxSpaceKeys || totalBytes > maxSpaceBytes) {
+        return new Response("space storage quota exceeded", { status: 413 });
+      }
+
       if (!stored) await env.SYNC.put(authKey, tokenHash);
       await env.SYNC.put(`${space}/${name}`, body);
+      await env.SYNC.put(`${space}/__quota`, JSON.stringify({ files: nextFiles }));
       return new Response(null, { status: 204 });
     }
 

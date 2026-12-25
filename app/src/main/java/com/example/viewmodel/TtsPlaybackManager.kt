@@ -196,17 +196,7 @@ class TtsPlaybackManager(
     }
 
     init {
-        focusModeEnabled = prefs.getBoolean("focus_mode", false)
-        ttsAutoScrollEnabled = prefs.getBoolean("tts_auto_scroll", true)
-        ttsPitch = prefs.getFloat("tts_pitch", 1.0f)
-        ttsSpeed = prefs.getFloat("tts_speed", 1.0f)
-
-        val savedVoice = prefs.getString("tts_selected_voice", "") ?: ""
-        selectedVoiceId = if (savedVoice.isNotBlank() && !isLegacyRemovedVoice(savedVoice)) {
-            savedVoice
-        } else {
-            "default_system"
-        }
+        reloadFromPrefs()
 
         TtsListeningHistory.load(application)
         AudioQueueManager.load(application)
@@ -217,6 +207,21 @@ class TtsPlaybackManager(
         coroutineScope.launch(Dispatchers.IO) {
             cleanUpLegacyNeuralFiles()
             initTts()
+        }
+    }
+
+    fun reloadFromPrefs() {
+        focusModeEnabled = prefs.getBoolean("focus_mode", false)
+        ttsAutoScrollEnabled = prefs.getBoolean("tts_auto_scroll", true)
+        ttsPitch = prefs.getFloat("tts_pitch", 1.0f)
+        ttsSpeed = prefs.getFloat("tts_speed", 1.0f)
+        sleepTimerMinutes = prefs.getInt("tts_sleep_timer_minutes", 0)
+        sleepTimerFadeOutEnabled = prefs.getBoolean("tts_sleep_timer_fade_out", true)
+        val savedVoice = prefs.getString("tts_selected_voice", "") ?: ""
+        selectedVoiceId = if (savedVoice.isNotBlank() && !isLegacyRemovedVoice(savedVoice)) {
+            savedVoice
+        } else {
+            "default_system"
         }
     }
 

@@ -104,15 +104,39 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
     /**
      * Turns on cloud sync with [password] (the same on every phone) and syncs right away.
-     * A new password means a different mailbox, so what this phone had pulled is forgotten.
+     * A new password means a different mailbox, so all cached manifest & chapter-text stamps are cleared.
      */
     suspend fun setPassword(password: String): Result<Summary> {
         val crypto = withContext(Dispatchers.Default) { SyncCrypto.fromPassword(password) }
-        syncPrefs.edit().putString(KEY_CLOUD, crypto.export()).remove(KEY_PULLED + "_cloud").apply()
+        syncPrefs.edit().apply {
+            clearCloudSyncCache(this)
+            putString(KEY_CLOUD, crypto.export())
+        }.apply()
         return syncNow()
     }
 
-    fun signOut() = syncPrefs.edit().remove(KEY_CLOUD).remove(KEY_PULLED + "_cloud").apply()
+    fun signOut() {
+        syncPrefs.edit().apply {
+            remove(KEY_CLOUD)
+            clearCloudSyncCache(this)
+        }.apply()
+    }
+
+    private fun clearCloudSyncCache(editor: android.content.SharedPreferences.Editor) {
+        editor.remove(KEY_PULLED + "_cloud")
+            .remove(KEY_TEXT_RUNNING)
+            .remove(KEY_TEXT_MSG)
+            .remove(KEY_TEXT_ERROR)
+            .remove(KEY_TEXT_LAST)
+        for (key in syncPrefs.all.keys) {
+            if (key.startsWith("tpush_cloud_") ||
+                key.startsWith("tpull_cloud_") ||
+                key.startsWith("rtext_cloud_")
+            ) {
+                editor.remove(key)
+            }
+        }
+    }
 
     /** Where the novels' sync files live: the cloud mailbox when a password is set, else the folder. */
     private interface Store {
@@ -188,7 +212,10 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         syncPrefs.edit().putString(KEY_DELETED_BOOKMARKS, set.toString()).apply()
     }
 
-    /** Clears a bookmark tombstone if the same bookmark ID is created again. */
+    fun bookmarkDeletedAt(bookmarkId: String): Long =
+        deletedBookmarks().optLong(bookmarkId, 0L)
+
+    /** Clears a bookmark tombstone if the same bookmark ID is created again or restored from backup. */
     fun clearBookmarkRemoval(bookmarkId: String) {
         if (bookmarkId.isBlank()) return
         val set = deletedBookmarks()
@@ -206,7 +233,10 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         syncPrefs.edit().putString(KEY_DELETED_TEXT_RULES, set.toString()).apply()
     }
 
-    /** Clears a text rule tombstone if the user explicitly re-creates the same rule. */
+    fun textRuleDeletedAt(bookId: String?, pattern: String, replacement: String, isRegex: Boolean): Long =
+        deletedTextRules().optLong(textRuleKey(bookId, pattern, replacement, isRegex), 0L)
+
+    /** Clears a text rule tombstone if the user explicitly re-creates the same rule or restores from backup. */
     fun clearTextRuleRemoval(bookId: String?, pattern: String, replacement: String, isRegex: Boolean) {
         if (pattern.isBlank()) return
         val key = textRuleKey(bookId, pattern, replacement, isRegex)

@@ -571,7 +571,17 @@ object BackupRestoreManager {
         val known = HashMap<String, Boolean>()
         suspend fun ok(id: String) = known.getOrPut(id) { repository.getBook(id) != null }
 
-        bookmarksList.filter { ok(it.bookId) }.takeIf { it.isNotEmpty() }?.let { repository.insertBookmarks(it) }
+        val sync = context?.let { com.example.data.sync.CloudSync(it, repository) }
+        val restoreNow = System.currentTimeMillis()
+
+        val validBookmarks = bookmarksList.filter { ok(it.bookId) }.map { bm ->
+            if (sync != null) {
+                val delAt = sync.bookmarkDeletedAt(bm.id)
+                sync.clearBookmarkRemoval(bm.id)
+                if (delAt >= bm.timestamp && delAt > 0L) bm.copy(timestamp = maxOf(restoreNow, delAt + 1)) else bm
+            } else bm
+        }
+        validBookmarks.takeIf { it.isNotEmpty() }?.let { repository.insertBookmarks(it) }
 
         // Restoring the same backup twice must not double glossaries, stats or text rules.
         val haveGloss = repository.getAllGlossaries().map { it.bookId to it.originalText }.toSet()
@@ -582,17 +592,22 @@ object BackupRestoreManager {
         sessionsList.filter { Triple(it.bookId, it.chapterId, it.timestamp) !in haveSessions }
             .takeIf { it.isNotEmpty() }?.let { repository.insertReadingSessions(it) }
         val haveRules = repository.getAllReplacementRules().map { Triple(it.bookId, it.pattern, it.replacement) }.toSet()
-        rulesList.filter { Triple(it.bookId, it.pattern, it.replacement) !in haveRules }
-            .takeIf { it.isNotEmpty() }?.let { repository.insertReplacementRules(it) }
+        val rulesToInsert = rulesList.filter { Triple(it.bookId, it.pattern, it.replacement) !in haveRules }.map { rule ->
+            if (sync != null) {
+                val delAt = sync.textRuleDeletedAt(rule.bookId, rule.pattern, rule.replacement, rule.isRegex)
+                sync.clearTextRuleRemoval(rule.bookId, rule.pattern, rule.replacement, rule.isRegex)
+                if (delAt >= rule.createdAt && delAt > 0L) rule.copy(createdAt = maxOf(restoreNow, delAt + 1)) else rule
+            } else rule
+        }
+        rulesToInsert.takeIf { it.isNotEmpty() }?.let { repository.insertReplacementRules(it) }
 
         // Restore exact reading positions, TTS presets, pronunciation rules, Up Next queue, settings, and custom plugins.
         if (context != null) {
             // If any restored active novel had a local Trash tombstone in CloudSync, clear it so
             // the next sync does not move the restored novel back into Trash.
-            val sync = com.example.data.sync.CloudSync(context, repository)
             for (b in booksList) {
                 if (!b.isDeleted) {
-                    sync.clearRemoval(b.id)
+                    sync?.clearRemoval(b.id)
                 }
             }
             restoreExtrasFromJson(context, root)
@@ -752,7 +767,9 @@ object BackupRestoreManager {
         }
         editor.apply()
 
-        // Spoken pronunciation rules (additive merge)
+        // Spoken pronunciation rules (clear any tombstone and bump updatedAt if previously deleted so sync keeps them)
+        val pronDeleted = PronunciationRules.deletedMap(context)
+        val pronRestoreNow = System.currentTimeMillis()
         root.optJSONObject("pronunciationRules")?.let { pron ->
             fun mergeArr(bookId: String?, arr: JSONArray?) {
                 if (arr == null) return
@@ -761,10 +778,13 @@ object BackupRestoreManager {
                     val o = arr.optJSONObject(i) ?: continue
                     val w = o.optString("w").trim()
                     if (w.isNotEmpty() && existing.add(w.lowercase())) {
+                        val delAt = pronDeleted.optLong(PronunciationRules.ruleKey(bookId, w), 0L)
+                        val backupAt = o.optLong("at", 0L)
+                        val restoredAt = if (delAt > 0L) maxOf(pronRestoreNow, delAt + 1) else backupAt
                         PronunciationRules.addOrUpdate(
                             context,
                             bookId,
-                            PronunciationRules.Rule(w, o.optString("s").trim(), o.optBoolean("ww", true), o.optLong("at", 0L))
+                            PronunciationRules.Rule(w, o.optString("s").trim(), o.optBoolean("ww", true), restoredAt)
                         )
                     }
                 }
@@ -795,6 +815,17 @@ object BackupRestoreManager {
                 if (content.isNotBlank()) {
                     runCatching { File(pluginDir, safeName).writeText(content, Charsets.UTF_8) }
                 }
+            }
+        }
+
+        // Refresh in-memory SettingsManager and TtsPlaybackManager immediately so restored settings
+        // appear right away without needing an app restart.
+        runCatching {
+            val app = context.applicationContext as? android.app.Application
+            if (app != null) {
+                val container = com.example.NovelHoarderApp.getContainer(app)
+                container.settings.reloadFromPrefs()
+                container.tts.reloadFromPrefs()
             }
         }
     }
