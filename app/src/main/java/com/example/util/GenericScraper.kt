@@ -294,7 +294,7 @@ object GenericScraper : NovelSource {
                         return true
                     }
                 }
-                webView.loadUrl(url)
+                webView.loadUrl(SecureUrls.toFetchUrl(url))
             }
         }
     }

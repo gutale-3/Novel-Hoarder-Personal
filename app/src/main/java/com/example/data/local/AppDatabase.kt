@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TextReplacementRuleEntity::class,
         ChapterHistoryEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = true
 )
 /**
@@ -189,6 +189,17 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "chapters", "contentLength", "INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE `chapters` SET `contentLength` = length(`content`) WHERE `content` != ''")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_chapters_bookId_isDeleted_isArchived_isRead_chapterNumber_contentLength` " +
+                    "ON `chapters` (`bookId`, `isDeleted`, `isArchived`, `isRead`, `chapterNumber`, `contentLength`)"
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -206,7 +217,8 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_7_8,
                     MIGRATION_8_9,
                     MIGRATION_9_10,
-                    MIGRATION_10_11
+                    MIGRATION_10_11,
+                    MIGRATION_11_12
                 )
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()

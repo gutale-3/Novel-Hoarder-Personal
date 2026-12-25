@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -208,14 +209,15 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    AppTheme.values().take(4).forEach { theme ->
+                    AppTheme.entries.forEach { theme ->
                         FilterChip(
                             selected = settingsManager.currentTheme == theme,
                             onClick = { settingsManager.updateTheme(theme) },
-                            label = { Text(theme.name.replace("_", " "), maxLines = 1, softWrap = false) }
+                            label = { Text(theme.displayName, maxLines = 1, softWrap = false) }
                         )
                     }
                 }
@@ -226,14 +228,21 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf("follow_app", "light", "sepia", "dark", "oled").forEach { theme ->
+                    listOf(
+                        "follow_app" to "Follow App",
+                        "light" to "Light",
+                        "sepia" to "Sepia",
+                        "dark" to "Dark",
+                        "oled" to "OLED"
+                    ).forEach { (themeKey, themeLabel) ->
                         FilterChip(
-                            selected = settingsManager.readerTheme == theme,
-                            onClick = { settingsManager.updateReaderTheme(theme) },
-                            label = { Text(theme.replace("_", " "), maxLines = 1, softWrap = false) }
+                            selected = settingsManager.readerTheme == themeKey,
+                            onClick = { settingsManager.updateReaderTheme(themeKey) },
+                            label = { Text(themeLabel, maxLines = 1, softWrap = false) }
                         )
                     }
                 }
@@ -492,7 +501,7 @@ fun SettingsScreen(
             }
 
             item {
-                SectionHeader("Downloads & Web Scraping")
+                SectionHeader("Downloads")
 
                 var fastHttpEnabled by remember { mutableStateOf(com.example.util.FastHttpScraper.isEnabled(context)) }
                 Row(
@@ -500,10 +509,10 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Fast HTTP-First Downloads")
+                        Text("Fast Direct Downloads")
                         Text(
-                            "Fetch chapters directly before falling back to WebView (5× faster, saves battery)",
-                            style = MaterialTheme.typography.labelSmall,
+                            "Download chapters directly before falling back to the built-in browser (faster and saves battery)",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }

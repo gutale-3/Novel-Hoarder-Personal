@@ -377,7 +377,7 @@ fun LibraryBookItem(
                 Checkbox(checked = isSelected, onCheckedChange = { onToggleSelect() })
             }
             val cover: Any? = book.coverLocalPath?.takeIf { it.isNotEmpty() && File(it).exists() }?.let { File(it) }
-                ?: book.coverUrl?.takeIf { it.isNotEmpty() }
+                ?: com.example.util.SecureUrls.toCoverModel(book.coverUrl)
             if (cover != null) {
                 AsyncImage(
                     model = cover,

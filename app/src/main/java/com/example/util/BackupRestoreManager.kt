@@ -538,76 +538,81 @@ object BackupRestoreManager {
             }
         }
 
-        // Insert-or-update each book non-destructively: preserve newer local reading progress and
-        // higher chapter counts, and avoid REPLACE which cascades to chapters and glossaries.
-        booksList.forEach { incoming ->
-            val existing = repository.getBook(incoming.id)
-            if (existing == null) {
-                repository.insertBook(incoming)
-            } else {
-                val localIsAhead = existing.updatedAt > incoming.updatedAt &&
-                    existing.lastReadChapterNumber >= incoming.lastReadChapterNumber
-                repository.insertBook(
-                    incoming.copy(
-                        totalChapters = maxOf(existing.totalChapters, incoming.totalChapters),
-                        lastReadChapterId = if (localIsAhead && !existing.lastReadChapterId.isNullOrBlank()) {
-                            existing.lastReadChapterId
-                        } else {
-                            incoming.lastReadChapterId ?: existing.lastReadChapterId
-                        },
-                        lastReadChapterNumber = if (localIsAhead) {
-                            existing.lastReadChapterNumber
-                        } else {
-                            maxOf(existing.lastReadChapterNumber, incoming.lastReadChapterNumber)
-                        },
-                        updatedAt = maxOf(existing.updatedAt, incoming.updatedAt)
-                    )
-                )
-            }
-        }
-        if (chaptersList.isNotEmpty()) mergeAndInsertChapters(repository, chaptersList)
-
-        // Rows that point at a novel that isn't in this library would fail the whole restore.
-        val known = HashMap<String, Boolean>()
-        suspend fun ok(id: String) = known.getOrPut(id) { repository.getBook(id) != null }
-
+        // Insert-or-update non-destructively under SuppressSyncTracking so backup restores never
+        // overwrite newer per-field edit timestamps on other phones, while preserving explicit
+        // tombstone clearing below.
+        val prevTracker = repository.syncTracker
         val sync = context?.let { com.example.data.sync.CloudSync(it, repository) }
+        repository.syncTracker = prevTracker
         val restoreNow = System.currentTimeMillis()
 
-        val validBookmarks = bookmarksList.filter { ok(it.bookId) }.map { bm ->
-            if (sync != null) {
-                val delAt = sync.bookmarkDeletedAt(bm.id)
-                sync.clearBookmarkRemoval(bm.id)
-                if (delAt >= bm.timestamp && delAt > 0L) bm.copy(timestamp = maxOf(restoreNow, delAt + 1)) else bm
-            } else bm
-        }
-        validBookmarks.takeIf { it.isNotEmpty() }?.let { repository.insertBookmarks(it) }
-
-        // Restoring the same backup twice must not double glossaries, stats or text rules.
-        val haveGloss = repository.getAllGlossaries().map { it.bookId to it.originalText }.toSet()
-        val glossToInsert = glossariesList.filter { ok(it.bookId) && (it.bookId to it.originalText) !in haveGloss }
-            .distinctBy { it.bookId to it.originalText }
-        glossToInsert.takeIf { it.isNotEmpty() }?.let { repository.insertGlossaries(it) }
-        if (sync != null) {
-            for (g in glossToInsert) {
-                val delAt = sync.glossaryDeletedAt(g.bookId, g.originalText)
-                if (delAt > 0L) {
-                    sync.recordGlossaryUpdate(g.bookId, g.originalText, maxOf(restoreNow, delAt + 1))
+        withContext(NovelRepository.SuppressSyncTracking) {
+            booksList.forEach { incoming ->
+                val existing = repository.getBook(incoming.id)
+                if (existing == null) {
+                    repository.insertBook(incoming)
+                } else {
+                    val localIsAhead = existing.updatedAt > incoming.updatedAt &&
+                        existing.lastReadChapterNumber >= incoming.lastReadChapterNumber
+                    repository.insertBook(
+                        incoming.copy(
+                            totalChapters = maxOf(existing.totalChapters, incoming.totalChapters),
+                            lastReadChapterId = if (localIsAhead && !existing.lastReadChapterId.isNullOrBlank()) {
+                                existing.lastReadChapterId
+                            } else {
+                                incoming.lastReadChapterId ?: existing.lastReadChapterId
+                            },
+                            lastReadChapterNumber = if (localIsAhead) {
+                                existing.lastReadChapterNumber
+                            } else {
+                                maxOf(existing.lastReadChapterNumber, incoming.lastReadChapterNumber)
+                            },
+                            updatedAt = maxOf(existing.updatedAt, incoming.updatedAt)
+                        )
+                    )
                 }
             }
-        }
-        val haveSessions = repository.getAllReadingSessions().map { Triple(it.bookId, it.chapterId, it.timestamp) }.toSet()
-        sessionsList.filter { Triple(it.bookId, it.chapterId, it.timestamp) !in haveSessions }
-            .takeIf { it.isNotEmpty() }?.let { repository.insertReadingSessions(it) }
-        val haveRules = repository.getAllReplacementRules().map { Triple(it.bookId, it.pattern, it.replacement) }.toSet()
-        val rulesToInsert = rulesList.filter { Triple(it.bookId, it.pattern, it.replacement) !in haveRules }.map { rule ->
+            if (chaptersList.isNotEmpty()) mergeAndInsertChapters(repository, chaptersList)
+
+            // Rows that point at a novel that isn't in this library would fail the whole restore.
+            val known = HashMap<String, Boolean>()
+            suspend fun ok(id: String) = known.getOrPut(id) { repository.getBook(id) != null }
+
+            val validBookmarks = bookmarksList.filter { ok(it.bookId) }.map { bm ->
+                if (sync != null) {
+                    val delAt = sync.bookmarkDeletedAt(bm.id)
+                    sync.clearBookmarkRemoval(bm.id)
+                    if (delAt >= bm.timestamp && delAt > 0L) bm.copy(timestamp = maxOf(restoreNow, delAt + 1)) else bm
+                } else bm
+            }
+            validBookmarks.takeIf { it.isNotEmpty() }?.let { repository.insertBookmarks(it) }
+
+            // Restoring the same backup twice must not double glossaries, stats or text rules.
+            val haveGloss = repository.getAllGlossaries().map { it.bookId to it.originalText }.toSet()
+            val glossToInsert = glossariesList.filter { ok(it.bookId) && (it.bookId to it.originalText) !in haveGloss }
+                .distinctBy { it.bookId to it.originalText }
+            glossToInsert.takeIf { it.isNotEmpty() }?.let { repository.insertGlossaries(it) }
             if (sync != null) {
-                val delAt = sync.textRuleDeletedAt(rule.bookId, rule.pattern, rule.replacement, rule.isRegex)
-                sync.clearTextRuleRemoval(rule.bookId, rule.pattern, rule.replacement, rule.isRegex)
-                if (delAt >= rule.createdAt && delAt > 0L) rule.copy(createdAt = maxOf(restoreNow, delAt + 1)) else rule
-            } else rule
+                for (g in glossToInsert) {
+                    val delAt = sync.glossaryDeletedAt(g.bookId, g.originalText)
+                    if (delAt > 0L) {
+                        sync.recordGlossaryUpdate(g.bookId, g.originalText, maxOf(restoreNow, delAt + 1))
+                    }
+                }
+            }
+            val haveSessions = repository.getAllReadingSessions().map { Triple(it.bookId, it.chapterId, it.timestamp) }.toSet()
+            sessionsList.filter { Triple(it.bookId, it.chapterId, it.timestamp) !in haveSessions }
+                .takeIf { it.isNotEmpty() }?.let { repository.insertReadingSessions(it) }
+            val haveRules = repository.getAllReplacementRules().map { Triple(it.bookId, it.pattern, it.replacement) }.toSet()
+            val rulesToInsert = rulesList.filter { Triple(it.bookId, it.pattern, it.replacement) !in haveRules }.map { rule ->
+                if (sync != null) {
+                    val delAt = sync.textRuleDeletedAt(rule.bookId, rule.pattern, rule.replacement, rule.isRegex)
+                    sync.clearTextRuleRemoval(rule.bookId, rule.pattern, rule.replacement, rule.isRegex)
+                    if (delAt >= rule.createdAt && delAt > 0L) rule.copy(createdAt = maxOf(restoreNow, delAt + 1)) else rule
+                } else rule
+            }
+            rulesToInsert.takeIf { it.isNotEmpty() }?.let { repository.insertReplacementRules(it) }
         }
-        rulesToInsert.takeIf { it.isNotEmpty() }?.let { repository.insertReplacementRules(it) }
 
         // Restore exact reading positions, TTS presets, pronunciation rules, Up Next queue, settings, and custom plugins.
         if (context != null) {

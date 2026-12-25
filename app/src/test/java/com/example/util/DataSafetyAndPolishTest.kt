@@ -836,4 +836,194 @@ class DataSafetyAndPolishTest {
             pluginManager.plugins.value.any { it.id == "my_restored_site" }
         )
     }
+
+    @Test
+    fun perFieldBookMetaSyncNeverLosesRenameWhenOtherPhoneMovesShelf() = runBlocking {
+        // Isolate two separate SharedPreferences files (Phone A vs Phone B) via ContextWrapper.
+        fun isolatedContext(prefix: String): Context = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                super.getSharedPreferences("${prefix}_$name", mode)
+        }
+        val ctxA = isolatedContext("phoneA_meta")
+        val ctxB = isolatedContext("phoneB_meta")
+        ctxA.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+        ctxB.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+
+        val book = BookEntity("b1", "https://site/b1", "Old Title", "Author", "", null, null, null, 1, category = "Reading")
+        repoA.insertBook(book)
+        repoB.insertBook(book)
+        val syncA = CloudSync(ctxA, repoA)
+        val syncB = CloudSync(ctxB, repoB)
+
+        // Phone A renames the novel (no manual sync hook — relies on centralized NovelRepository tracking!)
+        repoA.updateBook(book.copy(title = "Renamed By Phone A"))
+        delay(10)
+        // Phone B moves its shelf to "Waiting" LATER (like AutoShelves does automatically)
+        repoB.updateBookCategory("b1", "Waiting")
+
+        val snapA = syncA.snapshot()
+        val snapB = syncB.snapshot()
+        syncA.merge(snapB)
+        syncB.merge(snapA)
+
+        // BOTH phones MUST keep BOTH the rename AND the new shelf!
+        assertEquals("Renamed By Phone A", repoA.getBook("b1")!!.title)
+        assertEquals("Waiting", repoA.getBook("b1")!!.category)
+        assertEquals("Renamed By Phone A", repoB.getBook("b1")!!.title)
+        assertEquals("Waiting", repoB.getBook("b1")!!.category)
+    }
+
+    @Test
+    fun concurrentGlossaryDeletesDuringSyncAreNeverLost() = runBlocking {
+        val book = BookEntity("b1", "https://site/b1", "Novel One", "Author", "", null, null, null, 1)
+        repoA.insertBook(book)
+        val terms = (1..63).map { i ->
+            com.example.data.local.GlossaryEntity(bookId = "b1", originalText = "Term$i", replacementText = "Val$i")
+        }
+        repoA.insertGlossaries(terms)
+
+        val syncA = CloudSync(context, repoA)
+        val staleSnapshot = syncA.snapshot()
+        val savedTerms = repoA.getGlossary("b1")
+        assertEquals(63, savedTerms.size)
+
+        // Stress test: delete all 63 glossary terms concurrently across threads WHILE merge() runs repeatedly!
+        val mergeJob = launch(Dispatchers.IO) {
+            repeat(15) {
+                syncA.merge(staleSnapshot)
+            }
+        }
+        val deleteJobs = savedTerms.map { entry ->
+            launch(Dispatchers.IO) {
+                repoA.deleteGlossary(entry)
+            }
+        }
+        deleteJobs.forEach { it.join() }
+        mergeJob.join()
+
+        // Final merge with stale snapshot MUST keep all 63 deletions (0 resurrected!)
+        syncA.merge(staleSnapshot)
+        assertEquals("All 63 concurrent glossary deletions must survive sync", 0, repoA.getGlossary("b1").size)
+    }
+
+    @Test
+    fun batchMark2000ChaptersUnreadIsFastAndSyncsCleanly() = runBlocking {
+        val book = BookEntity("b1", "https://site/b1", "Epic Novel", "Author", "", null, null, null, 2000)
+        val chapters = (1..2000).map { n ->
+            ChapterEntity(
+                id = "b1_$n", bookId = "b1", chapterId = "$n", chapterNumber = n,
+                title = "Ch $n", url = "https://site/b1/$n", content = "Text $n",
+                hash = "h$n", isRead = true, readAt = 1000L
+            )
+        }
+        repoA.insertBookAndChapters(book, chapters)
+        val syncA = CloudSync(context, repoA)
+        val allReadSnapshot = syncA.snapshot()
+
+        val ids = chapters.map { it.id }
+        val startMs = System.currentTimeMillis()
+        repoA.updateChaptersReadStatus(ids, false, null)
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertTrue("Marking 2,000 chapters unread must be fast O(N), took ${elapsedMs}ms", elapsedMs < 2000L)
+
+        // Merging the old all-read snapshot must keep all 2,000 chapters unread!
+        syncA.merge(allReadSnapshot)
+        assertEquals(0, repoA.getChapters("b1").count { it.isRead })
+    }
+
+    @Test
+    fun hideAndUnhideChaptersSyncAcrossBothPhones() = runBlocking {
+        fun isolatedContext(prefix: String): Context = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                super.getSharedPreferences("${prefix}_$name", mode)
+        }
+        val ctxA = isolatedContext("phoneA_hide")
+        val ctxB = isolatedContext("phoneB_hide")
+        ctxA.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+        ctxB.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+
+        val book = BookEntity("b1", "https://site/b1", "Novel One", "Author", "", null, null, null, 2)
+        val chapters = listOf(
+            ChapterEntity(id = "b1_1", bookId = "b1", chapterId = "1", chapterNumber = 1, title = "Ch 1", url = "https://site/b1/1", content = "A", hash = "h1"),
+            ChapterEntity(id = "b1_2", bookId = "b1", chapterId = "2", chapterNumber = 2, title = "Ch 2", url = "https://site/b1/2", content = "B", hash = "h2")
+        )
+        repoA.insertBookAndChapters(book, chapters)
+        repoB.insertBookAndChapters(book, chapters)
+        val syncA = CloudSync(ctxA, repoA)
+        val syncB = CloudSync(ctxB, repoB)
+
+        // Phone A hides chapter 2 -> syncs to Phone B
+        repoA.updateChapterArchiveStatus("b1_2", true)
+        syncB.merge(syncA.snapshot())
+        assertTrue("Hidden chapter must hide on Phone B", repoB.getChapter("b1_2")!!.isArchived)
+
+        // Phone B unhides chapter 2 later -> syncs back to Phone A
+        delay(10)
+        repoB.updateChapterArchiveStatus("b1_2", false)
+        syncA.merge(syncB.snapshot())
+        assertFalse("Unhidden chapter must unhide on Phone A", repoA.getChapter("b1_2")!!.isArchived)
+    }
+
+    @Test
+    fun paginatedDeleteSpaceCompletesAllBatches() {
+        val remaining = java.util.concurrent.atomic.AtomicInteger(240)
+        val deleteCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            if (ex.requestMethod == "DELETE") {
+                deleteCalls.incrementAndGet()
+                val left = remaining.addAndGet(-40)
+                if (left > 0) {
+                    val body = """{"complete":false,"deleted":40}""".toByteArray()
+                    ex.sendResponseHeaders(200, body.size.toLong())
+                    ex.responseBody.use { it.write(body) }
+                } else {
+                    ex.sendResponseHeaders(204, -1)
+                }
+            } else {
+                ex.sendResponseHeaders(405, -1)
+            }
+        }
+        server.start()
+        try {
+            val crypto = com.example.data.sync.SyncCrypto.fromPassword("strong-paginated-pass")
+            val store = com.example.data.sync.CloudStore("http://127.0.0.1:${server.address.port}", crypto)
+            store.deleteSpace()
+            assertEquals(6, deleteCalls.get())
+            assertEquals(0, remaining.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun secureUrlsUpgradesRemoteHttpNonDestructively() {
+        assertEquals("https://legacy.example.com/ch/1", SecureUrls.toFetchUrl("http://legacy.example.com/ch/1"))
+        assertEquals("https://already.example.com/ch/1", SecureUrls.toFetchUrl("https://already.example.com/ch/1"))
+        assertEquals("http://127.0.0.1:8787/test", SecureUrls.toFetchUrl("http://127.0.0.1:8787/test"))
+        assertEquals("local://epub/1", SecureUrls.toFetchUrl("local://epub/1"))
+    }
+
+    @Test
+    fun contentLengthStaysExactAcrossWritesAndClears() = runBlocking {
+        val book = BookEntity("b1", "https://site/b1", "Stats Novel", "A", "", null, null, null, 2)
+        val ch1 = ChapterEntity(id = "b1_1", bookId = "b1", chapterId = "1", chapterNumber = 1, title = "Ch 1", url = "https://site/b1/1", content = "", hash = "")
+        val ch2 = ChapterEntity(id = "b1_2", bookId = "b1", chapterId = "2", chapterNumber = 2, title = "Ch 2", url = "https://site/b1/2", content = "Hello World", hash = "h2")
+        repoA.insertBookAndChapters(book, listOf(ch1, ch2))
+
+        var stats = repoA.getAllBookStats().first { it.bookId == "b1" }
+        assertEquals(1, stats.downloadedCount)
+        assertEquals(11L, stats.downloadedUnreadChars)
+
+        repoA.setChapterText("b1_1", "Chapter One Body", "h1", 5000L)
+        stats = repoA.getAllBookStats().first { it.bookId == "b1" }
+        assertEquals(2, stats.downloadedCount)
+        assertEquals(27L, stats.downloadedUnreadChars)
+
+        repoA.updateChapterContent("b1_2", "Short")
+        stats = repoA.getAllBookStats().first { it.bookId == "b1" }
+        assertEquals(21L, stats.downloadedUnreadChars)
+    }
 }
+

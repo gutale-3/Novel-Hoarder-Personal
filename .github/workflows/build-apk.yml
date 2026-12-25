@@ -44,6 +44,9 @@ jobs:
           echo "$SIGNING_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/signing.keystore"
           echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/signing.keystore" >> "$GITHUB_ENV"
 
+      - name: Run sync server tests
+        run: node sync-server/test.mjs
+
       - name: Run unit tests and build APK
         env:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}

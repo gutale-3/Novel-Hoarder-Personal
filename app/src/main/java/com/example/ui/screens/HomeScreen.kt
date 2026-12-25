@@ -158,7 +158,7 @@ fun HomeScreen(
                 ) {
                     Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         val cover: Any? = last.coverLocalPath?.takeIf { it.isNotEmpty() && File(it).exists() }?.let { File(it) }
-                            ?: last.coverUrl?.takeIf { it.isNotEmpty() }
+                            ?: com.example.util.SecureUrls.toCoverModel(last.coverUrl)
                         if (cover != null) {
                             AsyncImage(
                                 model = cover, contentDescription = null,
@@ -369,7 +369,7 @@ fun RecentBookRow(
                 )
             } else if (!book.coverUrl.isNullOrEmpty()) {
                 AsyncImage(
-                    model = book.coverUrl,
+                    model = com.example.util.SecureUrls.toCoverModel(book.coverUrl),
                     contentDescription = "${book.title} Cover",
                     modifier = Modifier
                         .size(width = 42.dp, height = 58.dp)

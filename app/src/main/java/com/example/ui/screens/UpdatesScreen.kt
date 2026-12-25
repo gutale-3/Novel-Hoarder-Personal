@@ -320,7 +320,8 @@ private fun UpdateRow(
         shape = RoundedCornerShape(14.dp)
     ) {
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            val cover: Any? = book.coverLocalPath?.takeIf { File(it).exists() }?.let { File(it) } ?: book.coverUrl
+            val cover: Any? = book.coverLocalPath?.takeIf { File(it).exists() }?.let { File(it) }
+                ?: com.example.util.SecureUrls.toCoverModel(book.coverUrl)
             AsyncImage(
                 model = cover,
                 contentDescription = null,

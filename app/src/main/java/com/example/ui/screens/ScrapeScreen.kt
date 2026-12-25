@@ -123,7 +123,7 @@ fun ScrapeScreen(
                                 )
                             )
                             Text(
-                                text = "Fast HTTP search across NovelBin, NovelFull, FreeWebNovel, RoyalRoad, FanMTL & more.",
+                                text = "Quick search across NovelBin, NovelFull, FreeWebNovel, RoyalRoad, FanMTL & more.",
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -226,7 +226,7 @@ fun ScrapeScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "Scrape Configuration",
+                        text = "Download Settings",
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -285,7 +285,7 @@ fun ScrapeScreen(
                     OutlinedTextField(
                         value = viewModel.scrapeBookName,
                         onValueChange = { viewModel.scrapeBookName = it },
-                        label = { Text("Novel Name (Optional - auto-scraped)") },
+                        label = { Text("Novel Name (Optional - auto-detected)") },
                         placeholder = { Text("The Great Mage") },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -306,7 +306,7 @@ fun ScrapeScreen(
                         OutlinedTextField(
                             value = viewModel.maxChaptersInput,
                             onValueChange = { viewModel.maxChaptersInput = it },
-                            label = { Text("Max Chaps") },
+                            label = { Text("Max Chapters") },
                             placeholder = { Text("All") },
                             modifier = Modifier
                                 .weight(1f)

@@ -1,9 +1,14 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.text.format.DateUtils
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -12,9 +17,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -29,6 +36,7 @@ fun PhoneSyncCard() {
     val sync = remember { com.example.NovelHoarderApp.getContainer(context.applicationContext as android.app.Application).cloudSync }
     var refresh by remember { mutableIntStateOf(0) }
     val on = remember(refresh) { sync.hasPassword() }
+    val spaceId = remember(refresh) { sync.spaceId() }
     val last = remember(refresh) { sync.lastSync() }
     val error = remember(refresh) { sync.lastError() }
     var password by remember { mutableStateOf("") }
@@ -57,8 +65,8 @@ fun PhoneSyncCard() {
                 if (on) Text("On", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
             }
             Text(
-                "Your library, chapter lists, downloaded chapters, read marks, bookmarks, exact reading & " +
-                    "listening spot, glossaries, text replacement rules, TTS pronunciation rules, per-novel " +
+                "Your library, chapter lists, downloaded chapters, read/hidden marks, bookmarks, exact reading & " +
+                    "listening spot, shelves, glossaries, text replacement rules, TTS pronunciation rules, per-novel " +
                     "voice/speed presets, and Up Next queue stay in step on every phone using the same sync " +
                     "password. Everything is end-to-end encrypted with your password before leaving the phone.",
                 style = MaterialTheme.typography.bodySmall,
@@ -76,10 +84,17 @@ fun PhoneSyncCard() {
             }
 
             if (!on) {
+                val trimmedPw = password.trim()
+                val pwStrength = when {
+                    trimmedPw.length < 8 -> null
+                    trimmedPw.length < 12 -> "Weak — use 12+ characters with mixed words or symbols"
+                    trimmedPw.any { it.isDigit() } && trimmedPw.any { it.isLetter() } && trimmedPw.length >= 14 -> "Strong password"
+                    else -> "Good — 14+ characters with numbers/symbols is even safer"
+                }
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("Sync password (at least 8 characters)") },
+                    label = { Text("Sync password (12+ characters recommended)") },
                     singleLine = true,
                     visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -89,14 +104,21 @@ fun PhoneSyncCard() {
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (pwStrength != null) {
+                    Text(
+                        pwStrength,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (trimmedPw.length < 12) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    )
+                }
                 Text(
-                    "Use the same password on your other phone. Pick one only you know: anyone with it could " +
-                        "see your library. It can't be recovered, so keep it somewhere safe.",
-                    style = MaterialTheme.typography.labelSmall,
+                    "Use the same password on your other phone. Pick a long, unique passphrase only you know: " +
+                        "anyone who guesses it could access your library. It can't be recovered, so keep it somewhere safe.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Button(
-                    enabled = !working && password.trim().length >= 8 && sync.serviceUrl().isNotBlank(),
+                    enabled = !working && trimmedPw.length >= 8 && sync.serviceUrl().isNotBlank(),
                     onClick = {
                         working = true
                         message = "Connecting…"
@@ -119,6 +141,41 @@ fun PhoneSyncCard() {
                     style = MaterialTheme.typography.bodySmall,
                     color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (!spaceId.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Sync Space ID (for private server lock)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    spaceId,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Inkvault Sync Space ID", spaceId))
+                                    Toast.makeText(context, "Sync Space ID copied", Toast.LENGTH_SHORT).show()
+                                }
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy Sync Space ID", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
                 // Chapter text copying runs on its own in the background; show where it is.
                 var textStatus by remember { mutableStateOf(sync.textStatus()) }
                 LaunchedEffect(Unit) {

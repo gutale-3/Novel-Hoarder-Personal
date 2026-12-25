@@ -99,6 +99,8 @@ class NovelHoarderApp : Application() {
         instance = this
         setupCrashHandler()
         container = AppContainer(this)
+        // Ensure CloudSync attaches its centralized change tracker to NovelRepository from app launch.
+        container.cloudSync
         container.appScope.launch {
             // Picks up site fixes pushed to the GitHub repo without needing a new app build.
             runCatching { container.pluginManager.updateFromRemoteIfDue() }

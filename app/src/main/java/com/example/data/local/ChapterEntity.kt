@@ -19,7 +19,8 @@ import androidx.room.PrimaryKey
         Index(value = ["bookId"]),
         Index(value = ["bookId", "isArchived", "isDeleted", "chapterNumber"]),
         Index(value = ["bookId", "chapterNumber"]),
-        Index(value = ["hash"])
+        Index(value = ["hash"]),
+        Index(value = ["bookId", "isDeleted", "isArchived", "isRead", "chapterNumber", "contentLength"])
     ]
 )
 data class ChapterEntity(
@@ -35,5 +36,6 @@ data class ChapterEntity(
     val downloadedAt: Long = System.currentTimeMillis(),
     val isArchived: Boolean = false,
     val readAt: Long? = null,
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    val contentLength: Int = content.length
 )

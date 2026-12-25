@@ -73,24 +73,6 @@ class LibraryManager(
                 runCatching { removeJunkFromAllChapters(null) }
                 prefs.edit().putBoolean("chapter_nav_junk_removed_v1", true).apply()
             }
-            // One-time: upgrade legacy http:// novel, cover, and chapter links to https:// so
-            // existing novels keep loading cleanly with cleartext HTTP disabled.
-            if (!prefs.getBoolean("http_links_upgraded_v1", false)) {
-                runCatching {
-                    for (b in repository.getAllBooks()) {
-                        val newUrl = if (b.url.startsWith("http://", ignoreCase = true)) "https://" + b.url.substring(7) else b.url
-                        val newCover = b.coverUrl?.let { if (it.startsWith("http://", ignoreCase = true)) "https://" + it.substring(7) else it }
-                        if (newUrl != b.url || newCover != b.coverUrl) {
-                            repository.updateBook(b.copy(url = newUrl, coverUrl = newCover))
-                        }
-                        val chUpdates = repository.getAllChaptersIncludingHidden(b.id)
-                            .filter { it.url.startsWith("http://", ignoreCase = true) }
-                            .map { it.copy(url = "https://" + it.url.substring(7)) }
-                        if (chUpdates.isNotEmpty()) repository.insertChapters(chUpdates)
-                    }
-                }
-                prefs.edit().putBoolean("http_links_upgraded_v1", true).apply()
-            }
         }
     }
 
@@ -640,9 +622,6 @@ class LibraryManager(
                     updatedAt = System.currentTimeMillis()
                 )
                 repository.insertBook(updatedBook)
-                runCatching {
-                    com.example.NovelHoarderApp.getContainer(application).cloudSync.recordBookMetaUpdate(bookId)
-                }
                 withContext(Dispatchers.Main) {
                     onResult(true, "Novel details updated successfully!")
                 }
@@ -658,10 +637,6 @@ class LibraryManager(
         coroutineScope.launch(Dispatchers.IO) {
             try {
                 repository.updateBooksCategory(bookIds.toList(), category)
-                runCatching {
-                    val sync = com.example.NovelHoarderApp.getContainer(application).cloudSync
-                    for (id in bookIds) sync.recordBookMetaUpdate(id)
-                }
                 withContext(Dispatchers.Main) {
                     onClearSelection?.invoke()
                     onResult("Moved ${bookIds.size} novels to \"$category\"")

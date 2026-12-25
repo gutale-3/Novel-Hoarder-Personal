@@ -235,7 +235,7 @@ fun PluginManagementScreen(
                 Tab(
                     selected = activeTopTab == 2,
                     onClick = { activeTopTab = 2 },
-                    text = { Text("Diagnostic Lab") },
+                    text = { Text("Site Diagnostics") },
                     icon = { Icon(Icons.Default.Speed, contentDescription = null) }
                 )
             }
@@ -585,7 +585,7 @@ fun PluginManagementScreen(
                             }
                         )
 
-                        Text("End-to-End Scraper Diagnostic Lab", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                        Text("Site Connection Diagnostics", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                         Text(
                             "Validate any novel URL against all installed add-ons and scrapers. Tests metadata parsing, TOC link extraction, and first chapter scraping without saving to library.",
                             style = MaterialTheme.typography.bodySmall,

@@ -47,8 +47,64 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     )
 
     private val mutex = Mutex()
+    private val prefsLock = Any()
     private val progressPrefs = context.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
     private val syncPrefs = context.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE)
+
+    init {
+        repository.syncTracker = object : NovelRepository.SyncChangeTracker {
+            override fun onBooksFieldsChanged(bookIds: Collection<String>, changedFields: Set<String>) {
+                recordBooksFieldsUpdate(bookIds, changedFields)
+            }
+
+            override fun onBookSoftDeleted(bookId: String) {
+                recordRemoval(bookId)
+            }
+
+            override fun onBookRestored(bookId: String, onlyIfRemoved: Boolean) {
+                if (onlyIfRemoved) {
+                    if (removalAt(bookId) > 0L) clearRemoval(bookId)
+                } else {
+                    clearRemoval(bookId)
+                }
+            }
+
+            override fun onChaptersReadChanged(chapterIds: Collection<String>, isRead: Boolean) {
+                if (isRead) clearChaptersUnread(chapterIds) else recordChaptersUnread(chapterIds)
+            }
+
+            override fun onChaptersArchivedChanged(chapterIds: Collection<String>, isArchived: Boolean) {
+                recordChaptersArchived(chapterIds, isArchived)
+            }
+
+            override fun onGlossariesUpserted(glossaries: Collection<com.example.data.local.GlossaryEntity>) {
+                recordGlossariesUpdate(glossaries.map { it.bookId to it.originalText })
+            }
+
+            override fun onGlossariesDeleted(glossaries: Collection<com.example.data.local.GlossaryEntity>) {
+                recordGlossariesRemoval(glossaries.map { it.bookId to it.originalText })
+            }
+
+            override fun onBookmarkDeleted(bookmarkId: String) {
+                recordBookmarkRemoval(bookmarkId)
+            }
+
+            override fun onBookmarkUpserted(bookmarkId: String) {
+                clearBookmarkRemoval(bookmarkId)
+            }
+
+            override fun onReplacementRuleDeleted(bookId: String?, pattern: String, replacement: String, isRegex: Boolean) {
+                recordTextRuleRemoval(bookId, pattern, replacement, isRegex)
+            }
+
+            override fun onReplacementRuleUpserted(bookId: String?, pattern: String, replacement: String, isRegex: Boolean) {
+                clearTextRuleRemoval(bookId, pattern, replacement, isRegex)
+            }
+
+            override fun maxChapterUnreadAt(chapterIds: Collection<String>): Long =
+                maxChapterUnreadTimestamp(chapterIds)
+        }
+    }
 
     private val _handoffOffer = kotlinx.coroutines.flow.MutableStateFlow<HandoffOffer?>(loadSavedHandoff())
     val handoffOffer: kotlinx.coroutines.flow.StateFlow<HandoffOffer?> = _handoffOffer
@@ -98,6 +154,8 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     private fun cloudCrypto(): SyncCrypto? = SyncCrypto.import(syncPrefs.getString(KEY_CLOUD, null))
     val isCloud: Boolean get() = cloudCrypto() != null && serviceUrl().isNotBlank()
     fun hasPassword(): Boolean = cloudCrypto() != null
+    /** 32-hex cloud space ID derived from the sync password (used for ALLOWED_SPACES on private servers). */
+    fun spaceId(): String? = cloudCrypto()?.space
 
     fun serviceUrl(): String = syncPrefs.getString(KEY_SERVICE_URL, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_SERVICE_URL
     fun setServiceUrl(url: String) = syncPrefs.edit().putString(KEY_SERVICE_URL, url.trim()).apply()
@@ -173,26 +231,62 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     private fun folder(): Uri? =
         AutoBackupWorker.prefs(context).getString(AutoBackupWorker.KEY_TREE, null)?.let(Uri::parse)
 
+    private fun readMapLocked(key: String): JSONObject =
+        runCatching { JSONObject(syncPrefs.getString(key, "{}")!!) }.getOrDefault(JSONObject())
+
+    private fun readMap(key: String): JSONObject = synchronized(prefsLock) { readMapLocked(key) }
+
+    /**
+     * Atomically merges [incoming] into the LIVE map stored in [syncPrefs] under [key],
+     * taking max(live[k], incoming[k]) for every key, persists it, and returns a snapshot copy.
+     * Guarantees concurrent edits/deletions on other threads during sync are NEVER clobbered.
+     */
+    private fun mergeMapAtomic(key: String, incoming: JSONObject?): JSONObject = synchronized(prefsLock) {
+        val live = readMapLocked(key)
+        var changed = false
+        if (incoming != null) {
+            for (k in incoming.keys()) {
+                val r = incoming.optLong(k, 0L)
+                if (r > live.optLong(k, 0L)) {
+                    live.put(k, r)
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            syncPrefs.edit().putString(key, live.toString()).apply()
+        }
+        JSONObject(live.toString())
+    }
+
     /** Records a removed novel so other devices drop it too instead of bringing it back. */
     fun recordRemoval(bookId: String) {
-        val now = System.currentTimeMillis()
-        val removedSet = removals().apply { put(bookId, now) }
-        val restoredSet = restores().apply { remove(bookId) }
-        syncPrefs.edit()
-            .putString(KEY_REMOVED, removedSet.toString())
-            .putString(KEY_RESTORED, restoredSet.toString())
-            .apply()
+        if (bookId.isBlank()) return
+        synchronized(prefsLock) {
+            val removedSet = readMapLocked(KEY_REMOVED)
+            val restoredSet = readMapLocked(KEY_RESTORED)
+            val prev = maxOf(removedSet.optLong(bookId, 0L), restoredSet.optLong(bookId, 0L))
+            val ts = maxOf(System.currentTimeMillis(), prev + 1L)
+            removedSet.put(bookId, ts)
+            syncPrefs.edit().putString(KEY_REMOVED, removedSet.toString()).apply()
+        }
+    }
+
+    private fun removalAt(bookId: String): Long = synchronized(prefsLock) {
+        readMapLocked(KEY_REMOVED).optLong(bookId, 0L)
     }
 
     /** A novel restored from the Trash (or re-added) is live again everywhere without altering reading timestamps. */
     fun clearRemoval(bookId: String) {
-        val now = System.currentTimeMillis()
-        val removedSet = removals().apply { remove(bookId) }
-        val restoredSet = restores().apply { put(bookId, now) }
-        syncPrefs.edit()
-            .putString(KEY_REMOVED, removedSet.toString())
-            .putString(KEY_RESTORED, restoredSet.toString())
-            .apply()
+        if (bookId.isBlank()) return
+        synchronized(prefsLock) {
+            val removedSet = readMapLocked(KEY_REMOVED)
+            val restoredSet = readMapLocked(KEY_RESTORED)
+            val prev = maxOf(removedSet.optLong(bookId, 0L), restoredSet.optLong(bookId, 0L))
+            val ts = maxOf(System.currentTimeMillis(), prev + 1L)
+            restoredSet.put(bookId, ts)
+            syncPrefs.edit().putString(KEY_RESTORED, restoredSet.toString()).apply()
+        }
     }
 
     /**
@@ -221,20 +315,26 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     /** Records a deleted bookmark so sync does not re-insert it on this or other devices. */
     fun recordBookmarkRemoval(bookmarkId: String) {
         if (bookmarkId.isBlank()) return
-        val set = deletedBookmarks().apply { put(bookmarkId, System.currentTimeMillis()) }
-        syncPrefs.edit().putString(KEY_DELETED_BOOKMARKS, set.toString()).apply()
+        synchronized(prefsLock) {
+            val set = readMapLocked(KEY_DELETED_BOOKMARKS)
+            val prev = set.optLong(bookmarkId, 0L)
+            set.put(bookmarkId, maxOf(System.currentTimeMillis(), prev + 1L))
+            syncPrefs.edit().putString(KEY_DELETED_BOOKMARKS, set.toString()).apply()
+        }
     }
 
     fun bookmarkDeletedAt(bookmarkId: String): Long =
-        deletedBookmarks().optLong(bookmarkId, 0L)
+        readMap(KEY_DELETED_BOOKMARKS).optLong(bookmarkId, 0L)
 
     /** Clears a bookmark tombstone if the same bookmark ID is created again or restored from backup. */
     fun clearBookmarkRemoval(bookmarkId: String) {
         if (bookmarkId.isBlank()) return
-        val set = deletedBookmarks()
-        if (set.has(bookmarkId)) {
-            set.remove(bookmarkId)
-            syncPrefs.edit().putString(KEY_DELETED_BOOKMARKS, set.toString()).apply()
+        synchronized(prefsLock) {
+            val set = readMapLocked(KEY_DELETED_BOOKMARKS)
+            if (set.has(bookmarkId)) {
+                set.remove(bookmarkId)
+                syncPrefs.edit().putString(KEY_DELETED_BOOKMARKS, set.toString()).apply()
+            }
         }
     }
 
@@ -242,85 +342,242 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     fun recordTextRuleRemoval(bookId: String?, pattern: String, replacement: String, isRegex: Boolean) {
         if (pattern.isBlank()) return
         val key = textRuleKey(bookId, pattern, replacement, isRegex)
-        val set = deletedTextRules().apply { put(key, System.currentTimeMillis()) }
-        syncPrefs.edit().putString(KEY_DELETED_TEXT_RULES, set.toString()).apply()
+        synchronized(prefsLock) {
+            val set = readMapLocked(KEY_DELETED_TEXT_RULES)
+            val prev = set.optLong(key, 0L)
+            set.put(key, maxOf(System.currentTimeMillis(), prev + 1L))
+            syncPrefs.edit().putString(KEY_DELETED_TEXT_RULES, set.toString()).apply()
+        }
     }
 
     fun textRuleDeletedAt(bookId: String?, pattern: String, replacement: String, isRegex: Boolean): Long =
-        deletedTextRules().optLong(textRuleKey(bookId, pattern, replacement, isRegex), 0L)
+        readMap(KEY_DELETED_TEXT_RULES).optLong(textRuleKey(bookId, pattern, replacement, isRegex), 0L)
 
     /** Clears a text rule tombstone if the user explicitly re-creates the same rule or restores from backup. */
     fun clearTextRuleRemoval(bookId: String?, pattern: String, replacement: String, isRegex: Boolean) {
         if (pattern.isBlank()) return
         val key = textRuleKey(bookId, pattern, replacement, isRegex)
-        val set = deletedTextRules()
-        if (set.has(key)) {
-            set.remove(key)
-            syncPrefs.edit().putString(KEY_DELETED_TEXT_RULES, set.toString()).apply()
+        synchronized(prefsLock) {
+            val set = readMapLocked(KEY_DELETED_TEXT_RULES)
+            if (set.has(key)) {
+                set.remove(key)
+                syncPrefs.edit().putString(KEY_DELETED_TEXT_RULES, set.toString()).apply()
+            }
         }
     }
 
     /** Records a glossary term add/edit timestamp so edits propagate to other phones. */
     fun recordGlossaryUpdate(bookId: String, originalText: String, timestamp: Long = System.currentTimeMillis()) {
         if (bookId.isBlank() || originalText.isBlank()) return
-        val key = glossaryKey(bookId, originalText)
-        val upd = glossaryUpdated()
-        val del = deletedGlossary()
-        val prev = maxOf(upd.optLong(key, 0L), del.optLong(key, 0L))
-        upd.put(key, maxOf(timestamp, prev + 1L))
-        del.remove(key)
-        syncPrefs.edit()
-            .putString(KEY_GLOSSARY_UPDATED, upd.toString())
-            .putString(KEY_GLOSSARY_DELETED, del.toString())
-            .apply()
+        recordGlossariesUpdate(listOf(bookId to originalText), timestamp)
+    }
+
+    /** Batch O(N) glossary add/edit recorder (single lock, single SharedPreferences write). */
+    fun recordGlossariesUpdate(entries: Collection<Pair<String, String>>, timestamp: Long = System.currentTimeMillis()) {
+        if (entries.isEmpty()) return
+        synchronized(prefsLock) {
+            val upd = readMapLocked(KEY_GLOSSARY_UPDATED)
+            val del = readMapLocked(KEY_GLOSSARY_DELETED)
+            var changed = false
+            for ((bookId, originalText) in entries) {
+                if (bookId.isBlank() || originalText.isBlank()) continue
+                val key = glossaryKey(bookId, originalText)
+                val prev = maxOf(upd.optLong(key, 0L), del.optLong(key, 0L))
+                upd.put(key, maxOf(timestamp, prev + 1L))
+                changed = true
+            }
+            if (changed) {
+                syncPrefs.edit().putString(KEY_GLOSSARY_UPDATED, upd.toString()).apply()
+            }
+        }
     }
 
     /** Records a glossary term deletion so sync removes it on other phones instead of resurrecting it. */
     fun recordGlossaryRemoval(bookId: String, originalText: String) {
         if (bookId.isBlank() || originalText.isBlank()) return
-        val key = glossaryKey(bookId, originalText)
-        val upd = glossaryUpdated()
-        val del = deletedGlossary()
-        val prev = maxOf(upd.optLong(key, 0L), del.optLong(key, 0L))
-        del.put(key, maxOf(System.currentTimeMillis(), prev + 1L))
-        syncPrefs.edit().putString(KEY_GLOSSARY_DELETED, del.toString()).apply()
+        recordGlossariesRemoval(listOf(bookId to originalText))
+    }
+
+    /** Batch O(N) glossary deletion recorder (single lock, single SharedPreferences write). */
+    fun recordGlossariesRemoval(entries: Collection<Pair<String, String>>) {
+        if (entries.isEmpty()) return
+        synchronized(prefsLock) {
+            val upd = readMapLocked(KEY_GLOSSARY_UPDATED)
+            val del = readMapLocked(KEY_GLOSSARY_DELETED)
+            val now = System.currentTimeMillis()
+            var changed = false
+            for ((bookId, originalText) in entries) {
+                if (bookId.isBlank() || originalText.isBlank()) continue
+                val key = glossaryKey(bookId, originalText)
+                val prev = maxOf(upd.optLong(key, 0L), del.optLong(key, 0L))
+                del.put(key, maxOf(now, prev + 1L))
+                changed = true
+            }
+            if (changed) {
+                syncPrefs.edit().putString(KEY_GLOSSARY_DELETED, del.toString()).apply()
+            }
+        }
     }
 
     fun glossaryDeletedAt(bookId: String, originalText: String): Long =
-        deletedGlossary().optLong(glossaryKey(bookId, originalText), 0L)
+        readMap(KEY_GLOSSARY_DELETED).optLong(glossaryKey(bookId, originalText), 0L)
+
+    fun glossaryUpdatedAt(bookId: String, originalText: String): Long =
+        readMap(KEY_GLOSSARY_UPDATED).optLong(glossaryKey(bookId, originalText), 0L)
 
     /** Records a chapter explicitly marked as unread so sync does not flip it back to read. */
     fun recordChapterUnread(chapterId: String) {
         if (chapterId.isBlank()) return
-        val map = unreadMarks()
-        val prev = map.optLong(chapterId, 0L)
-        map.put(chapterId, maxOf(System.currentTimeMillis(), prev + 1L))
-        syncPrefs.edit().putString(KEY_UNREAD_MARKS, map.toString()).apply()
+        recordChaptersUnread(listOf(chapterId))
+    }
+
+    /** Batch O(N) mark-as-unread recorder — handles 2,000+ chapters in a few milliseconds. */
+    fun recordChaptersUnread(chapterIds: Collection<String>) {
+        if (chapterIds.isEmpty()) return
+        synchronized(prefsLock) {
+            val unread = readMapLocked(KEY_UNREAD_MARKS)
+            val read = readMapLocked(KEY_READ_MARKS)
+            val now = System.currentTimeMillis()
+            var changed = false
+            for (cid in chapterIds) {
+                if (cid.isBlank()) continue
+                val prev = maxOf(unread.optLong(cid, 0L), read.optLong(cid, 0L))
+                unread.put(cid, maxOf(now, prev + 1L))
+                changed = true
+            }
+            if (changed) {
+                syncPrefs.edit().putString(KEY_UNREAD_MARKS, unread.toString()).apply()
+            }
+        }
     }
 
     fun chapterUnreadAt(chapterId: String): Long =
-        unreadMarks().optLong(chapterId, 0L)
+        readMap(KEY_UNREAD_MARKS).optLong(chapterId, 0L)
+
+    fun maxChapterUnreadTimestamp(chapterIds: Collection<String>): Long {
+        if (chapterIds.isEmpty()) return 0L
+        synchronized(prefsLock) {
+            val map = readMapLocked(KEY_UNREAD_MARKS)
+            if (map.length() == 0) return 0L
+            var max = 0L
+            for (cid in chapterIds) {
+                val ts = map.optLong(cid, 0L)
+                if (ts > max) max = ts
+            }
+            return max
+        }
+    }
 
     /** Clears an unread tombstone when a chapter is marked read again. */
     fun clearChapterUnread(chapterId: String) {
         if (chapterId.isBlank()) return
-        val map = unreadMarks()
-        if (map.has(chapterId)) {
-            map.remove(chapterId)
-            syncPrefs.edit().putString(KEY_UNREAD_MARKS, map.toString()).apply()
+        clearChaptersUnread(listOf(chapterId))
+    }
+
+    /** Batch O(N) mark-as-read recorder so re-reading cleanly supersedes any earlier unread mark. */
+    fun clearChaptersUnread(chapterIds: Collection<String>) {
+        if (chapterIds.isEmpty()) return
+        synchronized(prefsLock) {
+            val unread = readMapLocked(KEY_UNREAD_MARKS)
+            val read = readMapLocked(KEY_READ_MARKS)
+            val now = System.currentTimeMillis()
+            var unreadChanged = false
+            var readChanged = false
+            for (cid in chapterIds) {
+                if (cid.isBlank()) continue
+                val u = unread.optLong(cid, 0L)
+                if (u > 0L) {
+                    val prev = maxOf(u, read.optLong(cid, 0L))
+                    read.put(cid, maxOf(now, prev + 1L))
+                    unread.remove(cid)
+                    unreadChanged = true
+                    readChanged = true
+                }
+            }
+            if (unreadChanged || readChanged) {
+                syncPrefs.edit().apply {
+                    if (unreadChanged) putString(KEY_UNREAD_MARKS, unread.toString())
+                    if (readChanged) putString(KEY_READ_MARKS, read.toString())
+                }.apply()
+            }
         }
     }
 
-    /** Records a shelf/title/author/synopsis/cover edit so it propagates to other phones. */
-    fun recordBookMetaUpdate(bookId: String) {
-        if (bookId.isBlank()) return
-        val map = bookMetaMap()
-        val prev = map.optLong(bookId, 0L)
-        map.put(bookId, maxOf(System.currentTimeMillis(), prev + 1L))
-        syncPrefs.edit().putString(KEY_BOOK_META_AT, map.toString()).apply()
+    /** Batch O(N) chapter hide/unhide (isArchived) recorder so hiding/unhiding syncs across phones. */
+    fun recordChaptersArchived(chapterIds: Collection<String>, isArchived: Boolean) {
+        if (chapterIds.isEmpty()) return
+        synchronized(prefsLock) {
+            val hidden = readMapLocked(KEY_ARCHIVE_HIDDEN_AT)
+            val visible = readMapLocked(KEY_ARCHIVE_VISIBLE_AT)
+            val now = System.currentTimeMillis()
+            var changed = false
+            for (cid in chapterIds) {
+                if (cid.isBlank()) continue
+                val prev = maxOf(hidden.optLong(cid, 0L), visible.optLong(cid, 0L))
+                val ts = maxOf(now, prev + 1L)
+                if (isArchived) hidden.put(cid, ts) else visible.put(cid, ts)
+                changed = true
+            }
+            if (changed) {
+                syncPrefs.edit().apply {
+                    if (isArchived) putString(KEY_ARCHIVE_HIDDEN_AT, hidden.toString())
+                    else putString(KEY_ARCHIVE_VISIBLE_AT, visible.toString())
+                }.apply()
+            }
+        }
     }
 
-    fun bookMetaAt(bookId: String): Long = bookMetaMap().optLong(bookId, 0L)
+    /** Records per-field edits (title, author, synopsis, coverUrl, category) independently. */
+    fun recordBookFieldsUpdate(bookId: String, fields: Collection<String>) {
+        if (bookId.isBlank() || fields.isEmpty()) return
+        recordBooksFieldsUpdate(listOf(bookId), fields)
+    }
+
+    /** Batch O(N) per-field metadata edit recorder (e.g. moving many books to a shelf). */
+    fun recordBooksFieldsUpdate(bookIds: Collection<String>, fields: Collection<String>) {
+        if (bookIds.isEmpty() || fields.isEmpty()) return
+        val validFields = fields.filter { it in BOOK_META_FIELDS }
+        if (validFields.isEmpty()) return
+        synchronized(prefsLock) {
+            val fieldMap = readMapLocked(KEY_BOOK_FIELD_AT)
+            val legacyMap = readMapLocked(KEY_BOOK_META_AT)
+            val now = System.currentTimeMillis()
+            var changed = false
+            for (bid in bookIds) {
+                if (bid.isBlank()) continue
+                val legacyTs = legacyMap.optLong(bid, 0L)
+                for (f in validFields) {
+                    val fk = bookFieldKey(bid, f)
+                    val prev = maxOf(fieldMap.optLong(fk, 0L), legacyTs)
+                    fieldMap.put(fk, maxOf(now, prev + 1L))
+                    changed = true
+                }
+            }
+            if (changed) {
+                syncPrefs.edit().putString(KEY_BOOK_FIELD_AT, fieldMap.toString()).apply()
+            }
+        }
+    }
+
+    /** Convenience method for legacy callers/tests updating all metadata fields of a book. */
+    fun recordBookMetaUpdate(bookId: String) {
+        recordBookFieldsUpdate(bookId, BOOK_META_FIELDS)
+    }
+
+    fun bookFieldAt(bookId: String, field: String): Long = synchronized(prefsLock) {
+        val fTs = readMapLocked(KEY_BOOK_FIELD_AT).optLong(bookFieldKey(bookId, field), 0L)
+        if (fTs > 0L) fTs else readMapLocked(KEY_BOOK_META_AT).optLong(bookId, 0L)
+    }
+
+    fun bookMetaAt(bookId: String): Long = synchronized(prefsLock) {
+        val fieldMap = readMapLocked(KEY_BOOK_FIELD_AT)
+        var max = readMapLocked(KEY_BOOK_META_AT).optLong(bookId, 0L)
+        for (f in BOOK_META_FIELDS) {
+            val ts = fieldMap.optLong(bookFieldKey(bookId, f), 0L)
+            if (ts > max) max = ts
+        }
+        max
+    }
 
     /** Automatic syncs (app opened/closed) respect [minGapMs]; "Sync now" always runs. */
     suspend fun syncIfDue(minGapMs: Long = 2 * 60 * 1000L) {
@@ -329,29 +586,16 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         syncNow()
     }
 
-    private fun removals(): JSONObject =
-        runCatching { JSONObject(syncPrefs.getString(KEY_REMOVED, "{}")!!) }.getOrDefault(JSONObject())
-
-    private fun restores(): JSONObject =
-        runCatching { JSONObject(syncPrefs.getString(KEY_RESTORED, "{}")!!) }.getOrDefault(JSONObject())
-
-    private fun deletedBookmarks(): JSONObject =
-        runCatching { JSONObject(syncPrefs.getString(KEY_DELETED_BOOKMARKS, "{}")!!) }.getOrDefault(JSONObject())
-
-    private fun deletedTextRules(): JSONObject =
-        runCatching { JSONObject(syncPrefs.getString(KEY_DELETED_TEXT_RULES, "{}")!!) }.getOrDefault(JSONObject())
-
-    private fun glossaryUpdated(): JSONObject =
-        runCatching { JSONObject(syncPrefs.getString(KEY_GLOSSARY_UPDATED, "{}")!!) }.getOrDefault(JSONObject())
-
-    private fun deletedGlossary(): JSONObject =
-        runCatching { JSONObject(syncPrefs.getString(KEY_GLOSSARY_DELETED, "{}")!!) }.getOrDefault(JSONObject())
-
-    private fun unreadMarks(): JSONObject =
-        runCatching { JSONObject(syncPrefs.getString(KEY_UNREAD_MARKS, "{}")!!) }.getOrDefault(JSONObject())
-
-    private fun bookMetaMap(): JSONObject =
-        runCatching { JSONObject(syncPrefs.getString(KEY_BOOK_META_AT, "{}")!!) }.getOrDefault(JSONObject())
+    private fun removals(): JSONObject = readMap(KEY_REMOVED)
+    private fun restores(): JSONObject = readMap(KEY_RESTORED)
+    private fun deletedBookmarks(): JSONObject = readMap(KEY_DELETED_BOOKMARKS)
+    private fun deletedTextRules(): JSONObject = readMap(KEY_DELETED_TEXT_RULES)
+    private fun glossaryUpdated(): JSONObject = readMap(KEY_GLOSSARY_UPDATED)
+    private fun deletedGlossary(): JSONObject = readMap(KEY_GLOSSARY_DELETED)
+    private fun unreadMarks(): JSONObject = readMap(KEY_UNREAD_MARKS)
+    private fun readMarks(): JSONObject = readMap(KEY_READ_MARKS)
+    private fun archiveHiddenMarks(): JSONObject = readMap(KEY_ARCHIVE_HIDDEN_AT)
+    private fun archiveVisibleMarks(): JSONObject = readMap(KEY_ARCHIVE_VISIBLE_AT)
 
     /** Pull the other devices' changes, merge them in, then publish what changed here. */
     suspend fun syncNow(): Result<Summary> = withContext(Dispatchers.IO) {
@@ -402,7 +646,11 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                         .put("deletedBookmarks", manifest.optJSONObject("deletedBookmarks") ?: JSONObject())
                         .put("deletedTextRules", manifest.optJSONObject("deletedTextRules") ?: JSONObject())
                         .put("deletedGlossary", manifest.optJSONObject("deletedGlossary") ?: JSONObject())
+                        .put("glossaryUpdated", manifest.optJSONObject("glossaryUpdated") ?: JSONObject())
                         .put("unreadMarks", manifest.optJSONObject("unreadMarks") ?: JSONObject())
+                        .put("readMarks", manifest.optJSONObject("readMarks") ?: JSONObject())
+                        .put("archiveHiddenAt", manifest.optJSONObject("archiveHiddenAt") ?: JSONObject())
+                        .put("archiveVisibleAt", manifest.optJSONObject("archiveVisibleAt") ?: JSONObject())
                         .put("deletedPronunciation", manifest.optJSONObject("deletedPronunciation") ?: JSONObject())
                         .put("globalPronunciation", manifest.optJSONArray("globalPronunciation") ?: JSONArray())
                         .put("textRules", manifest.optJSONArray("textRules") ?: JSONArray())
@@ -438,7 +686,11 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     .put("deletedBookmarks", deletedBookmarks())
                     .put("deletedTextRules", deletedTextRules())
                     .put("deletedGlossary", deletedGlossary())
+                    .put("glossaryUpdated", glossaryUpdated())
                     .put("unreadMarks", unreadMarks())
+                    .put("readMarks", readMarks())
+                    .put("archiveHiddenAt", archiveHiddenMarks())
+                    .put("archiveVisibleAt", archiveVisibleMarks())
                     .put("deletedPronunciation", com.example.util.PronunciationRules.deletedMap(context))
                     .put("globalPronunciation", pronunciationJson(null))
                     .put("textRules", textRulesJson())
@@ -544,10 +796,25 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             if (!vo.isNullOrBlank()) put("voice", vo)
         }
         val chapterId = progressPrefs.getString("progress_chapter_${b.id}", null) ?: b.lastReadChapterId
+        val fieldAtObj = JSONObject()
+        var maxMetaAt = 0L
+        synchronized(prefsLock) {
+            val fieldMap = readMapLocked(KEY_BOOK_FIELD_AT)
+            val legacyMetaAt = readMapLocked(KEY_BOOK_META_AT).optLong(b.id, 0L)
+            maxMetaAt = legacyMetaAt
+            for (f in BOOK_META_FIELDS) {
+                val ts = fieldMap.optLong(bookFieldKey(b.id, f), 0L).takeIf { it > 0L } ?: legacyMetaAt
+                if (ts > 0L) {
+                    fieldAtObj.put(f, ts)
+                    if (ts > maxMetaAt) maxMetaAt = ts
+                }
+            }
+        }
         return JSONObject()
             .put("id", b.id).put("url", b.url).put("title", b.title).put("author", b.author)
             .put("synopsis", b.synopsis).put("coverUrl", b.coverUrl ?: "").put("category", b.category)
-            .put("metaAt", bookMetaAt(b.id))
+            .put("metaAt", maxMetaAt)
+            .put("fieldAt", fieldAtObj)
             .put("lastReadChapterId", chapterId ?: "")
             .put("lastReadChapterNumber", b.lastReadChapterNumber)
             .put("para", chapterId?.let { progressPrefs.getInt("progress_para_${b.id}_$it", 0) } ?: 0)
@@ -759,7 +1026,11 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             .put("deletedBookmarks", deletedBookmarks())
             .put("deletedTextRules", deletedTextRules())
             .put("deletedGlossary", deletedGlossary())
+            .put("glossaryUpdated", glossaryUpdated())
             .put("unreadMarks", unreadMarks())
+            .put("readMarks", readMarks())
+            .put("archiveHiddenAt", archiveHiddenMarks())
+            .put("archiveVisibleAt", archiveVisibleMarks())
             .put("deletedPronunciation", com.example.util.PronunciationRules.deletedMap(context))
             .put("globalPronunciation", pronunciationJson(null))
             .put("textRules", textRulesJson())
@@ -770,80 +1041,63 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
     private fun progressAt(bookId: String) = progressPrefs.getLong("progress_at_$bookId", 0L)
 
-    private fun mergeTimestampMaps(local: JSONObject, remote: JSONObject): JSONObject {
-        val merged = JSONObject()
-        for (k in local.keys()) merged.put(k, local.optLong(k, 0L))
-        for (k in remote.keys()) {
-            val r = remote.optLong(k, 0L)
-            if (r > merged.optLong(k, 0L)) merged.put(k, r)
-        }
-        return merged
-    }
-
     // ---------------- merge ----------------
 
-    internal suspend fun merge(remote: JSONObject): Summary {
+    internal suspend fun merge(remote: JSONObject): Summary = withContext(NovelRepository.SuppressSyncTracking) {
         var added = 0
         var positions = 0
         var marked = 0
         var removed = 0
 
-        val mergedDeletedPron = mergeTimestampMaps(
-            com.example.util.PronunciationRules.deletedMap(context),
-            remote.optJSONObject("deletedPronunciation") ?: JSONObject()
-        )
-        val mergedDeletedGlossary = mergeTimestampMaps(
-            deletedGlossary(),
-            remote.optJSONObject("deletedGlossary") ?: JSONObject()
-        )
-        val mergedGlossaryUpdated = glossaryUpdated()
-        val mergedUnreadMarks = mergeTimestampMaps(
-            unreadMarks(),
-            remote.optJSONObject("unreadMarks") ?: JSONObject()
-        )
-        val mergedBookMetaAt = bookMetaMap()
+        // 1. Atomically merge all remote CRDT timestamp maps into LIVE local maps first.
+        //    NEVER overwrite syncPrefs with pre-loop snapshots at the end of merge(), so any user
+        //    deletions, edits, unread marks, or shelf moves made on other threads during sync survive!
+        com.example.util.PronunciationRules.mergeDeletedMap(context, remote.optJSONObject("deletedPronunciation"))
+        mergeMapAtomic(KEY_GLOSSARY_DELETED, remote.optJSONObject("deletedGlossary"))
+        mergeMapAtomic(KEY_UNREAD_MARKS, remote.optJSONObject("unreadMarks"))
+        mergeMapAtomic(KEY_READ_MARKS, remote.optJSONObject("readMarks"))
+        mergeMapAtomic(KEY_ARCHIVE_HIDDEN_AT, remote.optJSONObject("archiveHiddenAt"))
+        mergeMapAtomic(KEY_ARCHIVE_VISIBLE_AT, remote.optJSONObject("archiveVisibleAt"))
+        val mergedRemovals = mergeMapAtomic(KEY_REMOVED, remote.optJSONObject("removed"))
+        val mergedRestores = mergeMapAtomic(KEY_RESTORED, remote.optJSONObject("restored"))
 
-        // Reconcile removals vs restores by latest timestamp so Trash/Restore and delete->re-add never fight.
-        val mergedRemovals = mergeTimestampMaps(removals(), remote.optJSONObject("removed") ?: JSONObject())
-        val mergedRestores = mergeTimestampMaps(restores(), remote.optJSONObject("restored") ?: JSONObject())
+        // 2. Reconcile book Trash vs Restore by latest timestamp.
         val allBookLifecycleIds = HashSet<String>().apply {
             for (k in mergedRemovals.keys()) add(k)
             for (k in mergedRestores.keys()) add(k)
         }
         for (id in allBookLifecycleIds) {
-            val remAt = mergedRemovals.optLong(id, 0L)
-            val resAt = mergedRestores.optLong(id, 0L)
+            val remAt = readMap(KEY_REMOVED).optLong(id, 0L)
+            val resAt = readMap(KEY_RESTORED).optLong(id, 0L)
             val book = repository.getBook(id)
             if (resAt > remAt) {
-                mergedRemovals.remove(id)
                 if (book != null && book.isDeleted) {
                     repository.restoreBook(id)
                 }
             } else if (remAt > resAt) {
-                if (resAt > 0L) mergedRestores.remove(id)
                 if (book != null && !book.isDeleted && remAt > progressAt(id)) {
                     repository.softDeleteBook(id) // to the Trash, so a mistake can still be undone
                     removed++
                 }
             }
         }
-        syncPrefs.edit()
-            .putString(KEY_REMOVED, mergedRemovals.toString())
-            .putString(KEY_RESTORED, mergedRestores.toString())
-            .apply()
 
         val books = remote.optJSONArray("books") ?: JSONArray()
         for (i in 0 until books.length()) {
             val rb = books.getJSONObject(i)
             val id = rb.getString("id")
-            val remAt = mergedRemovals.optLong(id, 0L)
-            val resAt = mergedRestores.optLong(id, 0L)
+            val remAt = readMap(KEY_REMOVED).optLong(id, 0L)
+            val resAt = readMap(KEY_RESTORED).optLong(id, 0L)
             val remoteProgressAt = rb.optLong("progressAt", 0L)
             if (remAt > 0L && remAt >= maxOf(remoteProgressAt, resAt)) continue
 
             var local = repository.getBook(id)
             val remoteChapters = rb.optJSONArray("chapters") ?: JSONArray()
-            val remoteMetaAt = rb.optLong("metaAt", 0L)
+            val remoteFieldAtObj = rb.optJSONObject("fieldAt")
+            val remoteLegacyMetaAt = rb.optLong("metaAt", 0L)
+            fun remoteTsFor(field: String): Long =
+                if (remoteFieldAtObj != null) remoteFieldAtObj.optLong(field, 0L) else remoteLegacyMetaAt
+
             if (local == null) {
                 local = BookEntity(
                     id = id, url = rb.getString("url"), title = rb.optString("title"),
@@ -853,68 +1107,127 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     category = rb.optString("category", "Reading")
                 )
                 repository.insertBook(local)
-                if (remoteMetaAt > 0L) mergedBookMetaAt.put(id, remoteMetaAt)
+                val incomingFields = JSONObject()
+                for (f in BOOK_META_FIELDS) {
+                    val ts = remoteTsFor(f)
+                    if (ts > 0L) incomingFields.put(bookFieldKey(id, f), ts)
+                }
+                if (incomingFields.length() > 0) mergeMapAtomic(KEY_BOOK_FIELD_AT, incomingFields)
                 added++
             } else {
                 if (local.isDeleted && maxOf(remoteProgressAt, resAt) > remAt) {
                     repository.restoreBook(id)
                     local = local.copy(isDeleted = false)
                 }
-                // Sync shelf (category), title, author, synopsis, coverUrl when remote edit is newer.
-                val localMetaAt = mergedBookMetaAt.optLong(id, 0L)
-                if (remoteMetaAt > localMetaAt) {
-                    val newTitle = rb.optString("title").ifBlank { local.title }
-                    val newAuthor = rb.optString("author").ifBlank { local.author }
-                    val newSynopsis = rb.optString("synopsis").ifBlank { local.synopsis }
-                    val newCoverUrl = rb.optString("coverUrl").ifBlank { null } ?: local.coverUrl
-                    val newCategory = rb.optString("category").ifBlank { local.category }
-                    if (newTitle != local.title || newAuthor != local.author ||
-                        newSynopsis != local.synopsis || newCoverUrl != local.coverUrl ||
-                        newCategory != local.category
-                    ) {
-                        local = local.copy(
-                            title = newTitle,
-                            author = newAuthor,
-                            synopsis = newSynopsis,
-                            coverUrl = newCoverUrl,
-                            category = newCategory
-                        )
-                        repository.updateBook(local)
-                    }
-                    mergedBookMetaAt.put(id, remoteMetaAt)
+                // Sync title, author, synopsis, coverUrl, and category (shelf) INDEPENDENTLY by
+                // per-field timestamp so renaming on one phone and moving shelf on another both survive!
+                val winningFields = JSONObject()
+                var newTitle = local.title
+                var newAuthor = local.author
+                var newSynopsis = local.synopsis
+                var newCoverUrl = local.coverUrl
+                var newCategory = local.category
+
+                val rTitleAt = remoteTsFor("title")
+                if (rTitleAt > bookFieldAt(id, "title")) {
+                    newTitle = rb.optString("title").ifBlank { local.title }
+                    winningFields.put(bookFieldKey(id, "title"), rTitleAt)
                 }
+                val rAuthorAt = remoteTsFor("author")
+                if (rAuthorAt > bookFieldAt(id, "author")) {
+                    newAuthor = rb.optString("author").ifBlank { local.author }
+                    winningFields.put(bookFieldKey(id, "author"), rAuthorAt)
+                }
+                val rSynopsisAt = remoteTsFor("synopsis")
+                if (rSynopsisAt > bookFieldAt(id, "synopsis")) {
+                    newSynopsis = rb.optString("synopsis").ifBlank { local.synopsis }
+                    winningFields.put(bookFieldKey(id, "synopsis"), rSynopsisAt)
+                }
+                val rCoverAt = remoteTsFor("coverUrl")
+                if (rCoverAt > bookFieldAt(id, "coverUrl")) {
+                    newCoverUrl = rb.optString("coverUrl").ifBlank { null } ?: local.coverUrl
+                    winningFields.put(bookFieldKey(id, "coverUrl"), rCoverAt)
+                }
+                val rCategoryAt = remoteTsFor("category")
+                if (rCategoryAt > bookFieldAt(id, "category")) {
+                    newCategory = rb.optString("category").ifBlank { local.category }
+                    winningFields.put(bookFieldKey(id, "category"), rCategoryAt)
+                }
+
+                if (newTitle != local.title || newAuthor != local.author ||
+                    newSynopsis != local.synopsis || newCoverUrl != local.coverUrl ||
+                    newCategory != local.category
+                ) {
+                    local = local.copy(
+                        title = newTitle,
+                        author = newAuthor,
+                        synopsis = newSynopsis,
+                        coverUrl = newCoverUrl,
+                        category = newCategory
+                    )
+                    repository.updateBook(local)
+                }
+                if (winningFields.length() > 0) mergeMapAtomic(KEY_BOOK_FIELD_AT, winningFields)
             }
 
-            // Chapters: add the ones this device has never seen (text downloads when opened),
-            // and reconcile read AND mark-as-unread status by timestamp.
+            // Chapters: add missing chapters, reconcile read/unread AND hidden/visible status by timestamp.
             val localChapters = repository.getAllChaptersIncludingHidden(id).associateBy { it.id }
+            val liveUnread = readMap(KEY_UNREAD_MARKS)
+            val liveReadMarks = readMap(KEY_READ_MARKS)
+            val liveArchHidden = readMap(KEY_ARCHIVE_HIDDEN_AT)
+            val liveArchVisible = readMap(KEY_ARCHIVE_VISIBLE_AT)
             val newOnes = ArrayList<ChapterEntity>()
+            val toMarkUnread = ArrayList<String>()
+            val toHide = ArrayList<String>()
+            val toUnhide = ArrayList<String>()
+
             for (j in 0 until remoteChapters.length()) {
                 val rc = remoteChapters.getJSONObject(j)
                 val cid = rc.getString("id")
                 val lc = localChapters[cid]
                 val remoteRead = rc.optBoolean("read")
                 val remoteReadAt = rc.optLong("readAt", 0L)
-                val unreadAt = mergedUnreadMarks.optLong(cid, 0L)
+                val unreadAt = liveUnread.optLong(cid, 0L)
+                val readMarkAt = liveReadMarks.optLong(cid, 0L)
+                val hiddenAt = liveArchHidden.optLong(cid, 0L)
+                val visibleAt = liveArchVisible.optLong(cid, 0L)
+                val remoteHidden = rc.optBoolean("hidden")
+
                 if (lc == null) {
-                    val finalRead = remoteRead && !(unreadAt > 0L && unreadAt >= remoteReadAt)
+                    val effectiveReadAt = maxOf(if (remoteRead) remoteReadAt else 0L, readMarkAt)
+                    val finalRead = (remoteRead || readMarkAt > 0L) && !(unreadAt > 0L && unreadAt >= effectiveReadAt)
+                    val finalArchived = when {
+                        hiddenAt > visibleAt -> true
+                        visibleAt > hiddenAt -> false
+                        else -> remoteHidden
+                    }
                     newOnes += ChapterEntity(
                         id = cid, bookId = id, chapterId = rc.optString("chapterId"),
                         chapterNumber = rc.optInt("n"), title = rc.optString("title"), url = rc.optString("url"),
                         content = "", hash = "", isRead = finalRead,
-                        readAt = if (finalRead) remoteReadAt.takeIf { it > 0 } else null,
-                        isArchived = rc.optBoolean("hidden")
+                        readAt = if (finalRead) effectiveReadAt.takeIf { it > 0 } else null,
+                        isArchived = finalArchived
                     )
                 } else {
                     val localReadAt = lc.readAt ?: 0L
-                    val latestReadAt = maxOf(if (lc.isRead) localReadAt else 0L, if (remoteRead) remoteReadAt else 0L)
+                    val latestReadAt = maxOf(
+                        if (lc.isRead) localReadAt else 0L,
+                        if (remoteRead) remoteReadAt else 0L,
+                        readMarkAt
+                    )
                     if (unreadAt > 0L && unreadAt >= latestReadAt) {
-                        if (lc.isRead) {
-                            repository.updateChapterReadStatus(cid, false, null)
-                        }
-                    } else if (remoteRead && !lc.isRead && (unreadAt == 0L || remoteReadAt > unreadAt)) {
+                        if (lc.isRead) toMarkUnread += cid
+                    } else if (remoteRead && !lc.isRead && (unreadAt == 0L || maxOf(remoteReadAt, readMarkAt) > unreadAt)) {
                         repository.updateChapterReadStatus(cid, true, remoteReadAt.takeIf { it > 0 } ?: System.currentTimeMillis())
                         marked++
+                    }
+
+                    // Reconcile hidden / unhidden (isArchived)
+                    if (hiddenAt > 0L || visibleAt > 0L) {
+                        if (hiddenAt > visibleAt && !lc.isArchived) toHide += cid
+                        else if (visibleAt > hiddenAt && lc.isArchived) toUnhide += cid
+                    } else if (remoteHidden && !lc.isArchived) {
+                        toHide += cid
                     }
                 }
             }
@@ -922,6 +1235,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 repository.insertChapters(newOnes)
                 repository.updateBook(local.copy(totalChapters = repository.getChapters(id).size))
             }
+            if (toMarkUnread.isNotEmpty()) repository.updateChaptersReadStatus(toMarkUnread, false, null)
+            if (toHide.isNotEmpty()) repository.updateChaptersArchiveStatus(toHide, true)
+            if (toUnhide.isNotEmpty()) repository.updateChaptersArchiveStatus(toUnhide, false)
 
             // Reading position: whichever device read most recently wins.
             val remoteAt = rb.optLong("progressAt")
@@ -968,11 +1284,12 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 }
             }
 
-            // Per-book Glossary (tombstone- and edit-aware merge by originalText)
+            // Per-book Glossary (live lock-checked LWW merge by originalText)
             rb.optJSONArray("glossary")?.let { arr ->
                 val existingByOrig = repository.getGlossary(id)
                     .associateBy { it.originalText.trim().lowercase() }
                     .toMutableMap()
+                val updatedTimestamps = JSONObject()
                 for (gIdx in 0 until arr.length()) {
                     val go = arr.optJSONObject(gIdx) ?: continue
                     val orig = go.optString("o").trim()
@@ -980,11 +1297,12 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     if (orig.isEmpty()) continue
                     val gKey = glossaryKey(id, orig)
                     val remoteGlossAt = go.optLong("at", 0L)
-                    val delAt = mergedDeletedGlossary.optLong(gKey, 0L)
-                    if (delAt > 0L && delAt >= remoteGlossAt) continue
+                    // Check LIVE timestamps right before applying so concurrent deletes are never resurrected.
+                    val liveDelAt = glossaryDeletedAt(id, orig)
+                    val liveUpdAt = glossaryUpdatedAt(id, orig)
+                    if (liveDelAt > 0L && liveDelAt >= remoteGlossAt) continue
                     val lower = orig.lowercase()
                     val cur = existingByOrig[lower]
-                    val localGlossAt = mergedGlossaryUpdated.optLong(gKey, 0L)
                     if (cur == null) {
                         val entity = com.example.data.local.GlossaryEntity(
                             bookId = id,
@@ -993,19 +1311,22 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                         )
                         repository.insertGlossary(entity)
                         existingByOrig[lower] = entity
-                        if (remoteGlossAt > localGlossAt) mergedGlossaryUpdated.put(gKey, remoteGlossAt)
-                    } else if (cur.replacementText != repl && remoteGlossAt > localGlossAt) {
+                        if (remoteGlossAt > liveUpdAt) updatedTimestamps.put(gKey, remoteGlossAt)
+                    } else if (cur.replacementText != repl && remoteGlossAt > liveUpdAt) {
                         val updated = cur.copy(replacementText = repl)
                         repository.insertGlossary(updated)
                         existingByOrig[lower] = updated
-                        mergedGlossaryUpdated.put(gKey, remoteGlossAt)
+                        updatedTimestamps.put(gKey, remoteGlossAt)
                     }
+                }
+                if (updatedTimestamps.length() > 0) {
+                    mergeMapAtomic(KEY_GLOSSARY_UPDATED, updatedTimestamps)
                 }
             }
 
-            // Per-book Spoken Pronunciation Dictionary (tombstone-aware merge)
+            // Per-book Spoken Pronunciation Dictionary (atomic lock-protected merge)
             rb.optJSONArray("pronunciation")?.let { arr ->
-                mergePronunciationArray(id, arr, mergedDeletedPron)
+                com.example.util.PronunciationRules.mergeRemoteRules(context, id, arr)
             }
 
             // Per-novel TTS presets (apply if remote is newer or unset locally)
@@ -1028,49 +1349,71 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             }
         }
 
-        // Sweep deleted glossaries & mark-as-unread marks across ALL local books (even if a book's own
-        // JSON didn't change in this pull) so deletes and unread marks always propagate cleanly.
-        if (mergedDeletedGlossary.length() > 0) {
+        // 3. Final LIVE sweep across ALL local books (picks up BOTH remote deletes/unreads/hides AND
+        //    any concurrent user actions performed on another thread while merge() was running!).
+        val liveDelGloss = readMap(KEY_GLOSSARY_DELETED)
+        val liveUpdGloss = readMap(KEY_GLOSSARY_UPDATED)
+        if (liveDelGloss.length() > 0) {
             for (g in repository.getAllGlossaries()) {
                 val gKey = glossaryKey(g.bookId, g.originalText)
-                val delAt = mergedDeletedGlossary.optLong(gKey, 0L)
-                val updAt = mergedGlossaryUpdated.optLong(gKey, 0L)
+                val delAt = liveDelGloss.optLong(gKey, 0L)
+                val updAt = liveUpdGloss.optLong(gKey, 0L)
                 if (delAt > 0L && delAt >= updAt) {
                     repository.deleteGlossary(g)
                 }
             }
         }
-        if (mergedUnreadMarks.length() > 0) {
-            for (cid in mergedUnreadMarks.keys()) {
-                val unreadAt = mergedUnreadMarks.optLong(cid, 0L)
+        val finalUnread = readMap(KEY_UNREAD_MARKS)
+        val finalReadMarks = readMap(KEY_READ_MARKS)
+        if (finalUnread.length() > 0) {
+            val batchUnread = ArrayList<String>()
+            for (cid in finalUnread.keys()) {
+                val unreadAt = finalUnread.optLong(cid, 0L)
                 if (unreadAt <= 0L) continue
                 val ch = repository.getChapter(cid) ?: continue
-                if (ch.isRead && unreadAt >= (ch.readAt ?: 0L)) {
-                    repository.updateChapterReadStatus(cid, false, null)
+                val latestRead = maxOf(ch.readAt ?: 0L, finalReadMarks.optLong(cid, 0L))
+                if (ch.isRead && unreadAt >= latestRead) {
+                    batchUnread += cid
                 }
             }
+            if (batchUnread.isNotEmpty()) repository.updateChaptersReadStatus(batchUnread, false, null)
         }
-        syncPrefs.edit()
-            .putString(KEY_GLOSSARY_DELETED, mergedDeletedGlossary.toString())
-            .putString(KEY_GLOSSARY_UPDATED, mergedGlossaryUpdated.toString())
-            .putString(KEY_UNREAD_MARKS, mergedUnreadMarks.toString())
-            .putString(KEY_BOOK_META_AT, mergedBookMetaAt.toString())
-            .apply()
+        val finalArchHidden = readMap(KEY_ARCHIVE_HIDDEN_AT)
+        val finalArchVisible = readMap(KEY_ARCHIVE_VISIBLE_AT)
+        if (finalArchHidden.length() > 0 || finalArchVisible.length() > 0) {
+            val allArchIds = HashSet<String>().apply {
+                for (k in finalArchHidden.keys()) add(k)
+                for (k in finalArchVisible.keys()) add(k)
+            }
+            val batchHide = ArrayList<String>()
+            val batchUnhide = ArrayList<String>()
+            for (cid in allArchIds) {
+                val hAt = finalArchHidden.optLong(cid, 0L)
+                val vAt = finalArchVisible.optLong(cid, 0L)
+                val ch = repository.getChapter(cid) ?: continue
+                if (hAt > vAt && !ch.isArchived) batchHide += cid
+                else if (vAt > hAt && ch.isArchived) batchUnhide += cid
+            }
+            if (batchHide.isNotEmpty()) repository.updateChaptersArchiveStatus(batchHide, true)
+            if (batchUnhide.isNotEmpty()) repository.updateChaptersArchiveStatus(batchUnhide, false)
+        }
 
-        // Global Spoken Pronunciation Dictionary & tombstone sweep across all local books
-        mergePronunciationArray(null, remote.optJSONArray("globalPronunciation") ?: JSONArray(), mergedDeletedPron)
+        // Global Spoken Pronunciation Dictionary & tombstone sweep across all local books (atomic!)
+        com.example.util.PronunciationRules.mergeRemoteRules(
+            context, null, remote.optJSONArray("globalPronunciation") ?: JSONArray()
+        )
         for (b in repository.getAllBooks()) {
-            pruneDeletedPronunciation(b.id, mergedDeletedPron)
+            com.example.util.PronunciationRules.mergeRemoteRules(context, b.id, JSONArray())
         }
-        com.example.util.PronunciationRules.saveDeletedMap(context, mergedDeletedPron)
 
-        // Text Replacement Rules (tombstone-aware merge so deleted/edited rules stay gone)
-        val mergedDeletedRules = mergeTimestampMaps(deletedTextRules(), remote.optJSONObject("deletedTextRules") ?: JSONObject())
+        // Text Replacement Rules (atomic tombstone-aware merge)
+        mergeMapAtomic(KEY_DELETED_TEXT_RULES, remote.optJSONObject("deletedTextRules"))
+        val liveDeletedRules = readMap(KEY_DELETED_TEXT_RULES)
         val currentLocalRules = repository.getAllReplacementRules()
         val existingRuleByKey = HashMap<String, com.example.data.local.TextReplacementRuleEntity>()
         for (localRule in currentLocalRules) {
             val key = textRuleKey(localRule.bookId, localRule.pattern, localRule.replacement, localRule.isRegex)
-            val deletedAt = mergedDeletedRules.optLong(key, 0L)
+            val deletedAt = liveDeletedRules.optLong(key, 0L)
             if (deletedAt > 0L && deletedAt >= localRule.createdAt) {
                 repository.deleteReplacementRule(localRule)
             } else {
@@ -1088,7 +1431,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 val regex = o.optBoolean("regex", false)
                 val key = textRuleKey(bid, find, replace, regex)
                 val remoteCreatedAt = o.optLong("createdAt", 0L)
-                val deletedAt = mergedDeletedRules.optLong(key, 0L)
+                val deletedAt = textRuleDeletedAt(bid, find, replace, regex)
                 if (deletedAt > 0L && deletedAt >= remoteCreatedAt) continue
                 val existing = existingRuleByKey[key]
                 val remoteCase = o.optBoolean("case", false)
@@ -1118,39 +1461,38 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 }
             }
         }
-        syncPrefs.edit().putString(KEY_DELETED_TEXT_RULES, mergedDeletedRules.toString()).apply()
+        // Final live sweep in case a text rule was deleted on another thread while merge() ran
+        val postRuleDeletes = readMap(KEY_DELETED_TEXT_RULES)
+        if (postRuleDeletes.length() > 0) {
+            for (r in repository.getAllReplacementRules()) {
+                val k = textRuleKey(r.bookId, r.pattern, r.replacement, r.isRegex)
+                val delAt = postRuleDeletes.optLong(k, 0L)
+                if (delAt > 0L && delAt >= r.createdAt) repository.deleteReplacementRule(r)
+            }
+        }
 
-        // Smart Audio Reading Queue ("Up Next") — tombstone-aware merge so removed novels stay removed
-        val mergedQueueAdded = mergeTimestampMaps(
-            com.example.util.AudioQueueManager.addedMap(context),
-            remote.optJSONObject("audioQueueAdded") ?: JSONObject()
-        )
-        val mergedQueueDeleted = mergeTimestampMaps(
-            com.example.util.AudioQueueManager.deletedMap(context),
-            remote.optJSONObject("audioQueueDeleted") ?: JSONObject()
-        )
-        val reconciledQueue = com.example.util.AudioQueueManager.load(context).filter { bid ->
-            val delAt = mergedQueueDeleted.optLong(bid, 0L)
-            val addAt = mergedQueueAdded.optLong(bid, 0L)
-            !(delAt > 0L && delAt >= addAt)
-        }.toMutableList()
+        // Smart Audio Reading Queue ("Up Next") — atomic lock-protected merge
+        val remoteQueueIds = ArrayList<String>()
         remote.optJSONArray("audioQueue")?.let { arr ->
             for (idx in 0 until arr.length()) {
                 val bid = arr.optString(idx)
-                if (bid.isBlank() || bid in reconciledQueue) continue
-                if (repository.getBook(bid) == null) continue
-                val delAt = mergedQueueDeleted.optLong(bid, 0L)
-                val addAt = mergedQueueAdded.optLong(bid, 0L)
-                if (delAt > 0L && delAt >= addAt) continue
-                reconciledQueue.add(bid)
+                if (bid.isNotBlank()) remoteQueueIds.add(bid)
             }
         }
-        com.example.util.AudioQueueManager.applySyncedState(context, reconciledQueue, mergedQueueAdded, mergedQueueDeleted)
+        val existingBookIds = repository.getAllBooks().mapTo(HashSet()) { it.id }
+        com.example.util.AudioQueueManager.mergeRemoteState(
+            context = context,
+            remoteIds = remoteQueueIds,
+            remoteAdded = remote.optJSONObject("audioQueueAdded"),
+            remoteDeleted = remote.optJSONObject("audioQueueDeleted"),
+            existingBookIds = existingBookIds
+        )
 
-        // Bookmarks (tombstone-aware merge so deleted & legacy auto-save bookmarks never come back)
-        val mergedDeletedBookmarks = mergeTimestampMaps(deletedBookmarks(), remote.optJSONObject("deletedBookmarks") ?: JSONObject())
+        // Bookmarks (atomic tombstone-aware merge so deleted & legacy auto-save bookmarks never come back)
+        mergeMapAtomic(KEY_DELETED_BOOKMARKS, remote.optJSONObject("deletedBookmarks"))
+        val liveDelBm = readMap(KEY_DELETED_BOOKMARKS)
         for (localBm in repository.getAllBookmarks()) {
-            val deletedAt = mergedDeletedBookmarks.optLong(localBm.id, 0L)
+            val deletedAt = liveDelBm.optLong(localBm.id, 0L)
             if (deletedAt > 0L && deletedAt >= localBm.timestamp) {
                 repository.deleteBookmark(localBm.id)
             }
@@ -1166,18 +1508,19 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             val bid = o.optString("bookId")
             if (o.optString("id") == "autosave_$bid") booksWithCanonicalAutoSave.add(bid)
         }
+        val extraLegacyDeletes = JSONObject()
         val missing = (0 until bookmarks.length()).map { bookmarks.getJSONObject(it) }
             .filter {
                 val bmId = it.getString("id")
                 val bid = it.getString("bookId")
                 val bmAt = it.optLong("at", 0L)
-                val deletedAt = mergedDeletedBookmarks.optLong(bmId, 0L)
+                val deletedAt = bookmarkDeletedAt(bmId)
                 val isTombstoned = deletedAt > 0L && deletedAt >= bmAt
                 val isLegacyDuplicateAutoSave = it.optString("note") == "Auto-saved Progress" &&
                     bmId != "autosave_$bid" &&
                     bid in booksWithCanonicalAutoSave
                 if (isLegacyDuplicateAutoSave) {
-                    mergedDeletedBookmarks.put(bmId, maxOf(mergedDeletedBookmarks.optLong(bmId, 0L), System.currentTimeMillis()))
+                    extraLegacyDeletes.put(bmId, maxOf(deletedAt, System.currentTimeMillis()))
                 }
                 !isTombstoned && !isLegacyDuplicateAutoSave && bmId !in known && repository.getBook(bid) != null
             }
@@ -1189,54 +1532,17 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 )
             }
         if (missing.isNotEmpty()) repository.insertBookmarks(missing)
-        syncPrefs.edit().putString(KEY_DELETED_BOOKMARKS, mergedDeletedBookmarks.toString()).apply()
-
-        return Summary(added, positions, marked, removed)
-    }
-
-    private fun pruneDeletedPronunciation(bookId: String?, deletedMap: JSONObject) {
-        val local = com.example.util.PronunciationRules.load(context, bookId)
-        if (local.isEmpty()) return
-        val kept = local.filterNot { r ->
-            val key = com.example.util.PronunciationRules.ruleKey(bookId, r.written)
-            val delAt = deletedMap.optLong(key, 0L)
-            delAt > 0L && delAt >= r.updatedAt
-        }
-        if (kept.size != local.size) {
-            com.example.util.PronunciationRules.save(context, bookId, kept)
-        }
-    }
-
-    private fun mergePronunciationArray(bookId: String?, arr: JSONArray, deletedMap: JSONObject) {
-        pruneDeletedPronunciation(bookId, deletedMap)
-        if (arr.length() == 0) return
-        val existingByKey = com.example.util.PronunciationRules.load(context, bookId)
-            .associateBy { it.written.lowercase() }.toMutableMap()
-        var changed = false
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val w = o.optString("w").trim()
-            if (w.isEmpty()) continue
-            val remoteAt = o.optLong("at", 0L)
-            val key = com.example.util.PronunciationRules.ruleKey(bookId, w)
-            val delAt = deletedMap.optLong(key, 0L)
-            if (delAt > 0L && delAt >= remoteAt) continue
-            val lower = w.lowercase()
-            val cur = existingByKey[lower]
-            val incoming = com.example.util.PronunciationRules.Rule(
-                written = w,
-                spoken = o.optString("s").trim(),
-                wholeWord = o.optBoolean("ww", true),
-                updatedAt = remoteAt
-            )
-            if (cur == null || remoteAt > cur.updatedAt) {
-                existingByKey[lower] = incoming
-                changed = true
+        if (extraLegacyDeletes.length() > 0) mergeMapAtomic(KEY_DELETED_BOOKMARKS, extraLegacyDeletes)
+        // Final live bookmark delete sweep in case a bookmark was deleted concurrently during merge()
+        val postBmDeletes = readMap(KEY_DELETED_BOOKMARKS)
+        if (postBmDeletes.length() > 0) {
+            for (localBm in repository.getAllBookmarks()) {
+                val delAt = postBmDeletes.optLong(localBm.id, 0L)
+                if (delAt > 0L && delAt >= localBm.timestamp) repository.deleteBookmark(localBm.id)
             }
         }
-        if (changed) {
-            com.example.util.PronunciationRules.save(context, bookId, existingByKey.values.toList())
-        }
+
+        Summary(added, positions, marked, removed)
     }
 
     companion object {
@@ -1258,12 +1564,16 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         /** The Inkvault sync service (sync-server/ in the repo), on the owner's Cloudflare account. */
         const val DEFAULT_SERVICE_URL = "https://inkvault-sync.ahmeddahirgutale.workers.dev"
 
+        val BOOK_META_FIELDS = listOf("title", "author", "synopsis", "coverUrl", "category")
+
         /** Book ids can hold any character, so files are named by a fingerprint of the id. */
         fun bookFileName(id: String) = "book_" + com.example.util.ContentHash.of(id) + ".json"
         fun textRuleKey(bookId: String?, pattern: String, replacement: String, isRegex: Boolean): String =
             "${bookId.orEmpty()}|$pattern|$replacement|$isRegex"
         fun glossaryKey(bookId: String, originalText: String): String =
             "$bookId|${originalText.trim().lowercase()}"
+        fun bookFieldKey(bookId: String, field: String): String = "$bookId|$field"
+
         private const val KEY_ENABLED = "enabled"
         private const val KEY_LAST = "last_sync"
         private const val KEY_ERROR = "last_error"
@@ -1274,6 +1584,10 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         private const val KEY_GLOSSARY_UPDATED = "glossary_updated"
         private const val KEY_GLOSSARY_DELETED = "glossary_deleted"
         private const val KEY_UNREAD_MARKS = "chapter_unread_at"
+        private const val KEY_READ_MARKS = "chapter_read_at"
+        private const val KEY_ARCHIVE_HIDDEN_AT = "chapter_archive_hidden_at"
+        private const val KEY_ARCHIVE_VISIBLE_AT = "chapter_archive_visible_at"
         private const val KEY_BOOK_META_AT = "book_meta_at"
+        private const val KEY_BOOK_FIELD_AT = "book_field_at"
     }
 }

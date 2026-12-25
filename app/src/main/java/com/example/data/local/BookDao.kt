@@ -137,20 +137,20 @@ interface BookDao {
      * reading every chapter's full text just to show the list made opening a long novel slow.
      * Never write these rows back to the database.
      */
-    @Query("SELECT id, bookId, chapterId, chapterNumber, title, url, CASE WHEN content = '' THEN '' ELSE '…' END AS content, isRead, hash, downloadedAt, isArchived, readAt, isDeleted FROM chapters WHERE bookId = :bookId AND isArchived = 0 AND isDeleted = 0 ORDER BY chapterNumber ASC")
+    @Query("SELECT id, bookId, chapterId, chapterNumber, title, url, CASE WHEN contentLength = 0 THEN '' ELSE '…' END AS content, isRead, hash, downloadedAt, isArchived, readAt, isDeleted, contentLength FROM chapters WHERE bookId = :bookId AND isArchived = 0 AND isDeleted = 0 ORDER BY chapterNumber ASC")
     fun getChapterOutlineFlow(bookId: String): Flow<List<ChapterEntity>>
 
-    @Query("SELECT id, bookId, chapterId, chapterNumber, title, url, CASE WHEN content = '' THEN '' ELSE '…' END AS content, isRead, hash, downloadedAt, isArchived, readAt, isDeleted FROM chapters WHERE bookId = :bookId AND isArchived = 1 AND isDeleted = 0 ORDER BY chapterNumber ASC")
+    @Query("SELECT id, bookId, chapterId, chapterNumber, title, url, CASE WHEN contentLength = 0 THEN '' ELSE '…' END AS content, isRead, hash, downloadedAt, isArchived, readAt, isDeleted, contentLength FROM chapters WHERE bookId = :bookId AND isArchived = 1 AND isDeleted = 0 ORDER BY chapterNumber ASC")
     fun getArchivedChapterOutlineFlow(bookId: String): Flow<List<ChapterEntity>>
 
     /**
      * For sync: every chapter except trashed ones, without its text; `hash` carries
-     * "<hash>/<text length>" so a change of text is noticed without reading the text.
+     * "<hash>/<contentLength>" so a change of text is noticed without ever reading the text column.
      */
-    @Query("SELECT id, bookId, chapterId, chapterNumber, title, url, '' AS content, isRead, hash || '/' || length(content) AS hash, downloadedAt, isArchived, readAt, isDeleted FROM chapters WHERE bookId = :bookId AND isDeleted = 0 ORDER BY chapterNumber ASC")
+    @Query("SELECT id, bookId, chapterId, chapterNumber, title, url, '' AS content, isRead, hash || '/' || contentLength AS hash, downloadedAt, isArchived, readAt, isDeleted, contentLength FROM chapters WHERE bookId = :bookId AND isDeleted = 0 ORDER BY chapterNumber ASC")
     suspend fun getChapterSyncRows(bookId: String): List<ChapterEntity>
 
-    @Query("UPDATE chapters SET content = :content, hash = :hash, downloadedAt = :downloadedAt WHERE id = :id")
+    @Query("UPDATE chapters SET content = :content, contentLength = length(:content), hash = :hash, downloadedAt = :downloadedAt WHERE id = :id")
     suspend fun setChapterText(id: String, content: String, hash: String, downloadedAt: Long)
 
     /** Every chapter of a book, hidden and trashed ones included (for backups and sync). */
@@ -203,7 +203,7 @@ interface BookDao {
     @Query("UPDATE chapters SET isArchived = :isArchived WHERE id IN (:chapterIds)")
     suspend fun updateChaptersArchiveStatus(chapterIds: List<String>, isArchived: Boolean)
 
-    @Query("UPDATE chapters SET content = '' WHERE id IN (:chapterIds)")
+    @Query("UPDATE chapters SET content = '', contentLength = 0 WHERE id IN (:chapterIds)")
     suspend fun clearChapterContents(chapterIds: List<String>): Int
 
     // Soft Delete / Restore Chapters
@@ -228,26 +228,26 @@ interface BookDao {
     @Query("SELECT COUNT(*) FROM chapters WHERE bookId = :bookId AND isDeleted = 0")
     suspend fun getChapterCountForBook(bookId: String): Int
 
-    @Query("SELECT COUNT(*) FROM chapters WHERE bookId = :bookId AND content != '' AND isDeleted = 0")
+    @Query("SELECT COUNT(*) FROM chapters WHERE bookId = :bookId AND contentLength > 0 AND isDeleted = 0")
     suspend fun getDownloadedChapterCount(bookId: String): Int
 
-    @Query("SELECT COUNT(*) FROM chapters WHERE bookId = :bookId AND content != '' AND isDeleted = 0")
+    @Query("SELECT COUNT(*) FROM chapters WHERE bookId = :bookId AND contentLength > 0 AND isDeleted = 0")
     fun getDownloadedChapterCountFlow(bookId: String): Flow<Int>
 
-    @Query("SELECT * FROM chapters WHERE bookId = :bookId AND content = '' AND isDeleted = 0 ORDER BY chapterNumber ASC LIMIT :limit")
+    @Query("SELECT * FROM chapters WHERE bookId = :bookId AND contentLength = 0 AND isDeleted = 0 ORDER BY chapterNumber ASC LIMIT :limit")
     suspend fun getPendingChapters(bookId: String, limit: Int): List<ChapterEntity>
 
     /** Not-yet-downloaded chapters the user still wants (hidden ones are skipped). */
-    @Query("SELECT * FROM chapters WHERE bookId = :bookId AND content = '' AND isDeleted = 0 AND isArchived = 0 ORDER BY chapterNumber ASC LIMIT :limit")
+    @Query("SELECT * FROM chapters WHERE bookId = :bookId AND contentLength = 0 AND isDeleted = 0 AND isArchived = 0 ORDER BY chapterNumber ASC LIMIT :limit")
     suspend fun getPendingVisibleChapters(bookId: String, limit: Int): List<ChapterEntity>
 
-    @Query("SELECT COUNT(*) FROM chapters WHERE bookId = :bookId AND content = '' AND isDeleted = 0 AND isArchived = 0")
+    @Query("SELECT COUNT(*) FROM chapters WHERE bookId = :bookId AND contentLength = 0 AND isDeleted = 0 AND isArchived = 0")
     fun getPendingVisibleCountFlow(bookId: String): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM chapters WHERE bookId = :bookId AND content = '' AND isDeleted = 0 AND isArchived = 0")
+    @Query("SELECT COUNT(*) FROM chapters WHERE bookId = :bookId AND contentLength = 0 AND isDeleted = 0 AND isArchived = 0")
     suspend fun getPendingVisibleCount(bookId: String): Int
 
-    @Query("SELECT * FROM chapters WHERE bookId = :bookId AND content = '' AND isDeleted = 0 AND chapterNumber > :afterNumber ORDER BY chapterNumber ASC LIMIT 1")
+    @Query("SELECT * FROM chapters WHERE bookId = :bookId AND contentLength = 0 AND isDeleted = 0 AND chapterNumber > :afterNumber ORDER BY chapterNumber ASC LIMIT 1")
     suspend fun getNextPendingChapter(bookId: String, afterNumber: Int): ChapterEntity?
 
     @Query("SELECT COUNT(*) FROM chapters WHERE isDeleted = 0")
@@ -293,7 +293,7 @@ interface BookDao {
     suspend fun deleteChapterRecap(chapterId: String)
 
     // --- Bulk Updates / Find-and-Replace ---
-    @Query("UPDATE chapters SET content = :content WHERE id = :id")
+    @Query("UPDATE chapters SET content = :content, contentLength = length(:content) WHERE id = :id")
     suspend fun updateChapterContent(id: String, content: String)
 
     @Query("UPDATE chapters SET title = :title WHERE id = :id")
@@ -376,6 +376,9 @@ interface BookDao {
     @Query("SELECT * FROM replacement_rules ORDER BY createdAt DESC")
     suspend fun getAllReplacementRules(): List<TextReplacementRuleEntity>
 
+    @Query("SELECT * FROM replacement_rules WHERE id = :id")
+    suspend fun getReplacementRuleById(id: Long): TextReplacementRuleEntity?
+
     @Query("SELECT * FROM replacement_rules WHERE bookId IS NULL OR bookId = :bookId ORDER BY createdAt DESC")
     fun getReplacementRulesForBookFlow(bookId: String): Flow<List<TextReplacementRuleEntity>>
 
@@ -397,18 +400,18 @@ interface BookDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertReplacementRules(rules: List<TextReplacementRuleEntity>)
 
-    // --- Batch Aggregated Stats (Single-Query Elimination of N+1) ---
+    // --- Batch Aggregated Stats (Covering-Index Query — Zero Chapter Text Reads) ---
     @Query("""
         SELECT 
             b.id AS bookId,
             MAX(b.totalChapters) AS totalChapters,
             COUNT(CASE WHEN c.isRead = 0 AND c.isDeleted = 0 THEN 1 END) AS unreadCount,
-            COUNT(CASE WHEN c.content != '' AND c.isDeleted = 0 THEN 1 END) AS downloadedCount,
+            COUNT(CASE WHEN c.contentLength > 0 AND c.isDeleted = 0 THEN 1 END) AS downloadedCount,
             COALESCE(MAX(c.chapterNumber), 0) AS maxChapterNumber,
             COALESCE(MAX(CASE WHEN c.isRead = 1 AND c.isDeleted = 0 THEN c.chapterNumber ELSE 0 END), 0) AS maxReadChapterNumber,
             COUNT(CASE WHEN c.isRead = 1 AND c.isDeleted = 0 THEN 1 END) AS readCount,
-            COUNT(CASE WHEN c.isRead = 0 AND c.content != '' AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN 1 END) AS downloadedUnreadCount,
-            COALESCE(SUM(CASE WHEN c.isRead = 0 AND c.content != '' AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN length(c.content) ELSE 0 END), 0) AS downloadedUnreadChars
+            COUNT(CASE WHEN c.isRead = 0 AND c.contentLength > 0 AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN 1 END) AS downloadedUnreadCount,
+            COALESCE(SUM(CASE WHEN c.isRead = 0 AND c.contentLength > 0 AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN c.contentLength ELSE 0 END), 0) AS downloadedUnreadChars
         FROM books b
         LEFT JOIN chapters c ON b.id = c.bookId
         WHERE b.isDeleted = 0
@@ -421,12 +424,12 @@ interface BookDao {
             b.id AS bookId,
             MAX(b.totalChapters) AS totalChapters,
             COUNT(CASE WHEN c.isRead = 0 AND c.isDeleted = 0 THEN 1 END) AS unreadCount,
-            COUNT(CASE WHEN c.content != '' AND c.isDeleted = 0 THEN 1 END) AS downloadedCount,
+            COUNT(CASE WHEN c.contentLength > 0 AND c.isDeleted = 0 THEN 1 END) AS downloadedCount,
             COALESCE(MAX(c.chapterNumber), 0) AS maxChapterNumber,
             COALESCE(MAX(CASE WHEN c.isRead = 1 AND c.isDeleted = 0 THEN c.chapterNumber ELSE 0 END), 0) AS maxReadChapterNumber,
             COUNT(CASE WHEN c.isRead = 1 AND c.isDeleted = 0 THEN 1 END) AS readCount,
-            COUNT(CASE WHEN c.isRead = 0 AND c.content != '' AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN 1 END) AS downloadedUnreadCount,
-            COALESCE(SUM(CASE WHEN c.isRead = 0 AND c.content != '' AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN length(c.content) ELSE 0 END), 0) AS downloadedUnreadChars
+            COUNT(CASE WHEN c.isRead = 0 AND c.contentLength > 0 AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN 1 END) AS downloadedUnreadCount,
+            COALESCE(SUM(CASE WHEN c.isRead = 0 AND c.contentLength > 0 AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN c.contentLength ELSE 0 END), 0) AS downloadedUnreadChars
         FROM books b
         LEFT JOIN chapters c ON b.id = c.bookId
         WHERE b.isDeleted = 0
@@ -463,16 +466,16 @@ interface BookDao {
     // --- Storage Maintenance / Space Reclamation ---
     // Never clear text of imported local:// EPUB/TXT books or hand-added chapters inside online novels
     // because they cannot be re-downloaded.
-    @Query("UPDATE chapters SET content = '' WHERE bookId = :bookId AND isRead = 1 AND url NOT LIKE 'local://%' AND TRIM(url) != '' AND bookId IN (SELECT id FROM books WHERE url NOT LIKE 'local://%' AND url != '')")
+    @Query("UPDATE chapters SET content = '', contentLength = 0 WHERE bookId = :bookId AND isRead = 1 AND url NOT LIKE 'local://%' AND TRIM(url) != '' AND bookId IN (SELECT id FROM books WHERE url NOT LIKE 'local://%' AND url != '')")
     suspend fun clearReadChaptersContent(bookId: String): Int
 
-    @Query("UPDATE chapters SET content = '' WHERE isRead = 1 AND url NOT LIKE 'local://%' AND TRIM(url) != '' AND bookId IN (SELECT id FROM books WHERE url NOT LIKE 'local://%' AND url != '')")
+    @Query("UPDATE chapters SET content = '', contentLength = 0 WHERE isRead = 1 AND url NOT LIKE 'local://%' AND TRIM(url) != '' AND bookId IN (SELECT id FROM books WHERE url NOT LIKE 'local://%' AND url != '')")
     suspend fun clearAllReadChaptersContent(): Int
 
-    @Query("SELECT COUNT(*) FROM chapters WHERE content != '' AND isDeleted = 0")
+    @Query("SELECT COUNT(*) FROM chapters WHERE contentLength > 0 AND isDeleted = 0")
     suspend fun getTotalDownloadedChapterCount(): Int
 
-    @Query("SELECT COUNT(*) FROM chapters WHERE content != '' AND isDeleted = 0")
+    @Query("SELECT COUNT(*) FROM chapters WHERE contentLength > 0 AND isDeleted = 0")
     fun getTotalDownloadedChapterCountFlow(): Flow<Int>
 
     @Query("SELECT id FROM bookmarks WHERE bookId = :bookId AND note = 'Auto-saved Progress' AND id != :keepId")

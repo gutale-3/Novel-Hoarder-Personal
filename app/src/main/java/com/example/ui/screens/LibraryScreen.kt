@@ -642,13 +642,13 @@ fun LibraryScreen(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-            shape = RoundedCornerShape(16.dp),
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+            shape = RoundedCornerShape(14.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
         ) {
             Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 OutlinedTextField(
                     value = searchQuery,
@@ -987,7 +987,7 @@ fun LibraryScreen(
                                 )
                             )
                             Text(
-                                text = "Try modifying your search or download new books from 'Scrape' tab.",
+                                text = "Try modifying your search or add new novels from the 'Add' tab.",
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                                 ),
@@ -1094,7 +1094,6 @@ fun LibraryScreen(
                         onUpdateCategory = { newCategory ->
                             scope.launch {
                                 viewModel.repository.updateBookCategory(book.id, newCategory)
-                                viewModel.cloudSync.recordBookMetaUpdate(book.id)
                                 android.widget.Toast.makeText(context, "Moved to '$newCategory'", android.widget.Toast.LENGTH_SHORT).show()
                             }
                         },
@@ -1143,169 +1142,18 @@ fun LibraryScreen(
             }
         }
     } else {
-        // --- DELETED ITEMS (TRASH) SECTION ---
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(16.dp)
-        ) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TabRow(
-                        selectedTabIndex = trashSubTab,
-                        modifier = Modifier.weight(1f),
-                        containerColor = Color.Transparent,
-                        contentColor = MaterialTheme.colorScheme.primary
-                    ) {
-                        Tab(
-                            selected = trashSubTab == 0,
-                            onClick = { trashSubTab = 0 },
-                            text = { Text("Novels (${deletedBooks.size})", fontWeight = FontWeight.Bold) }
-                        )
-                        Tab(
-                            selected = trashSubTab == 1,
-                            onClick = { trashSubTab = 1 },
-                            text = { Text("Chapters (${deletedChapters.size})", fontWeight = FontWeight.Bold) }
-                        )
-                    }
-                    if (deletedBooks.isNotEmpty() || deletedChapters.isNotEmpty()) {
-                        IconButton(
-                            onClick = { showEmptyTrashDialog = true }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteSweep,
-                                contentDescription = "Empty Trash",
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (trashSubTab == 0) {
-                if (deletedBooks.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text("No deleted novels in trash.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(deletedBooks) { book ->
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(book.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("Author: ${book.author}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text("${book.totalChapters} chapters", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                    Button(
-                                        onClick = { viewModel.library.restoreBook(book.id) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Restore", fontSize = 12.sp)
-                                    }
-                                    IconButton(
-                                        onClick = { viewModel.library.permanentlyDeleteBook(book.id) }
-                                    ) {
-                                        Icon(Icons.Default.DeleteForever, contentDescription = "Delete Permanently", tint = MaterialTheme.colorScheme.error)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                if (deletedChapters.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text("No deleted chapters in trash.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(deletedChapters) { ch ->
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(ch.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("Chapter #${ch.chapterNumber}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    Button(
-                                        onClick = { viewModel.library.restoreChapter(ch.id) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Restore", fontSize = 12.sp)
-                                    }
-                                    IconButton(
-                                        onClick = { viewModel.library.permanentlyDeleteChapter(ch.id) }
-                                    ) {
-                                        Icon(Icons.Default.DeleteForever, contentDescription = "Delete Permanently", tint = MaterialTheme.colorScheme.error)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        LibraryTrashSection(
+            deletedBooks = deletedBooks,
+            deletedChapters = deletedChapters,
+            trashSubTab = trashSubTab,
+            onSelectSubTab = { trashSubTab = it },
+            onRequestEmptyTrash = { showEmptyTrashDialog = true },
+            onRestoreBook = { viewModel.library.restoreBook(it) },
+            onPermanentlyDeleteBook = { viewModel.library.permanentlyDeleteBook(it) },
+            onRestoreChapter = { viewModel.library.restoreChapter(it) },
+            onPermanentlyDeleteChapter = { viewModel.library.permanentlyDeleteChapter(it) },
+            modifier = Modifier.weight(1f)
+        )
     }
 
     if (showEmptyTrashDialog) {

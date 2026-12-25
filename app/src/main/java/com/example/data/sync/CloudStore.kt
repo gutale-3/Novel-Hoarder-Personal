@@ -1,5 +1,6 @@
 package com.example.data.sync
 
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -38,26 +39,52 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
             when (c.responseCode) {
                 in 200..299 -> {}
                 403 -> throw WrongPasswordException()
+                413 -> {
+                    val detail = runCatching { c.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
+                    throw java.io.IOException(detail.ifBlank { "Cloud storage limit reached (413)" })
+                }
                 else -> throw java.io.IOException("Sync service answered ${c.responseCode}")
             }
         } finally { c.disconnect() }
     }
 
-    /** Deletes all synced blobs in this password's cloud space. */
+    /**
+     * Deletes all synced blobs in this password's cloud space.
+     * Supports paginated deletion (HTTP 200 {"complete":false}) so large libraries (2,800+ files)
+     * finish cleanly within Cloudflare Workers' per-request subrequest limits.
+     */
     fun deleteSpace() {
-        val c = (URL("${baseUrl.trimEnd('/')}/v1/${crypto.space}").openConnection() as HttpURLConnection).apply {
-            requestMethod = "DELETE"
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            setRequestProperty("X-Sync-Token", crypto.token)
-        }
-        try {
-            when (c.responseCode) {
-                in 200..299 -> {}
-                403 -> throw WrongPasswordException()
-                404, 405 -> throw java.io.IOException("Sync server does not support cloud deletion yet — update and deploy sync-server first")
-                else -> throw java.io.IOException("Sync service answered ${c.responseCode}")
+        var totalDeleted = 0
+        for (batch in 1..500) {
+            val c = (URL("${baseUrl.trimEnd('/')}/v1/${crypto.space}").openConnection() as HttpURLConnection).apply {
+                requestMethod = "DELETE"
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                setRequestProperty("X-Sync-Token", crypto.token)
             }
-        } finally { c.disconnect() }
+            try {
+                when (val code = c.responseCode) {
+                    204 -> return
+                    in 200..299 -> {
+                        val body = runCatching { c.inputStream.bufferedReader().use { it.readText() } }.getOrDefault("")
+                        if (body.isBlank()) return
+                        val json = runCatching { JSONObject(body) }.getOrNull() ?: return
+                        totalDeleted += json.optInt("deleted", 0)
+                        if (json.optBoolean("complete", true)) return
+                    }
+                    403 -> throw WrongPasswordException()
+                    404, 405 -> throw java.io.IOException("Sync server does not support cloud deletion yet — update and deploy sync-server first")
+                    429 -> throw java.io.IOException(
+                        if (totalDeleted > 0) "Deleted $totalDeleted files so far; server rate or daily limit reached — tap Delete cloud data again later to finish."
+                        else "Server rate or daily limit reached — try again later."
+                    )
+                    else -> throw java.io.IOException(
+                        if (totalDeleted > 0) "Deleted $totalDeleted files, then sync service answered $code — tap again to finish."
+                        else "Sync service answered $code"
+                    )
+                }
+            } finally { c.disconnect() }
+        }
+        throw java.io.IOException("Deleted $totalDeleted files, more remain — tap Delete cloud data again to finish.")
     }
 }
