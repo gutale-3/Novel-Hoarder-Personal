@@ -26,6 +26,7 @@ class ChapterUpdateWorker(
         const val CHANNEL_ID = "chapter_updates_channel"
         const val NOTIFICATION_ID_BASE = 2000
         const val CHECK_NOW_WORK_NAME = "novel_chapter_update_check_now"
+        private const val KEY_MANUAL = "manual_check"
         /** Upper bound per book per background run, so one novel cannot hog the run. */
         const val MAX_AUTO_PER_RUN = 150
         private const val RUN_BUDGET_MS = 8 * 60 * 1000L
@@ -33,6 +34,7 @@ class ChapterUpdateWorker(
         /** Runs the update check once, right away, for the Updates tab's "Check now" button. */
         fun checkNow(context: Context) {
             val request = androidx.work.OneTimeWorkRequestBuilder<ChapterUpdateWorker>()
+                .setInputData(androidx.work.workDataOf(KEY_MANUAL to true))
                 .setConstraints(
                     androidx.work.Constraints.Builder()
                         .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
@@ -83,8 +85,9 @@ class ChapterUpdateWorker(
 
     override suspend fun doWork(): Result {
         val prefs = context.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
+        val isManual = inputData.getBoolean(KEY_MANUAL, false)
         val isEnabled = prefs.getBoolean("enable_auto_check_updates", true)
-        if (!isEnabled) {
+        if (!isEnabled && !isManual) {
             return Result.success()
         }
 
@@ -109,6 +112,9 @@ class ChapterUpdateWorker(
         for (book in books) {
             if (isStopped || System.currentTimeMillis() > deadline) break
             if (book.url.startsWith("local://")) continue
+            if (!isManual && (book.category.equals("Completed", ignoreCase = true) ||
+                    book.category.equals("Dropped", ignoreCase = true))
+            ) continue
             try {
                 val scraper = SourceManager.getSourceForUrl(book.url)
                 val bookUrl = book.url
@@ -138,7 +144,7 @@ class ChapterUpdateWorker(
 
                 if (chapterUrls.isNotEmpty()) {
                     val localChapters = withContext(Dispatchers.IO) {
-                        bookDao.getChaptersForBook(book.id)
+                        bookDao.getAllChaptersForBookIncludingHidden(book.id).filter { !it.isDeleted }
                     }
                     val maxChapNum = localChapters.maxOfOrNull { it.chapterNumber } ?: 0
 

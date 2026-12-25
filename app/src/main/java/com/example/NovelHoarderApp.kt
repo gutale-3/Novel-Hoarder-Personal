@@ -74,7 +74,7 @@ class AppContainer(val application: Application) {
     }
 
     val textRules by lazy {
-        TextReplacementManager(repository, appScope)
+        TextReplacementManager(repository, appScope) { cloudSync }
     }
 
     val sourceMigration by lazy {
@@ -104,6 +104,18 @@ class NovelHoarderApp : Application() {
             runCatching { container.pluginManager.updateFromRemoteIfDue() }
                 .onFailure { Log.w("NovelHoarderApp", "Remote plugin update failed", it) }
             com.example.util.AppUpdater.checkIfDue(this@NovelHoarderApp)
+            // Smart Space Saver: when enabled, prune old read chapters of online novels at most once every 24h.
+            if (container.settings.autoPruneReadChaptersEnabled) {
+                val p = getSharedPreferences("novel_hoarder_prefs", MODE_PRIVATE)
+                val now = System.currentTimeMillis()
+                val lastPrune = p.getLong("last_auto_prune_at", 0L)
+                if (now - lastPrune >= 24L * 60L * 60L * 1000L) {
+                    runCatching {
+                        container.repository.pruneOldReadChapters(container.settings.keepLastReadChaptersCount)
+                        p.edit().putLong("last_auto_prune_at", now).apply()
+                    }.onFailure { Log.w("NovelHoarderApp", "Smart Space Saver auto-prune failed", it) }
+                }
+            }
         }
         try {
             com.example.background.ChapterUpdateWorker.schedulePeriodicUpdates(this)

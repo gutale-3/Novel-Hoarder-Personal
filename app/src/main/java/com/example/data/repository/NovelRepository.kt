@@ -290,6 +290,9 @@ class NovelRepository(private val bookDao: BookDao) {
     // --- Storage Space Reclamation ---
     suspend fun clearReadChaptersContent(bookId: String): Int = bookDao.clearReadChaptersContent(bookId)
     suspend fun clearAllReadChaptersContent(): Int = bookDao.clearAllReadChaptersContent()
+    suspend fun getTotalDownloadedChapterCount(): Int = bookDao.getTotalDownloadedChapterCount()
+    fun getTotalDownloadedChapterCountFlow(): Flow<Int> = bookDao.getTotalDownloadedChapterCountFlow()
+    suspend fun deleteOtherAutoSaveBookmarks(bookId: String, keepId: String) = bookDao.deleteOtherAutoSaveBookmarks(bookId, keepId)
 
     // --- Glossary & Text Rule application helpers ---
     fun applyGlossary(text: String, glossary: List<GlossaryEntity>): String {
@@ -323,6 +326,7 @@ class NovelRepository(private val bookDao: BookDao) {
     /**
      * Smart Space Saver:
      * Prunes text content from read chapters older than the latest [keepLastCount] read chapters for each book.
+     * Skips imported local:// EPUB/TXT books because they cannot be re-downloaded.
      * All metadata, chapter numbers, read flags, and bookmarks are preserved.
      * Returns the total count of chapters whose text was cleared to free device storage.
      */
@@ -330,6 +334,7 @@ class NovelRepository(private val bookDao: BookDao) {
         val books = getAllBooks()
         var totalPruned = 0
         for (book in books) {
+            if (book.url.startsWith("local://", ignoreCase = true) || book.url.isBlank()) continue
             val chapters = getChapters(book.id)
             val readWithContent = chapters
                 .filter { it.isRead && it.content.isNotBlank() }

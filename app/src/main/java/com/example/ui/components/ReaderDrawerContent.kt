@@ -229,6 +229,7 @@ fun ReaderDrawerContent(
                                         onClick = {
                                             scope.launch {
                                                 viewModel.repository.deleteBookmark(b.id)
+                                                viewModel.cloudSync.recordBookmarkRemoval(b.id)
                                             }
                                         },
                                         modifier = Modifier.size(24.dp)

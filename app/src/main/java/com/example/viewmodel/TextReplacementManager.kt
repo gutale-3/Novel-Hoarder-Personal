@@ -13,7 +13,8 @@ import kotlinx.coroutines.withContext
 
 class TextReplacementManager(
     private val repository: NovelRepository,
-    private val coroutineScope: CoroutineScope
+    private val coroutineScope: CoroutineScope,
+    private val cloudSyncProvider: (() -> com.example.data.sync.CloudSync?)? = null
 ) {
     var lastOperationStatus by mutableStateOf<String?>(null)
 
@@ -40,6 +41,7 @@ class TextReplacementManager(
                 isEnabled = true,
                 createdAt = System.currentTimeMillis()
             )
+            cloudSyncProvider?.invoke()?.clearTextRuleRemoval(bookId, pattern, replacement, isRegex)
             val id = repository.insertReplacementRule(rule)
             withContext(Dispatchers.Main) {
                 onComplete(id)
@@ -49,18 +51,36 @@ class TextReplacementManager(
 
     fun updateRule(rule: TextReplacementRuleEntity) {
         coroutineScope.launch(Dispatchers.IO) {
-            repository.updateReplacementRule(rule)
+            val previous = repository.getAllReplacementRules().find { it.id == rule.id }
+            val sync = cloudSyncProvider?.invoke()
+            if (previous != null) {
+                val oldKey = com.example.data.sync.CloudSync.textRuleKey(
+                    previous.bookId, previous.pattern, previous.replacement, previous.isRegex
+                )
+                val newKey = com.example.data.sync.CloudSync.textRuleKey(
+                    rule.bookId, rule.pattern, rule.replacement, rule.isRegex
+                )
+                if (oldKey != newKey) {
+                    sync?.recordTextRuleRemoval(previous.bookId, previous.pattern, previous.replacement, previous.isRegex)
+                }
+            }
+            sync?.clearTextRuleRemoval(rule.bookId, rule.pattern, rule.replacement, rule.isRegex)
+            repository.updateReplacementRule(rule.copy(createdAt = System.currentTimeMillis()))
         }
     }
 
     fun deleteRule(rule: TextReplacementRuleEntity) {
         coroutineScope.launch(Dispatchers.IO) {
+            cloudSyncProvider?.invoke()?.recordTextRuleRemoval(rule.bookId, rule.pattern, rule.replacement, rule.isRegex)
             repository.deleteReplacementRule(rule)
         }
     }
 
     fun deleteRuleById(id: Long) {
         coroutineScope.launch(Dispatchers.IO) {
+            repository.getAllReplacementRules().find { it.id == id }?.let { rule ->
+                cloudSyncProvider?.invoke()?.recordTextRuleRemoval(rule.bookId, rule.pattern, rule.replacement, rule.isRegex)
+            }
             repository.deleteReplacementRuleById(id)
         }
     }
@@ -118,6 +138,12 @@ class TextReplacementManager(
                     val originalContent = ch.content
                     val newContent = repository.applyReplacementRules(originalContent, rules)
                     if (newContent != originalContent) {
+                        repository.saveChapterHistorySnapshot(
+                            chapterId = ch.id,
+                            bookId = ch.bookId,
+                            currentContent = originalContent,
+                            description = "Before batch text replacement rules"
+                        )
                         repository.updateChapterContent(ch.id, newContent)
                         modifiedChapters++
                         totalReplacements++
@@ -160,6 +186,12 @@ class TextReplacementManager(
             if (chapter.content.contains(findText, ignoreCase = true)) {
                 val matches = regex.findAll(chapter.content).count()
                 if (matches > 0) {
+                    repository.saveChapterHistorySnapshot(
+                        chapterId = chapter.id,
+                        bookId = chapter.bookId,
+                        currentContent = chapter.content,
+                        description = "Before bulk replace (\"${findText.take(24)}\")"
+                    )
                     val updatedContent = chapter.content.replace(findText, replaceText, ignoreCase = true)
                     repository.updateChapterContent(chapter.id, updatedContent)
                     chaptersModified++

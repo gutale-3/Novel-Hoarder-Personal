@@ -123,12 +123,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
-            }
-        }
-
         // On rotation/theme change the back stack is restored; handling the same launch intent
         // again would stack a second copy of the screen.
         if (savedInstanceState == null) handleIntent(intent)
@@ -264,7 +258,7 @@ class MainActivity : ComponentActivity() {
                                     Text(
                                         text = when (currentRoute) {
                                             "home" -> "Inkvault"
-                                            "scrape" -> "Scraper Terminal"
+                                            "scrape" -> "Add a Novel"
                                             else -> "Inkvault"
                                         },
                                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)

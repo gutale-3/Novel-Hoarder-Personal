@@ -461,11 +461,21 @@ interface BookDao {
     suspend fun searchAllChapters(query: String, limit: Int = 100): List<ChapterEntity>
 
     // --- Storage Maintenance / Space Reclamation ---
-    @Query("UPDATE chapters SET content = '' WHERE bookId = :bookId AND isRead = 1")
+    // Never clear text of imported local:// EPUB/TXT books because they cannot be re-downloaded.
+    @Query("UPDATE chapters SET content = '' WHERE bookId = :bookId AND isRead = 1 AND bookId IN (SELECT id FROM books WHERE url NOT LIKE 'local://%' AND url != '')")
     suspend fun clearReadChaptersContent(bookId: String): Int
 
-    @Query("UPDATE chapters SET content = '' WHERE isRead = 1")
+    @Query("UPDATE chapters SET content = '' WHERE isRead = 1 AND bookId IN (SELECT id FROM books WHERE url NOT LIKE 'local://%' AND url != '')")
     suspend fun clearAllReadChaptersContent(): Int
+
+    @Query("SELECT COUNT(*) FROM chapters WHERE content != '' AND isDeleted = 0")
+    suspend fun getTotalDownloadedChapterCount(): Int
+
+    @Query("SELECT COUNT(*) FROM chapters WHERE content != '' AND isDeleted = 0")
+    fun getTotalDownloadedChapterCountFlow(): Flow<Int>
+
+    @Query("DELETE FROM bookmarks WHERE bookId = :bookId AND note = 'Auto-saved Progress' AND id != :keepId")
+    suspend fun deleteOtherAutoSaveBookmarks(bookId: String, keepId: String)
 
     // --- Chapter Revision History & Undo/Redo ---
     @Insert(onConflict = OnConflictStrategy.REPLACE)

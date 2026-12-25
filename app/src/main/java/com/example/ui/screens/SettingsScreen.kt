@@ -1089,7 +1089,10 @@ fun SettingsScreen(
                             Text("Total App Storage: ${StorageMaintenanceManager.formatBytes(bd.totalSizeBytes)}", style = MaterialTheme.typography.bodyMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
                             Text("• Database: ${StorageMaintenanceManager.formatBytes(bd.databaseSizeBytes)} (${bd.totalBooksCount} books, ${bd.totalChaptersCount} chapters)", style = MaterialTheme.typography.bodySmall)
                             Text("• Book Covers: ${StorageMaintenanceManager.formatBytes(bd.coversSizeBytes)}", style = MaterialTheme.typography.bodySmall)
-                            Text("• Export & Temp Cache: ${StorageMaintenanceManager.formatBytes(bd.tempExportsSizeBytes + bd.otherCacheSizeBytes)}", style = MaterialTheme.typography.bodySmall)
+                            Text("• Compiled Exports & Temp Cache: ${StorageMaintenanceManager.formatBytes(bd.tempExportsSizeBytes + bd.otherCacheSizeBytes)}", style = MaterialTheme.typography.bodySmall)
+                            if (bd.localBackupsSizeBytes > 0) {
+                                Text("• Local Backups: ${StorageMaintenanceManager.formatBytes(bd.localBackupsSizeBytes)}", style = MaterialTheme.typography.bodySmall)
+                            }
                         } else {
                             Text("Calculating storage...", style = MaterialTheme.typography.bodySmall)
                         }
@@ -1104,7 +1107,7 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Smart Space Saver", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-                                Text("Retain full chapter text for only the last X read chapters. Bookmarks, read flags, and stats are preserved.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Automatically trims old read chapters of online novels daily (keeps last X read; imported EPUB/TXT books, bookmarks, and stats are never erased).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Switch(
                                 checked = settingsManager.autoPruneReadChaptersEnabled,

@@ -56,15 +56,52 @@ object BackupRestoreManager {
         readAt = c.optLong("readAt", 0L).takeIf { it > 0 },
         isArchived = c.optBoolean("isArchived", false),
         isDeleted = c.optBoolean("isDeleted", false),
-        downloadedAt = c.optLong("downloadedAt", System.currentTimeMillis())
+        downloadedAt = c.optLong("downloadedAt", 0L)
     )
+
+    /**
+     * Merges incoming backup chapters with local chapters without ever erasing newer or non-blank
+     * chapter text already downloaded on this device.
+     */
+    private suspend fun mergeAndInsertChapters(repository: NovelRepository, incoming: List<ChapterEntity>) {
+        if (incoming.isEmpty()) return
+        val byBook = incoming.groupBy { it.bookId }
+        val merged = ArrayList<ChapterEntity>(incoming.size)
+        for ((bookId, list) in byBook) {
+            val localById = repository.getAllChaptersIncludingHidden(bookId).associateBy { it.id }
+            for (inc in list) {
+                val existing = localById[inc.id]
+                if (existing == null) {
+                    merged += inc
+                } else {
+                    val keepExistingText = existing.content.isNotBlank() &&
+                        (inc.content.isBlank() || existing.downloadedAt > inc.downloadedAt)
+                    val finalContent = if (keepExistingText) existing.content else inc.content
+                    val finalHash = if (keepExistingText) existing.hash else inc.hash
+                    val finalDownloadedAt = if (keepExistingText) existing.downloadedAt else inc.downloadedAt
+                    merged += inc.copy(
+                        title = inc.title.ifBlank { existing.title },
+                        url = inc.url.ifBlank { existing.url },
+                        content = finalContent,
+                        hash = finalHash,
+                        downloadedAt = finalDownloadedAt,
+                        isRead = existing.isRead || inc.isRead,
+                        readAt = existing.readAt ?: inc.readAt,
+                        isArchived = existing.isArchived,
+                        isDeleted = existing.isDeleted && inc.isDeleted
+                    )
+                }
+            }
+        }
+        repository.insertChapters(merged)
+    }
 
     /**
      * Writes a backup ZIP: library metadata, then one "chapters/<n>.jsonl" entry per novel (one
      * chapter per line, one novel in memory at a time), then covers.
      */
     private suspend fun writeArchive(context: Context, repository: NovelRepository, out: java.io.OutputStream) {
-        val meta = generateBackupMetadataJson(repository, includeChapters = false)
+        val meta = generateBackupMetadataJson(repository, includeChapters = false, context = context)
         ZipOutputStream(BufferedOutputStream(out)).use { zipOut ->
             zipOut.putNextEntry(ZipEntry("backup_metadata.json"))
             zipOut.write(meta.toByteArray(Charsets.UTF_8))
@@ -127,16 +164,16 @@ object BackupRestoreManager {
                 }
             }
             val json = jsonString ?: return null
-            val books = importJsonString(repository, json)
+            val books = importJsonString(repository, json, context = context)
             staging.listFiles()?.sortedBy { it.nameWithoutExtension.toIntOrNull() ?: 0 }?.forEach { file ->
                 val batch = ArrayList<ChapterEntity>(300)
                 file.bufferedReader(Charsets.UTF_8).useLines { lines ->
                     lines.filter { it.isNotBlank() }.forEachIndexed { i, line ->
                         batch += chapterFromJson(JSONObject(line), i)
-                        if (batch.size >= 300) { repository.insertChapters(batch.toList()); batch.clear() }
+                        if (batch.size >= 300) { mergeAndInsertChapters(repository, batch.toList()); batch.clear() }
                     }
                 }
-                if (batch.isNotEmpty()) repository.insertChapters(batch)
+                if (batch.isNotEmpty()) mergeAndInsertChapters(repository, batch)
             }
             return books
         } finally {
@@ -166,7 +203,8 @@ object BackupRestoreManager {
      */
     suspend fun generateBackupMetadataJson(
         repository: NovelRepository,
-        includeChapters: Boolean = true
+        includeChapters: Boolean = true,
+        context: Context? = null
     ): String = withContext(Dispatchers.IO) {
         val books = backupBooks(repository)
         val allChapters = mutableListOf<ChapterEntity>()
@@ -284,6 +322,10 @@ object BackupRestoreManager {
                 })
             }
             put("replacementRules", rulesArray)
+
+            if (context != null) {
+                writeExtrasToJson(context, books, this)
+            }
         }
 
         root.toString(2)
@@ -311,14 +353,18 @@ object BackupRestoreManager {
             if (jsonString.isNullOrBlank()) {
                 return@withContext Result.failure(IllegalArgumentException("Invalid or empty backup file"))
             }
-            Result.success(importJsonString(repository, jsonString))
+            Result.success(importJsonString(repository, jsonString, context = context))
         } catch (e: Exception) {
             e.printStackTrace()
             Result.failure(e)
         }
     }
 
-    suspend fun importJsonString(repository: NovelRepository, jsonString: String): Int = withContext(Dispatchers.IO) {
+    suspend fun importJsonString(
+        repository: NovelRepository,
+        jsonString: String,
+        context: Context? = null
+    ): Int = withContext(Dispatchers.IO) {
         val root = JSONObject(jsonString)
         val booksArray = root.optJSONArray("books") ?: JSONArray()
         var importedBooksCount = 0
@@ -370,7 +416,8 @@ object BackupRestoreManager {
                             isRead = c.optBoolean("isRead", false),
                             readAt = if (c.has("readAt") && c.getLong("readAt") > 0) c.getLong("readAt") else null,
                             isArchived = c.optBoolean("isArchived", false),
-                            isDeleted = c.optBoolean("isDeleted", false)
+                            isDeleted = c.optBoolean("isDeleted", false),
+                            downloadedAt = c.optLong("downloadedAt", 0L)
                         )
                     )
                 }
@@ -410,7 +457,8 @@ object BackupRestoreManager {
                         isRead = c.optBoolean("isRead", false),
                         readAt = if (c.has("readAt") && c.getLong("readAt") > 0) c.getLong("readAt") else null,
                         isArchived = c.optBoolean("isArchived", false),
-                        isDeleted = c.optBoolean("isDeleted", false)
+                        isDeleted = c.optBoolean("isDeleted", false),
+                        downloadedAt = c.optLong("downloadedAt", 0L)
                     )
                 )
             }
@@ -490,10 +538,34 @@ object BackupRestoreManager {
             }
         }
 
-        // Insert-or-update each book: a REPLACE would delete the existing row first, and the
-        // database cascades that to all of the book's chapters and glossaries.
-        booksList.forEach { repository.insertBook(it) }
-        if (chaptersList.isNotEmpty()) repository.insertChapters(chaptersList)
+        // Insert-or-update each book non-destructively: preserve newer local reading progress and
+        // higher chapter counts, and avoid REPLACE which cascades to chapters and glossaries.
+        booksList.forEach { incoming ->
+            val existing = repository.getBook(incoming.id)
+            if (existing == null) {
+                repository.insertBook(incoming)
+            } else {
+                val localIsAhead = existing.updatedAt > incoming.updatedAt &&
+                    existing.lastReadChapterNumber >= incoming.lastReadChapterNumber
+                repository.insertBook(
+                    incoming.copy(
+                        totalChapters = maxOf(existing.totalChapters, incoming.totalChapters),
+                        lastReadChapterId = if (localIsAhead && !existing.lastReadChapterId.isNullOrBlank()) {
+                            existing.lastReadChapterId
+                        } else {
+                            incoming.lastReadChapterId ?: existing.lastReadChapterId
+                        },
+                        lastReadChapterNumber = if (localIsAhead) {
+                            existing.lastReadChapterNumber
+                        } else {
+                            maxOf(existing.lastReadChapterNumber, incoming.lastReadChapterNumber)
+                        },
+                        updatedAt = maxOf(existing.updatedAt, incoming.updatedAt)
+                    )
+                )
+            }
+        }
+        if (chaptersList.isNotEmpty()) mergeAndInsertChapters(repository, chaptersList)
 
         // Rows that point at a novel that isn't in this library would fail the whole restore.
         val known = HashMap<String, Boolean>()
@@ -513,8 +585,233 @@ object BackupRestoreManager {
         rulesList.filter { Triple(it.bookId, it.pattern, it.replacement) !in haveRules }
             .takeIf { it.isNotEmpty() }?.let { repository.insertReplacementRules(it) }
 
+        // Restore exact reading positions, TTS presets, pronunciation rules, Up Next queue, settings, and custom plugins.
+        if (context != null) {
+            restoreExtrasFromJson(context, root)
+        }
+
         importedBooksCount
     }
+
+    private fun writeExtrasToJson(context: Context, books: List<BookEntity>, root: JSONObject) {
+        val prefs = context.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
+        val allPrefs = prefs.all
+
+        // Exact reading positions & active reading session
+        val readingProgress = JSONObject()
+        val ttsPresets = JSONObject()
+        for ((k, v) in allPrefs) {
+            when {
+                k.startsWith("progress_chapter_") || k.startsWith("progress_para_") || k.startsWith("progress_at_") ||
+                    k == "active_reading_book_id" || k == "active_reading_chapter_id" || k == "active_reading_para_index" -> {
+                    when (v) {
+                        is String -> readingProgress.put(k, v)
+                        is Int -> readingProgress.put(k, v)
+                        is Long -> readingProgress.put(k, v)
+                    }
+                }
+                k.startsWith("tts_speed_") || k.startsWith("tts_pitch_") || k.startsWith("tts_voice_") -> {
+                    when (v) {
+                        is String -> ttsPresets.put(k, v)
+                        is Float -> ttsPresets.put(k, v.toDouble())
+                    }
+                }
+            }
+        }
+        root.put("readingProgress", readingProgress)
+        root.put("ttsPresets", ttsPresets)
+
+        // Spoken pronunciation rules (global + per-book)
+        val pronObj = JSONObject()
+        val globalArr = JSONArray()
+        for (r in PronunciationRules.load(context, null)) {
+            globalArr.put(JSONObject().put("w", r.written).put("s", r.spoken).put("ww", r.wholeWord))
+        }
+        pronObj.put("global", globalArr)
+        val booksPronObj = JSONObject()
+        for (b in books) {
+            val rules = PronunciationRules.load(context, b.id)
+            if (rules.isNotEmpty()) {
+                val arr = JSONArray()
+                for (r in rules) arr.put(JSONObject().put("w", r.written).put("s", r.spoken).put("ww", r.wholeWord))
+                booksPronObj.put(b.id, arr)
+            }
+        }
+        pronObj.put("books", booksPronObj)
+        root.put("pronunciationRules", pronObj)
+
+        // Smart Audio Queue ("Up Next")
+        val queueArr = JSONArray()
+        for (bid in AudioQueueManager.load(context)) queueArr.put(bid)
+        root.put("audioQueue", queueArr)
+
+        // Key App & Reader Settings
+        val settingsObj = JSONObject()
+        for (k in BACKUP_SETTING_KEYS) {
+            val v = allPrefs[k] ?: continue
+            when (v) {
+                is Boolean -> settingsObj.put(k, v)
+                is Int -> settingsObj.put(k, v)
+                is Long -> settingsObj.put(k, v)
+                is Float -> settingsObj.put(k, v.toDouble())
+                is String -> settingsObj.put(k, v)
+            }
+        }
+        root.put("appSettings", settingsObj)
+
+        // Custom Site Plugins
+        val pluginsObj = JSONObject()
+        val pluginDir = File(context.filesDir, "plugins")
+        if (pluginDir.exists() && pluginDir.isDirectory) {
+            pluginDir.listFiles { f -> f.isFile && f.extension.equals("json", ignoreCase = true) }?.forEach { file ->
+                runCatching { pluginsObj.put(file.name, file.readText(Charsets.UTF_8)) }
+            }
+        }
+        root.put("customPlugins", pluginsObj)
+    }
+
+    private fun restoreExtrasFromJson(context: Context, root: JSONObject) {
+        val prefs = context.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+
+        // Reading positions (only overwrite a book's progress if backup is newer or local has none)
+        root.optJSONObject("readingProgress")?.let { prog ->
+            val keysToSkip = HashSet<String>()
+            for (k in prog.keys()) {
+                if (k.startsWith("progress_at_")) {
+                    val bookId = k.removePrefix("progress_at_")
+                    val backupAt = prog.optLong(k, 0L)
+                    val localAt = prefs.getLong(k, 0L)
+                    if (localAt > backupAt) {
+                        keysToSkip.add(bookId)
+                    }
+                }
+            }
+            for (k in prog.keys()) {
+                val bookId = when {
+                    k.startsWith("progress_chapter_") -> k.removePrefix("progress_chapter_")
+                    k.startsWith("progress_at_") -> k.removePrefix("progress_at_")
+                    k.startsWith("progress_para_") -> {
+                        val rest = k.removePrefix("progress_para_")
+                        keysToSkip.firstOrNull { rest.startsWith("${it}_") }
+                    }
+                    else -> null
+                }
+                if (bookId != null && bookId in keysToSkip) continue
+                val v = prog.opt(k)
+                when {
+                    k.startsWith("progress_at_") -> editor.putLong(k, prog.optLong(k, 0L))
+                    k.startsWith("progress_para_") || k == "active_reading_para_index" -> editor.putInt(k, prog.optInt(k, 0))
+                    v is String -> editor.putString(k, v)
+                    v is Number -> editor.putInt(k, v.toInt())
+                }
+            }
+        }
+
+        // Per-book TTS presets
+        root.optJSONObject("ttsPresets")?.let { tts ->
+            for (k in tts.keys()) {
+                when {
+                    k.startsWith("tts_speed_") || k.startsWith("tts_pitch_") -> {
+                        val f = tts.optDouble(k, -1.0).toFloat()
+                        if (f > 0f) editor.putFloat(k, f)
+                    }
+                    k.startsWith("tts_voice_") -> {
+                        val s = tts.optString(k)
+                        if (s.isNotBlank()) editor.putString(k, s)
+                    }
+                }
+            }
+        }
+
+        // Key App & Reader Settings
+        root.optJSONObject("appSettings")?.let { s ->
+            for (k in BACKUP_SETTING_KEYS) {
+                if (!s.has(k)) continue
+                when (k) {
+                    in BACKUP_FLOAT_SETTING_KEYS -> editor.putFloat(k, s.optDouble(k).toFloat())
+                    in BACKUP_INT_SETTING_KEYS -> editor.putInt(k, s.optInt(k))
+                    in BACKUP_BOOL_SETTING_KEYS -> editor.putBoolean(k, s.optBoolean(k))
+                    else -> editor.putString(k, s.optString(k))
+                }
+            }
+        }
+        editor.apply()
+
+        // Spoken pronunciation rules (additive merge)
+        root.optJSONObject("pronunciationRules")?.let { pron ->
+            fun mergeArr(bookId: String?, arr: JSONArray?) {
+                if (arr == null) return
+                val existing = PronunciationRules.load(context, bookId).map { it.written.lowercase() }.toHashSet()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val w = o.optString("w").trim()
+                    if (w.isNotEmpty() && existing.add(w.lowercase())) {
+                        PronunciationRules.addOrUpdate(
+                            context,
+                            bookId,
+                            PronunciationRules.Rule(w, o.optString("s").trim(), o.optBoolean("ww", true))
+                        )
+                    }
+                }
+            }
+            mergeArr(null, pron.optJSONArray("global"))
+            pron.optJSONObject("books")?.let { byBook ->
+                for (bookId in byBook.keys()) {
+                    mergeArr(bookId, byBook.optJSONArray(bookId))
+                }
+            }
+        }
+
+        // Up Next Audio Queue
+        root.optJSONArray("audioQueue")?.let { q ->
+            for (i in 0 until q.length()) {
+                val bid = q.optString(i)
+                if (bid.isNotBlank()) AudioQueueManager.enqueue(context, bid)
+            }
+        }
+
+        // Custom Site Plugins
+        root.optJSONObject("customPlugins")?.let { pluginsObj ->
+            val pluginDir = File(context.filesDir, "plugins").apply { mkdirs() }
+            for (name in pluginsObj.keys()) {
+                val safeName = File(name).name
+                if (!safeName.endsWith(".json", ignoreCase = true)) continue
+                val content = pluginsObj.optString(name)
+                if (content.isNotBlank()) {
+                    runCatching { File(pluginDir, safeName).writeText(content, Charsets.UTF_8) }
+                }
+            }
+        }
+    }
+
+    private val BACKUP_FLOAT_SETTING_KEYS = setOf(
+        "reader_line_height", "reader_letter_spacing", "reader_word_spacing",
+        "tts_speech_rate", "tts_pitch"
+    )
+    private val BACKUP_INT_SETTING_KEYS = setOf(
+        "reader_font_size", "reader_margin", "user_reading_wpm", "rsvp_wpm",
+        "reading_guide_height", "update_check_interval_hours", "reader_extra_dim_percent",
+        "keep_last_read_chapters_count", "default_toc_batch_size"
+    )
+    private val BACKUP_BOOL_SETTING_KEYS = setOf(
+        "reader_justification_enabled", "reader_hyphenation_enabled", "reader_ambient_sync_enabled",
+        "reader_tap_zones_enabled", "reader_keep_screen_on_enabled", "aggressive_clean_default",
+        "enable_reading_stats", "enable_bionic_reading", "bionic_reading_active",
+        "enable_rsvp_speed_reading", "enable_volume_keys_nav", "enable_tap_zones_custom",
+        "enable_reading_guide", "enable_auto_check_updates", "auto_grab_new_chapters",
+        "update_check_wifi_only", "enable_auto_apply_text_rules", "reader_extra_dim_enabled",
+        "watermark_removal_enabled", "auto_prune_read_chapters_enabled",
+        "auto_download_next_enabled", "tts_speech_cleaner_enabled", "tts_skip_stat_boxes"
+    )
+    private val BACKUP_STRING_SETTING_KEYS = setOf(
+        "selected_theme", "reader_theme", "reader_font_family", "library_sort", "library_view",
+        "chapter_numbering_mode", "default_toc_subdivision_mode", "custom_watermark_phrases",
+        "tap_zone_tl", "tap_zone_tc", "tap_zone_tr", "tap_zone_ml", "tap_zone_mc", "tap_zone_mr",
+        "tap_zone_bl", "tap_zone_bc", "tap_zone_br"
+    )
+    private val BACKUP_SETTING_KEYS = BACKUP_FLOAT_SETTING_KEYS + BACKUP_INT_SETTING_KEYS +
+        BACKUP_BOOL_SETTING_KEYS + BACKUP_STRING_SETTING_KEYS
 
     suspend fun createLocalAutoBackup(
         context: Context,

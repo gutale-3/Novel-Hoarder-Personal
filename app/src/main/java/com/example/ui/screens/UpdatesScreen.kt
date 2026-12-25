@@ -139,9 +139,13 @@ fun UpdatesScreen(
                         modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary
                     )
                     Spacer(Modifier.height(8.dp))
-                    Text("You're all caught up", fontWeight = FontWeight.SemiBold)
                     Text(
-                        "New chapters from your library will show up here.",
+                        if (lastChecked == null) "Not checked yet" else "You're all caught up",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        if (lastChecked == null) "Tap Check now to look for new chapters across your library."
+                        else "New chapters from your library will show up here.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

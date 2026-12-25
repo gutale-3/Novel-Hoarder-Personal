@@ -105,13 +105,13 @@ fun ScrapeScreen(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)),
+                                .background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.TravelExplore,
                                 contentDescription = "Search Novel Sites",
-                                tint = MaterialTheme.colorScheme.secondary
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         }
                         Column {
@@ -357,7 +357,7 @@ fun ScrapeScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Compile Ebook Format",
+                            text = "Save Format (App Only is fastest)",
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -367,12 +367,17 @@ fun ScrapeScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf("Both", "EPUB", "PDF", "DB Only").forEach { fmt ->
+                            listOf(
+                                "DB Only" to "App Only",
+                                "EPUB" to "EPUB",
+                                "PDF" to "PDF",
+                                "Both" to "Both"
+                            ).forEach { (fmt, label) ->
                                 val selected = viewModel.selectedFormat == fmt
                                 FilterChip(
                                     selected = selected,
                                     onClick = { viewModel.selectedFormat = fmt },
-                                    label = { Text(fmt) },
+                                    label = { Text(label, maxLines = 1) },
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(8.dp),
                                     colors = FilterChipDefaults.filterChipColors(

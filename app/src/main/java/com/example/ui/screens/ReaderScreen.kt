@@ -347,8 +347,8 @@ fun ReaderScreen(
                         paragraphText = currentParaText
                     )
                     viewModel.progress.setActiveReaderSession(bookId, ch.id, currentParagraphIndex)
-                    val durationSec = ((System.currentTimeMillis() - sessionStartTime) / 1000)
-                    if (viewModel.settings.enableReadingStats && durationSec >= 5) {
+                    val durationSec = ((System.currentTimeMillis() - sessionStartTime) / 1000L).coerceAtMost(1800L)
+                    if (viewModel.settings.enableReadingStats && durationSec >= 5L) {
                         val wordsInSession = lines.take(currentParagraphIndex + 1).sumOf { it.split("\\s+".toRegex()).size }.coerceAtLeast(10)
                         viewModel.stats.recordReadingSession(bookId, ch.id, durationSec, wordsInSession)
                         sessionStartTime = System.currentTimeMillis()
@@ -371,6 +371,8 @@ fun ReaderScreen(
     // Save chapter paragraph & reading stats when switching chapters or leaving ReaderScreen
     DisposableEffect(activeChapter?.id) {
         val ch = activeChapter
+        sessionStartTime = System.currentTimeMillis()
+        lastLoggedParagraphIndex = 0
         onDispose {
             val isTtsPlayingForBook = viewModel.ttsPlayingBook?.id == bookId &&
                 viewModel.ttsPlayingChapter != null &&
@@ -393,8 +395,9 @@ fun ReaderScreen(
                         paragraphText = currentParaText
                     )
                 }
-                val durationSec = ((System.currentTimeMillis() - sessionStartTime) / 1000).coerceIn(5L, 1800L)
-                if (viewModel.settings.enableReadingStats && durationSec >= 5) {
+                val elapsedSec = (System.currentTimeMillis() - sessionStartTime) / 1000L
+                if (viewModel.settings.enableReadingStats && elapsedSec >= 5L) {
+                    val durationSec = elapsedSec.coerceAtMost(1800L)
                     val lines = ch.content.split("\n\n", "\n").filter { it.isNotBlank() }
                     val newlyReadWords = if (currentParagraphIndex > lastLoggedParagraphIndex && lines.isNotEmpty()) {
                         val end = minOf(currentParagraphIndex + 1, lines.size)
@@ -404,6 +407,7 @@ fun ReaderScreen(
                         lines.getOrNull(currentParagraphIndex)?.split("\\s+".toRegex())?.size ?: 30
                     }.coerceIn(10, 8000)
                     lastLoggedParagraphIndex = currentParagraphIndex
+                    sessionStartTime = System.currentTimeMillis()
                     viewModel.stats.recordReadingSession(bookId, ch.id, durationSec, newlyReadWords)
                 }
             }
@@ -548,9 +552,19 @@ fun ReaderScreen(
                     viewModel.settings.readerPageTurnMode && it.content.isNotBlank()
                 }
                 if (pageTurnChapter != null) {
-                    val pageParagraphs = remember(pageTurnChapter.content, viewModel.settings.watermarkRemovalEnabled) {
+                    val pageParagraphs = remember(
+                        pageTurnChapter.content,
+                        glossaries,
+                        textReplacementRules,
+                        viewModel.settings.enableAutoApplyTextRules,
+                        viewModel.settings.watermarkRemovalEnabled
+                    ) {
+                        var processed = viewModel.repository.applyGlossary(pageTurnChapter.content, glossaries)
+                        if (viewModel.settings.enableAutoApplyTextRules && textReplacementRules.isNotEmpty()) {
+                            processed = viewModel.repository.applyReplacementRules(processed, textReplacementRules)
+                        }
                         WatermarkCleaner.cleanParagraphs(
-                            paragraphs = pageTurnChapter.content.split("\n\n", "\n").filter { it.isNotBlank() },
+                            paragraphs = processed.split("\n\n", "\n").filter { it.isNotBlank() },
                             enabled = viewModel.settings.watermarkRemovalEnabled,
                             customPhrases = viewModel.settings.getCustomWatermarkPhrasesList()
                         )

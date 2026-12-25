@@ -99,7 +99,7 @@ class ScrapingManager(
     var maxChaptersInput by mutableStateOf("")
     var fromChapterInput by mutableStateOf("")
     var toChapterInput by mutableStateOf("")
-    var selectedFormat by mutableStateOf("Both") // EPUB, PDF, Both, Database only
+    var selectedFormat by mutableStateOf("DB Only") // DB Only (save in app), EPUB, PDF, Both
     var aggressiveClean by mutableStateOf(false)
     var failedChaptersList by mutableStateOf<List<MissingChapter>>(emptyList())
 
@@ -516,8 +516,9 @@ class ScrapingManager(
 
                 addLog("TOC loaded: ${chapterUrls.size} chapters found.")
                 
-                // Fetch local chapters
-                val localChapters = repository.getChapters(bookId)
+                // Fetch local chapters (including archived/hidden ones, excluding trashed) so
+                // archiving every chapter doesn't make the whole novel look "new".
+                val localChapters = repository.getAllChaptersIncludingHidden(bookId).filter { !it.isDeleted }
                 val maxLocalChapNum = localChapters.maxOfOrNull { it.chapterNumber } ?: 0
                 val userFromCap = fromChapterInput.toIntOrNull()
                 val deletedUrls = com.example.util.ChapterUrls.deletedFor(application, bookId)
@@ -927,8 +928,18 @@ class ScrapingManager(
                     finalBook.copy(title = t.trim(), synopsis = s)
                 }.getOrDefault(finalBook)
             } else finalBook
-            var currentBookState = BookMetadataWriter.downloadCoverAndSaveMetadata(application, localizedBook, cookies, defaultUserAgent, ::addLog)
+            val scrapedWithCover = BookMetadataWriter.downloadCoverAndSaveMetadata(application, localizedBook, cookies, defaultUserAgent, ::addLog)
+            val existingBook = repository.getBook(scrapedWithCover.id)
+            var currentBookState = mergeScrapedBookWithExisting(
+                existing = existingBook,
+                scraped = scrapedWithCover,
+                explicitBookName = bookName
+            )
             repository.insertBook(currentBookState)
+            // If this novel was previously trashed and is now re-added, record it as live for two-phone sync.
+            runCatching {
+                com.example.NovelHoarderApp.getContainer(application).cloudSync.clearRemoval(currentBookState.id)
+            }
             addLog("Successfully saved book info: ${currentBookState.title} by ${currentBookState.author}")
 
             // 2. Fetch Chapter List
@@ -1728,4 +1739,47 @@ class ScrapingManager(
         const val KEY_ACTIVE_URL = "scrape_active_session_url"
         const val KEY_ACTIVE_NAME = "scrape_active_session_name"
     }
+}
+
+/**
+ * Merges freshly scraped metadata into an existing [BookEntity] without clobbering the user's
+ * shelf ([BookEntity.category]), reading progress, auto-archive rule, or custom edits.
+ */
+internal fun mergeScrapedBookWithExisting(
+    existing: BookEntity?,
+    scraped: BookEntity,
+    explicitBookName: String = ""
+): BookEntity {
+    if (existing == null) return scraped
+    val unknownAuthors = setOf("", "unknown", "unknown author")
+    val emptySynopses = setOf("", "no synopsis available.")
+
+    val keepTitle = when {
+        explicitBookName.isNotBlank() -> explicitBookName.trim()
+        existing.title.isNotBlank() && !existing.title.equals("Unknown Book", ignoreCase = true) -> existing.title
+        else -> scraped.title
+    }
+    val keepAuthor = when {
+        existing.author.trim().lowercase() !in unknownAuthors -> existing.author
+        else -> scraped.author
+    }
+    val keepSynopsis = when {
+        existing.synopsis.trim().lowercase() !in emptySynopses -> existing.synopsis
+        else -> scraped.synopsis
+    }
+    val existingCoverValid = !existing.coverLocalPath.isNullOrBlank() && java.io.File(existing.coverLocalPath).exists()
+    val keepCoverLocalPath = if (existingCoverValid) existing.coverLocalPath else scraped.coverLocalPath
+    val keepCoverUrl = existing.coverUrl?.takeIf { it.isNotBlank() } ?: scraped.coverUrl
+
+    return existing.copy(
+        url = scraped.url.ifBlank { existing.url },
+        title = keepTitle,
+        author = keepAuthor,
+        synopsis = keepSynopsis,
+        coverUrl = keepCoverUrl,
+        coverLocalPath = keepCoverLocalPath,
+        totalChapters = maxOf(existing.totalChapters, scraped.totalChapters),
+        isDeleted = false,
+        updatedAt = System.currentTimeMillis()
+    )
 }

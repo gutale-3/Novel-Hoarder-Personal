@@ -47,6 +47,7 @@ fun HomeScreen(
     val books by viewModel.repository.allBooks.collectAsState(emptyList())
     val totalBooksCount by viewModel.totalBooks.collectAsState(0)
     val totalChaptersCount by viewModel.totalChapters.collectAsState(0)
+    val totalDownloadedChaptersCount by viewModel.totalDownloadedChapters.collectAsState(0)
     val bookStatsMap by viewModel.allBookStatsMap.collectAsState()
     val handoffOffer by viewModel.cloudSync.handoffOffer.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -193,8 +194,13 @@ fun HomeScreen(
 
         // Library at a glance
         item {
+            val chapterSummary = if (totalChaptersCount > totalDownloadedChaptersCount) {
+                "$totalDownloadedChaptersCount chapters downloaded ($totalChaptersCount listed)"
+            } else {
+                "$totalDownloadedChaptersCount chapters downloaded"
+            }
             Text(
-                "$totalBooksCount novels · $totalChaptersCount chapters saved",
+                "$totalBooksCount novels · $chapterSummary",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -219,10 +225,10 @@ fun HomeScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Default.AddCircle,
-                        contentDescription = "New Scrape"
+                        contentDescription = "Add Novel"
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("New Scrape", fontWeight = FontWeight.Bold)
+                    Text("Add Novel", fontWeight = FontWeight.Bold)
                 }
 
                 Button(
@@ -265,39 +271,49 @@ fun HomeScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 12.dp),
+                        .padding(vertical = 8.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                     )
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.CloudDownload,
-                            contentDescription = "Empty download",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(48.dp)
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "No saved novels found.",
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoStories,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
                             )
+                            Text(
+                                text = "Welcome to Inkvault",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = "1. Tap Add Novel to paste a link from WTR-Lab, TomatoMTL, WuxiaBox, or import an EPUB.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "Paste any novel's URL to download it, or import an EPUB you already have.",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                            ),
-                            modifier = Modifier.padding(top = 4.dp),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            text = "2. Open any chapter to read offline or listen with your phone's built-in Android voices.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "3. Turn on Sync in Settings to carry your reading spot and chapters between phones.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -365,20 +381,13 @@ fun RecentBookRow(
                     modifier = Modifier
                         .size(width = 42.dp, height = 58.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    MaterialTheme.colorScheme.primaryContainer,
-                                    MaterialTheme.colorScheme.secondary
-                                )
-                            )
-                        ),
+                        .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = book.title.take(1).uppercase(),
                         style = MaterialTheme.typography.titleMedium.copy(
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                             fontWeight = FontWeight.Black
                         )
                     )
@@ -397,7 +406,7 @@ fun RecentBookRow(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     ),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(

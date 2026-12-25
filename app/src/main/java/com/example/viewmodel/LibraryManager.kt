@@ -503,7 +503,10 @@ class LibraryManager(
     fun backupLibrary(context: Context, onResult: (Boolean, String) -> Unit) {
         coroutineScope.launch(Dispatchers.IO) {
             try {
-                val jsonString = com.example.util.BackupRestoreManager.generateBackupMetadataJson(repository)
+                val jsonString = com.example.util.BackupRestoreManager.generateBackupMetadataJson(
+                    repository = repository,
+                    context = context
+                )
                 val backupFile = java.io.File(context.cacheDir, "novel_hoarder_library_backup.json")
                 backupFile.writeText(jsonString)
                 
@@ -650,14 +653,9 @@ class LibraryManager(
     fun scheduleChapterUpdatesCheck() {
         val context = application.applicationContext
         try {
-            val workRequest = androidx.work.PeriodicWorkRequestBuilder<com.example.background.ChapterUpdateWorker>(
-                6, java.util.concurrent.TimeUnit.HOURS
-            ).build()
-            androidx.work.WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                "chapter_updates_work",
-                androidx.work.ExistingPeriodicWorkPolicy.KEEP,
-                workRequest
-            )
+            // Cancel legacy unconstrained periodic work that ignored Wi-Fi-only settings.
+            androidx.work.WorkManager.getInstance(context).cancelUniqueWork("chapter_updates_work")
+            com.example.background.ChapterUpdateWorker.schedulePeriodicUpdates(context)
         } catch (e: Exception) {
             e.printStackTrace()
         }

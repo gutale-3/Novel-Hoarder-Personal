@@ -155,7 +155,7 @@ fun PluginManagementScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Sites & Add-ons Studio", maxLines = 1, overflow = TextDefaults.OVERFLOW) },
+                title = { Text("Sites & Add-ons", maxLines = 1, overflow = TextDefaults.OVERFLOW) },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -387,7 +387,7 @@ fun PluginManagementScreen(
                                     "Built-in Site Engines (${builtInPlugins.size})",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.secondary,
+                                    color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(top = 12.dp)
                                 )
                             }

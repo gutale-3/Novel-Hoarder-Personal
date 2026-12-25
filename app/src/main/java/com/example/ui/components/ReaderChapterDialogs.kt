@@ -856,6 +856,7 @@ fun ParagraphBookmarkActionDialog(
                         onClick = {
                             scope.launch {
                                 viewModel.repository.deleteBookmark(existingBookmark.id)
+                                viewModel.cloudSync.recordBookmarkRemoval(existingBookmark.id)
                                 onDismiss()
                             }
                         },

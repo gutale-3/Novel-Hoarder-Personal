@@ -12,12 +12,15 @@ data class StorageBreakdown(
     val coversSizeBytes: Long = 0L,
     val tempExportsSizeBytes: Long = 0L,
     val otherCacheSizeBytes: Long = 0L,
+    val localBackupsSizeBytes: Long = 0L,
     val totalSizeBytes: Long = 0L,
     val totalBooksCount: Int = 0,
     val totalChaptersCount: Int = 0
 )
 
 object StorageMaintenanceManager {
+
+    private val RESERVED_FILES_DIRS = setOf("covers", "plugins", "plugins_remote", "backups", "fonts")
 
     fun formatBytes(bytes: Long): String {
         if (bytes <= 0) return "0 B"
@@ -41,8 +44,26 @@ object StorageMaintenanceManager {
             coversSize += getFolderSize(coversDir)
         }
 
+        var localBackupsSize = 0L
+        val backupsDir = File(context.filesDir, "backups")
+        if (backupsDir.exists() && backupsDir.isDirectory) {
+            localBackupsSize += getFolderSize(backupsDir)
+        }
+
         var tempExportsSize = 0L
         var otherCacheSize = 0L
+        // Count compiled EPUB/PDF exports stored inside per-book directories under filesDir/<bookId>/
+        context.filesDir.listFiles()?.forEach { child ->
+            if (child.isDirectory && child.name !in RESERVED_FILES_DIRS) {
+                child.listFiles()?.forEach { f ->
+                    val lower = f.name.lowercase()
+                    if (f.isFile && (lower.endsWith(".epub") || lower.endsWith(".pdf"))) {
+                        tempExportsSize += f.length()
+                    }
+                }
+            }
+        }
+
         val cacheDir = context.cacheDir
         if (cacheDir.exists() && cacheDir.isDirectory) {
             cacheDir.listFiles()?.forEach { file ->
@@ -65,7 +86,8 @@ object StorageMaintenanceManager {
             coversSizeBytes = coversSize,
             tempExportsSizeBytes = tempExportsSize,
             otherCacheSizeBytes = otherCacheSize,
-            totalSizeBytes = dbSize + coversSize + tempExportsSize + otherCacheSize,
+            localBackupsSizeBytes = localBackupsSize,
+            totalSizeBytes = dbSize + coversSize + tempExportsSize + otherCacheSize + localBackupsSize,
             totalBooksCount = totalBooks,
             totalChaptersCount = totalChapters
         )
@@ -88,6 +110,18 @@ object StorageMaintenanceManager {
                 if (name.endsWith(".epub") || name.endsWith(".pdf") || name.endsWith(".txt") || name.endsWith(".nhbackup") || (name.startsWith("export_") && name.endsWith(".json"))) {
                     freedBytes += file.length()
                     file.delete()
+                }
+            }
+        }
+        // Also clear compiled EPUB/PDF exports from per-book folders (never touches DB, covers, plugins, or backups).
+        context.filesDir.listFiles()?.forEach { child ->
+            if (child.isDirectory && child.name !in RESERVED_FILES_DIRS) {
+                child.listFiles()?.forEach { f ->
+                    val lower = f.name.lowercase()
+                    if (f.isFile && (lower.endsWith(".epub") || lower.endsWith(".pdf"))) {
+                        val len = f.length()
+                        if (f.delete()) freedBytes += len
+                    }
                 }
             }
         }

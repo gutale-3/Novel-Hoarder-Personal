@@ -110,12 +110,12 @@ object WebViewFactory {
         }
 
         override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-            // Avoid freezing or crashing on minor SSL/CDN chain quirks on novel sites
+            // Reject invalid or untrusted TLS certificates so credentials and cookies are never
+            // exposed to MITM attacks on untrusted Wi-Fi networks.
+            Log.w(TAG, "Rejecting invalid SSL certificate for ${error?.url ?: view?.url}: primaryError=${error?.primaryError}")
             try {
-                handler?.proceed()
-            } catch (_: Throwable) {
-                try { handler?.cancel() } catch (_: Throwable) {}
-            }
+                handler?.cancel()
+            } catch (_: Throwable) {}
         }
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {

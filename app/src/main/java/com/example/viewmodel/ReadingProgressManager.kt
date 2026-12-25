@@ -264,7 +264,7 @@ class ReadingProgressManager(
 
         if (paragraphText.isNotEmpty()) {
             coroutineScope.launch(Dispatchers.IO) {
-                val bookmarkId = "${bookId}_${chapterId}_${paragraphIndex}"
+                val bookmarkId = "autosave_$bookId"
                 val bookmark = BookmarkEntity(
                     id = bookmarkId,
                     bookId = bookId,
@@ -275,6 +275,7 @@ class ReadingProgressManager(
                     timestamp = System.currentTimeMillis()
                 )
                 repository.insertBookmark(bookmark)
+                repository.deleteOtherAutoSaveBookmarks(bookId, bookmarkId)
             }
         }
     }

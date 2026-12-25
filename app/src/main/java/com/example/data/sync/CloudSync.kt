@@ -149,15 +149,61 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
     /** Records a removed novel so other devices drop it too instead of bringing it back. */
     fun recordRemoval(bookId: String) {
-        val set = removals().apply { put(bookId, System.currentTimeMillis()) }
-        syncPrefs.edit().putString(KEY_REMOVED, set.toString()).apply()
+        val now = System.currentTimeMillis()
+        val removedSet = removals().apply { put(bookId, now) }
+        val restoredSet = restores().apply { remove(bookId) }
+        syncPrefs.edit()
+            .putString(KEY_REMOVED, removedSet.toString())
+            .putString(KEY_RESTORED, restoredSet.toString())
+            .apply()
     }
 
     /** A novel restored from the Trash (or re-added) is live again everywhere. */
     fun clearRemoval(bookId: String) {
-        val set = removals().apply { remove(bookId) }
-        syncPrefs.edit().putString(KEY_REMOVED, set.toString()).apply()
-        progressPrefs.edit().putLong("progress_at_$bookId", System.currentTimeMillis()).apply()
+        val now = System.currentTimeMillis()
+        val removedSet = removals().apply { remove(bookId) }
+        val restoredSet = restores().apply { put(bookId, now) }
+        syncPrefs.edit()
+            .putString(KEY_REMOVED, removedSet.toString())
+            .putString(KEY_RESTORED, restoredSet.toString())
+            .apply()
+        progressPrefs.edit().putLong("progress_at_$bookId", now).apply()
+    }
+
+    /** Records a deleted bookmark so sync does not re-insert it on this or other devices. */
+    fun recordBookmarkRemoval(bookmarkId: String) {
+        if (bookmarkId.isBlank()) return
+        val set = deletedBookmarks().apply { put(bookmarkId, System.currentTimeMillis()) }
+        syncPrefs.edit().putString(KEY_DELETED_BOOKMARKS, set.toString()).apply()
+    }
+
+    /** Clears a bookmark tombstone if the same bookmark ID is created again. */
+    fun clearBookmarkRemoval(bookmarkId: String) {
+        if (bookmarkId.isBlank()) return
+        val set = deletedBookmarks()
+        if (set.has(bookmarkId)) {
+            set.remove(bookmarkId)
+            syncPrefs.edit().putString(KEY_DELETED_BOOKMARKS, set.toString()).apply()
+        }
+    }
+
+    /** Records a deleted or replaced text rule so sync does not resurrect old copies. */
+    fun recordTextRuleRemoval(bookId: String?, pattern: String, replacement: String, isRegex: Boolean) {
+        if (pattern.isBlank()) return
+        val key = textRuleKey(bookId, pattern, replacement, isRegex)
+        val set = deletedTextRules().apply { put(key, System.currentTimeMillis()) }
+        syncPrefs.edit().putString(KEY_DELETED_TEXT_RULES, set.toString()).apply()
+    }
+
+    /** Clears a text rule tombstone if the user explicitly re-creates the same rule. */
+    fun clearTextRuleRemoval(bookId: String?, pattern: String, replacement: String, isRegex: Boolean) {
+        if (pattern.isBlank()) return
+        val key = textRuleKey(bookId, pattern, replacement, isRegex)
+        val set = deletedTextRules()
+        if (set.has(key)) {
+            set.remove(key)
+            syncPrefs.edit().putString(KEY_DELETED_TEXT_RULES, set.toString()).apply()
+        }
     }
 
     /** Automatic syncs (app opened/closed) respect [minGapMs]; "Sync now" always runs. */
@@ -169,6 +215,15 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
     private fun removals(): JSONObject =
         runCatching { JSONObject(syncPrefs.getString(KEY_REMOVED, "{}")!!) }.getOrDefault(JSONObject())
+
+    private fun restores(): JSONObject =
+        runCatching { JSONObject(syncPrefs.getString(KEY_RESTORED, "{}")!!) }.getOrDefault(JSONObject())
+
+    private fun deletedBookmarks(): JSONObject =
+        runCatching { JSONObject(syncPrefs.getString(KEY_DELETED_BOOKMARKS, "{}")!!) }.getOrDefault(JSONObject())
+
+    private fun deletedTextRules(): JSONObject =
+        runCatching { JSONObject(syncPrefs.getString(KEY_DELETED_TEXT_RULES, "{}")!!) }.getOrDefault(JSONObject())
 
     /** Pull the other devices' changes, merge them in, then publish what changed here. */
     suspend fun syncNow(): Result<Summary> = withContext(Dispatchers.IO) {
@@ -215,6 +270,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     JSONObject().put("books", changed)
                         .put("bookmarks", manifest.optJSONArray("bookmarks") ?: JSONArray())
                         .put("removed", manifest.optJSONObject("removed") ?: JSONObject())
+                        .put("restored", manifest.optJSONObject("restored") ?: JSONObject())
+                        .put("deletedBookmarks", manifest.optJSONObject("deletedBookmarks") ?: JSONObject())
+                        .put("deletedTextRules", manifest.optJSONObject("deletedTextRules") ?: JSONObject())
                         .put("globalPronunciation", manifest.optJSONArray("globalPronunciation") ?: JSONArray())
                         .put("textRules", manifest.optJSONArray("textRules") ?: JSONArray())
                         .put("audioQueue", manifest.optJSONArray("audioQueue") ?: JSONArray())
@@ -243,6 +301,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     .put("books", newStamps)
                     .put("bookmarks", bookmarksJson())
                     .put("removed", removals())
+                    .put("restored", restores())
+                    .put("deletedBookmarks", deletedBookmarks())
+                    .put("deletedTextRules", deletedTextRules())
                     .put("globalPronunciation", pronunciationJson(null))
                     .put("textRules", textRulesJson())
                     .put("audioQueue", audioQueueJson())
@@ -376,6 +437,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     .put("regex", r.isRegex)
                     .put("case", r.isCaseSensitive)
                     .put("enabled", r.isEnabled)
+                    .put("createdAt", r.createdAt)
             )
         }
         return arr
@@ -546,12 +608,25 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             .put("books", books)
             .put("bookmarks", bookmarksJson())
             .put("removed", removals())
+            .put("restored", restores())
+            .put("deletedBookmarks", deletedBookmarks())
+            .put("deletedTextRules", deletedTextRules())
             .put("globalPronunciation", pronunciationJson(null))
             .put("textRules", textRulesJson())
             .put("audioQueue", audioQueueJson())
     }
 
     private fun progressAt(bookId: String) = progressPrefs.getLong("progress_at_$bookId", 0L)
+
+    private fun mergeTimestampMaps(local: JSONObject, remote: JSONObject): JSONObject {
+        val merged = JSONObject()
+        for (k in local.keys()) merged.put(k, local.optLong(k, 0L))
+        for (k in remote.keys()) {
+            val r = remote.optLong(k, 0L)
+            if (r > merged.optLong(k, 0L)) merged.put(k, r)
+        }
+        return merged
+    }
 
     // ---------------- merge ----------------
 
@@ -561,25 +636,43 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         var marked = 0
         var removed = 0
 
-        // Removals from other devices, newer than our last change to that book.
-        val remoteRemovals = remote.optJSONObject("removed") ?: JSONObject()
-        val localRemovals = removals()
-        for (id in remoteRemovals.keys()) {
-            val at = remoteRemovals.getLong(id)
-            if (!localRemovals.has(id)) localRemovals.put(id, at)
+        // Reconcile removals vs restores by latest timestamp so Trash/Restore and delete->re-add never fight.
+        val mergedRemovals = mergeTimestampMaps(removals(), remote.optJSONObject("removed") ?: JSONObject())
+        val mergedRestores = mergeTimestampMaps(restores(), remote.optJSONObject("restored") ?: JSONObject())
+        val allBookLifecycleIds = HashSet<String>().apply {
+            for (k in mergedRemovals.keys()) add(k)
+            for (k in mergedRestores.keys()) add(k)
+        }
+        for (id in allBookLifecycleIds) {
+            val remAt = mergedRemovals.optLong(id, 0L)
+            val resAt = mergedRestores.optLong(id, 0L)
             val book = repository.getBook(id)
-            if (book != null && !book.isDeleted && at > progressAt(id)) {
-                repository.softDeleteBook(id) // to the Trash, so a mistake can still be undone
-                removed++
+            if (resAt > remAt) {
+                mergedRemovals.remove(id)
+                if (book != null && book.isDeleted) {
+                    repository.restoreBook(id)
+                }
+            } else if (remAt > resAt) {
+                if (resAt > 0L) mergedRestores.remove(id)
+                if (book != null && !book.isDeleted && remAt > progressAt(id)) {
+                    repository.softDeleteBook(id) // to the Trash, so a mistake can still be undone
+                    removed++
+                }
             }
         }
-        syncPrefs.edit().putString(KEY_REMOVED, localRemovals.toString()).apply()
+        syncPrefs.edit()
+            .putString(KEY_REMOVED, mergedRemovals.toString())
+            .putString(KEY_RESTORED, mergedRestores.toString())
+            .apply()
 
         val books = remote.optJSONArray("books") ?: JSONArray()
         for (i in 0 until books.length()) {
             val rb = books.getJSONObject(i)
             val id = rb.getString("id")
-            if (localRemovals.has(id) && localRemovals.getLong(id) >= rb.optLong("progressAt")) continue
+            val remAt = mergedRemovals.optLong(id, 0L)
+            val resAt = mergedRestores.optLong(id, 0L)
+            val remoteProgressAt = rb.optLong("progressAt", 0L)
+            if (remAt > 0L && remAt >= maxOf(remoteProgressAt, resAt)) continue
 
             var local = repository.getBook(id)
             val remoteChapters = rb.optJSONArray("chapters") ?: JSONArray()
@@ -593,6 +686,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 )
                 repository.insertBook(local)
                 added++
+            } else if (local.isDeleted && maxOf(remoteProgressAt, resAt) > remAt) {
+                repository.restoreBook(id)
+                local = local.copy(isDeleted = false)
             }
 
             // Chapters: add the ones this device has never seen (text downloads when opened),
@@ -717,36 +813,61 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         // Global Spoken Pronunciation Dictionary
         remote.optJSONArray("globalPronunciation")?.let { mergePronunciationArray(null, it) }
 
-        // Text Replacement Rules (additive merge)
+        // Text Replacement Rules (tombstone-aware merge so deleted/edited rules stay gone)
+        val mergedDeletedRules = mergeTimestampMaps(deletedTextRules(), remote.optJSONObject("deletedTextRules") ?: JSONObject())
+        val currentLocalRules = repository.getAllReplacementRules()
+        val existingRuleByKey = HashMap<String, com.example.data.local.TextReplacementRuleEntity>()
+        for (localRule in currentLocalRules) {
+            val key = textRuleKey(localRule.bookId, localRule.pattern, localRule.replacement, localRule.isRegex)
+            val deletedAt = mergedDeletedRules.optLong(key, 0L)
+            if (deletedAt > 0L && deletedAt >= localRule.createdAt) {
+                repository.deleteReplacementRule(localRule)
+            } else {
+                existingRuleByKey[key] = localRule
+            }
+        }
         remote.optJSONArray("textRules")?.let { arr ->
-            if (arr.length() > 0) {
-                val existingKeys = repository.getAllReplacementRules().map {
-                    "${it.bookId.orEmpty()}|${it.pattern}|${it.replacement}|${it.isRegex}"
-                }.toHashSet()
-                for (idx in 0 until arr.length()) {
-                    val o = arr.optJSONObject(idx) ?: continue
-                    val bid = o.optString("bookId").takeIf { it.isNotBlank() }
-                    val find = o.optString("find")
-                    if (find.isBlank()) continue
-                    if (bid != null && repository.getBook(bid) == null) continue
-                    val replace = o.optString("replace")
-                    val regex = o.optBoolean("regex", false)
-                    val key = "${bid.orEmpty()}|$find|$replace|$regex"
-                    if (existingKeys.add(key)) {
-                        repository.insertReplacementRule(
-                            com.example.data.local.TextReplacementRuleEntity(
-                                bookId = bid,
-                                pattern = find,
-                                replacement = replace,
-                                isRegex = regex,
-                                isCaseSensitive = o.optBoolean("case", false),
-                                isEnabled = o.optBoolean("enabled", true)
-                            )
-                        )
-                    }
+            for (idx in 0 until arr.length()) {
+                val o = arr.optJSONObject(idx) ?: continue
+                val bid = o.optString("bookId").takeIf { it.isNotBlank() }
+                val find = o.optString("find")
+                if (find.isBlank()) continue
+                if (bid != null && repository.getBook(bid) == null) continue
+                val replace = o.optString("replace")
+                val regex = o.optBoolean("regex", false)
+                val key = textRuleKey(bid, find, replace, regex)
+                val remoteCreatedAt = o.optLong("createdAt", 0L)
+                val deletedAt = mergedDeletedRules.optLong(key, 0L)
+                if (deletedAt > 0L && deletedAt >= remoteCreatedAt) continue
+                val existing = existingRuleByKey[key]
+                val remoteCase = o.optBoolean("case", false)
+                val remoteEnabled = o.optBoolean("enabled", true)
+                if (existing == null) {
+                    val inserted = com.example.data.local.TextReplacementRuleEntity(
+                        bookId = bid,
+                        pattern = find,
+                        replacement = replace,
+                        isRegex = regex,
+                        isCaseSensitive = remoteCase,
+                        isEnabled = remoteEnabled,
+                        createdAt = remoteCreatedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    )
+                    repository.insertReplacementRule(inserted)
+                    existingRuleByKey[key] = inserted
+                } else if (remoteCreatedAt > existing.createdAt &&
+                    (existing.isEnabled != remoteEnabled || existing.isCaseSensitive != remoteCase)
+                ) {
+                    val updated = existing.copy(
+                        isEnabled = remoteEnabled,
+                        isCaseSensitive = remoteCase,
+                        createdAt = remoteCreatedAt
+                    )
+                    repository.updateReplacementRule(updated)
+                    existingRuleByKey[key] = updated
                 }
             }
         }
+        syncPrefs.edit().putString(KEY_DELETED_TEXT_RULES, mergedDeletedRules.toString()).apply()
 
         // Smart Audio Reading Queue ("Up Next")
         remote.optJSONArray("audioQueue")?.let { arr ->
@@ -758,10 +879,24 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             }
         }
 
+        // Bookmarks (tombstone-aware merge so deleted bookmarks never come back)
+        val mergedDeletedBookmarks = mergeTimestampMaps(deletedBookmarks(), remote.optJSONObject("deletedBookmarks") ?: JSONObject())
+        for (localBm in repository.getAllBookmarks()) {
+            val deletedAt = mergedDeletedBookmarks.optLong(localBm.id, 0L)
+            if (deletedAt > 0L && deletedAt >= localBm.timestamp) {
+                repository.deleteBookmark(localBm.id)
+            }
+        }
         val bookmarks = remote.optJSONArray("bookmarks") ?: JSONArray()
         val known = repository.getAllBookmarks().map { it.id }.toSet()
         val missing = (0 until bookmarks.length()).map { bookmarks.getJSONObject(it) }
-            .filter { it.getString("id") !in known && repository.getBook(it.getString("bookId")) != null }
+            .filter {
+                val bmId = it.getString("id")
+                val bmAt = it.optLong("at", 0L)
+                val deletedAt = mergedDeletedBookmarks.optLong(bmId, 0L)
+                val isTombstoned = deletedAt > 0L && deletedAt >= bmAt
+                !isTombstoned && bmId !in known && repository.getBook(it.getString("bookId")) != null
+            }
             .map {
                 BookmarkEntity(
                     id = it.getString("id"), bookId = it.getString("bookId"), chapterId = it.getString("chapterId"),
@@ -770,6 +905,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 )
             }
         if (missing.isNotEmpty()) repository.insertBookmarks(missing)
+        syncPrefs.edit().putString(KEY_DELETED_BOOKMARKS, mergedDeletedBookmarks.toString()).apply()
 
         return Summary(added, positions, marked, removed)
     }
@@ -816,9 +952,14 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
         /** Book ids can hold any character, so files are named by a fingerprint of the id. */
         fun bookFileName(id: String) = "book_" + com.example.util.ContentHash.of(id) + ".json"
+        fun textRuleKey(bookId: String?, pattern: String, replacement: String, isRegex: Boolean): String =
+            "${bookId.orEmpty()}|$pattern|$replacement|$isRegex"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_LAST = "last_sync"
         private const val KEY_ERROR = "last_error"
         private const val KEY_REMOVED = "removed"
+        private const val KEY_RESTORED = "restored"
+        private const val KEY_DELETED_BOOKMARKS = "deleted_bookmarks"
+        private const val KEY_DELETED_TEXT_RULES = "deleted_text_rules"
     }
 }

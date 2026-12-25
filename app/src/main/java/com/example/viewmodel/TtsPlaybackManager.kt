@@ -1105,7 +1105,13 @@ class TtsPlaybackManager(
                 tts?.setSpeechRate(ttsSpeed)
 
                 val glossary = repository.getGlossary(book.id)
-                val cleanText = repository.applyGlossary(text, glossary)
+                val glossaryApplied = repository.applyGlossary(text, glossary)
+                val cleanText = if (settings.enableAutoApplyTextRules) {
+                    val replacementRules = repository.getReplacementRulesForBook(book.id)
+                    repository.applyReplacementRules(glossaryApplied, replacementRules)
+                } else {
+                    glossaryApplied
+                }
                 val pronunciationRules = PronunciationRules.loadEffective(application, book.id)
 
                 val baseParagraphs = cleanText.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
