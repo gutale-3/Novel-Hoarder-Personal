@@ -298,6 +298,7 @@ fun TermTrackerDialog(
                                                         replacementText = glossaryReplacement.trim()
                                                     )
                                                 )
+                                                viewModel.cloudSync.recordGlossaryUpdate(bookId, activeTerm)
                                                 Toast.makeText(context, "Added \"$activeTerm\" → \"${glossaryReplacement.trim()}\" to Glossary", Toast.LENGTH_SHORT).show()
                                                 showGlossaryEditor = false
                                             }

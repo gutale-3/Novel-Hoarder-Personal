@@ -44,5 +44,9 @@ class TextSyncWorker(context: Context, params: WorkerParameters) : CoroutineWork
             val req = PeriodicWorkRequestBuilder<TextSyncWorker>(1, TimeUnit.HOURS).setConstraints(online).build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, req)
         }
+
+        fun cancelNow(context: Context) {
+            runCatching { WorkManager.getInstance(context).cancelUniqueWork(NOW) }
+        }
     }
 }

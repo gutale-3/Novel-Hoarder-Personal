@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -651,5 +652,188 @@ class DataSafetyAndPolishTest {
         assertTrue(settings.readerPageTurnMode)
         assertEquals(24, settings.readerParagraphSpacing)
         assertFalse(settings.autoDownloadNextEnabled)
+    }
+
+    @Test
+    fun cloudSyncPropagatesGlossaryDeletesAndEditsAcrossTwoPhones() = runBlocking {
+        val book = BookEntity("b1", "https://site/b1", "Novel One", "Author", "", null, null, null, 1)
+        repoA.insertBook(book)
+        repoB.insertBook(book)
+        repoA.insertGlossary(com.example.data.local.GlossaryEntity(bookId = "b1", originalText = "Lin", replacementText = "Lynn"))
+        repoA.insertGlossary(com.example.data.local.GlossaryEntity(bookId = "b1", originalText = "Dao", replacementText = "Path"))
+        repoB.insertGlossary(com.example.data.local.GlossaryEntity(bookId = "b1", originalText = "Lin", replacementText = "Lynn"))
+        repoB.insertGlossary(com.example.data.local.GlossaryEntity(bookId = "b1", originalText = "Dao", replacementText = "Path"))
+
+        val syncA = CloudSync(context, repoA)
+        val oldSnapshot = syncA.snapshot()
+
+        // Phone A edits "Lin" -> "Lin Fan" and deletes "Dao"
+        delay(5)
+        val linEntry = repoA.getGlossary("b1").first { it.originalText == "Lin" }
+        val daoEntry = repoA.getGlossary("b1").first { it.originalText == "Dao" }
+        repoA.insertGlossary(linEntry.copy(replacementText = "Lin Fan"))
+        syncA.recordGlossaryUpdate("b1", "Lin")
+        repoA.deleteGlossary(daoEntry)
+        syncA.recordGlossaryRemoval("b1", "Dao")
+
+        // Merging stale snapshot back onto Phone A must keep edit and delete
+        syncA.merge(oldSnapshot)
+        val glossA = repoA.getGlossary("b1")
+        assertEquals(1, glossA.size)
+        assertEquals("Lin Fan", glossA.first().replacementText)
+
+        // Merging Phone A's snapshot onto Phone B (with clean syncPrefs) propagates BOTH edit and delete!
+        val updatedSnapshot = syncA.snapshot()
+        context.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+        val syncB = CloudSync(context, repoB)
+        syncB.merge(updatedSnapshot)
+        val glossB = repoB.getGlossary("b1")
+        assertEquals("Deleted glossary term must be removed on Phone B", 1, glossB.size)
+        assertEquals("Edited glossary term must update on Phone B", "Lin Fan", glossB.first().replacementText)
+    }
+
+    @Test
+    fun cloudSyncPreservesMarkAsUnreadAcrossPhones() = runBlocking {
+        val book = BookEntity("b1", "https://site/b1", "Novel One", "Author", "", null, null, null, 1)
+        val ch = ChapterEntity(
+            id = "b1_1", bookId = "b1", chapterId = "1", chapterNumber = 1, title = "Ch 1",
+            url = "https://site/b1/1", content = "Text", hash = "h1", isRead = true, readAt = 1000L
+        )
+        repoA.insertBookAndChapters(book, listOf(ch))
+        repoB.insertBookAndChapters(book, listOf(ch))
+
+        val syncA = CloudSync(context, repoA)
+        val oldReadSnapshot = syncA.snapshot()
+
+        delay(5)
+        repoA.updateChapterReadStatus("b1_1", false, null)
+        syncA.recordChapterUnread("b1_1")
+
+        // Merging old snapshot (where ch1 was read) must keep ch1 unread on Phone A!
+        syncA.merge(oldReadSnapshot)
+        assertFalse("Marked unread chapter must not flip back to read on sync", repoA.getChapter("b1_1")!!.isRead)
+
+        // Merging Phone A's snapshot onto Phone B flips ch1 unread on Phone B too!
+        val unreadSnapshot = syncA.snapshot()
+        context.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+        val syncB = CloudSync(context, repoB)
+        syncB.merge(unreadSnapshot)
+        assertFalse("Mark as unread must propagate to Phone B", repoB.getChapter("b1_1")!!.isRead)
+    }
+
+    @Test
+    fun cloudSyncPropagatesShelfAndTitleEditsAcrossPhones() = runBlocking {
+        val book = BookEntity("b1", "https://site/b1", "Original Title", "Old Author", "", null, null, null, 1, category = "Reading")
+        repoA.insertBook(book)
+        repoB.insertBook(book)
+
+        val syncA = CloudSync(context, repoA)
+        delay(5)
+        repoA.updateBook(book.copy(title = "Edited Title", author = "New Author", category = "Completed"))
+        syncA.recordBookMetaUpdate("b1")
+        val updatedSnapshot = syncA.snapshot()
+
+        context.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+        val syncB = CloudSync(context, repoB)
+        syncB.merge(updatedSnapshot)
+
+        val bookB = repoB.getBook("b1")!!
+        assertEquals("Edited Title", bookB.title)
+        assertEquals("New Author", bookB.author)
+        assertEquals("Completed", bookB.category)
+    }
+
+    @Test
+    fun deleteCloudDataStopsInFlightTextSyncSoNoFilesReUploadAfterDelete() = runBlocking {
+        val storeMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val firstTextStarted = java.util.concurrent.CountDownLatch(1)
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            when (ex.requestMethod) {
+                "GET" -> {
+                    val v = storeMap[path]
+                    if (v == null) {
+                        ex.sendResponseHeaders(404, -1)
+                    } else {
+                        val b = v.toByteArray()
+                        ex.sendResponseHeaders(200, b.size.toLong())
+                        ex.responseBody.use { it.write(b) }
+                    }
+                }
+                "PUT" -> {
+                    val body = ex.requestBody.bufferedReader().use { it.readText() }
+                    if (path.contains("/text_")) {
+                        firstTextStarted.countDown()
+                        Thread.sleep(150)
+                    }
+                    storeMap[path] = body
+                    ex.sendResponseHeaders(204, -1)
+                }
+                "DELETE" -> {
+                    val prefix = "$path/"
+                    storeMap.keys.removeIf { it.startsWith(prefix) }
+                    ex.sendResponseHeaders(204, -1)
+                }
+                else -> ex.sendResponseHeaders(405, -1)
+            }
+        }
+        server.start()
+        try {
+            // Two books with text so syncText has multiple bundles to upload
+            repoA.insertBookAndChapters(
+                BookEntity("b1", "https://site/b1", "Novel 1", "A", "", null, null, null, 1),
+                listOf(ChapterEntity(id = "b1_1", bookId = "b1", chapterId = "1", chapterNumber = 1, title = "Ch 1", url = "https://site/b1/1", content = "Body 1", hash = "h1"))
+            )
+            repoA.insertBookAndChapters(
+                BookEntity("b2", "https://site/b2", "Novel 2", "A", "", null, null, null, 1),
+                listOf(ChapterEntity(id = "b2_1", bookId = "b2", chapterId = "1", chapterNumber = 1, title = "Ch 1", url = "https://site/b2/1", content = "Body 2", hash = "h2"))
+            )
+            val sync = CloudSync(context, repoA)
+            sync.setServiceUrl("http://127.0.0.1:${server.address.port}")
+            sync.setPassword("strong-test-pass-xyz").getOrThrow()
+
+            val uploadJob = launch(Dispatchers.IO) { sync.syncText() }
+            assertTrue("syncText should start uploading", firstTextStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            sync.deleteCloudData().getOrThrow()
+            uploadJob.join()
+
+            assertTrue("No cloud files may remain or re-upload after deleteCloudData()", storeMap.isEmpty())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun backupRestoreReloadsCustomSitePluginsImmediately() = runBlocking {
+        val book = BookEntity("b1", "https://site/b1", "Novel One", "Author", "", null, null, null, 1)
+        repoA.insertBook(book)
+        val pluginDir = File(context.filesDir, "plugins").apply { mkdirs() }
+        val customJson = """
+            {
+              "id": "my_restored_site",
+              "name": "My Restored Site",
+              "baseUrl": "restored.example.com",
+              "version": 1,
+              "tocSelector": "a",
+              "contentSelector": "div.content"
+            }
+        """.trimIndent()
+        File(pluginDir, "my_restored_site.json").writeText(customJson)
+
+        val backupFile = BackupRestoreManager.createLocalAutoBackup(context, repoA).getOrThrow()
+
+        // Wipe plugins & reload PluginManager so custom plugin is gone
+        pluginDir.deleteRecursively()
+        val pluginManager = com.example.NovelHoarderApp.getContainer(app).pluginManager
+        pluginManager.loadPlugins()
+        assertFalse(pluginManager.plugins.value.any { it.id == "my_restored_site" })
+
+        // Restoring backup must immediately reload PluginManager without app restart!
+        BackupRestoreManager.restoreFullBackupZip(context, repoB, Uri.fromFile(backupFile)).getOrThrow()
+        assertTrue(
+            "Restored custom site plugin must appear immediately in PluginManager",
+            pluginManager.plugins.value.any { it.id == "my_restored_site" }
+        )
     }
 }

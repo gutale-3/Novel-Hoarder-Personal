@@ -136,6 +136,7 @@ fun GlossaryManagerDialog(
                         onClick = {
                             if (origText.trim().isNotEmpty()) {
                                 scope.launch {
+                                    val previousOriginal = editingGlossary?.originalText
                                     val toSave = editingGlossary?.copy(
                                         originalText = origText.trim(),
                                         replacementText = replText.trim()
@@ -145,6 +146,12 @@ fun GlossaryManagerDialog(
                                         replacementText = replText.trim()
                                     )
                                     viewModel.repository.insertGlossary(toSave)
+                                    if (!previousOriginal.isNullOrBlank() &&
+                                        !previousOriginal.equals(toSave.originalText, ignoreCase = true)
+                                    ) {
+                                        viewModel.cloudSync.recordGlossaryRemoval(book.id, previousOriginal)
+                                    }
+                                    viewModel.cloudSync.recordGlossaryUpdate(book.id, toSave.originalText)
                                     editingGlossary = null
                                     origText = ""
                                     replText = ""
@@ -247,6 +254,7 @@ fun GlossaryManagerDialog(
                                                     replText = ""
                                                 }
                                                 viewModel.repository.deleteGlossary(glossary)
+                                                viewModel.cloudSync.recordGlossaryRemoval(book.id, glossary.originalText)
                                             }
                                         },
                                         modifier = Modifier.size(28.dp)

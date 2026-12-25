@@ -65,7 +65,19 @@ class ReadingProgressManager(
 
     fun updateChaptersReadStatus(chapterIds: List<String>, isRead: Boolean) {
         coroutineScope.launch(Dispatchers.IO) {
-            repository.updateChaptersReadStatus(chapterIds, isRead)
+            val sync = runCatching { com.example.NovelHoarderApp.getContainer(application).cloudSync }.getOrNull()
+            val readAt = if (isRead) {
+                val maxUnread = chapterIds.maxOfOrNull { sync?.chapterUnreadAt(it) ?: 0L } ?: 0L
+                maxOf(System.currentTimeMillis(), maxUnread + 1L)
+            } else null
+            repository.updateChaptersReadStatus(chapterIds, isRead, readAt)
+            runCatching {
+                if (sync != null) {
+                    for (cid in chapterIds) {
+                        if (isRead) sync.clearChapterUnread(cid) else sync.recordChapterUnread(cid)
+                    }
+                }
+            }
         }
     }
 

@@ -119,7 +119,7 @@ fun UpdatesScreen(
                         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 )
             }
-            var deniedOnce by remember { mutableStateOf(false) }
+            var permanentlyBlocked by remember { mutableStateOf(false) }
             val openAppNotificationSettings: () -> Unit = {
                 val intent = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
                     putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -133,16 +133,18 @@ fun UpdatesScreen(
                 contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
             ) { granted ->
                 hasNotifPermission = granted
-                if (!granted) {
+                if (granted) {
+                    permanentlyBlocked = false
+                } else {
                     val activity = context as? android.app.Activity
-                    val permanentlyBlocked = activity != null &&
-                        !androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(
+                    val canAskAgain = activity != null &&
+                        androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(
                             activity, android.Manifest.permission.POST_NOTIFICATIONS
                         )
-                    if (permanentlyBlocked || deniedOnce) {
+                    if (!canAskAgain) {
+                        permanentlyBlocked = true
                         openAppNotificationSettings()
                     }
-                    deniedOnce = true
                 }
             }
             // Refresh permission state when returning from system Settings.
@@ -150,9 +152,11 @@ fun UpdatesScreen(
             DisposableEffect(lifecycleOwner) {
                 val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
                     if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && needsNotifPermission) {
-                        hasNotifPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+                        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
                             context, android.Manifest.permission.POST_NOTIFICATIONS
                         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        hasNotifPermission = granted
+                        if (granted) permanentlyBlocked = false
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(obs)
@@ -181,7 +185,7 @@ fun UpdatesScreen(
                         alertsOn = enabled
                         nPrefs.newChapters = enabled
                         if (enabled && needsNotifPermission && !hasNotifPermission) {
-                            if (deniedOnce) openAppNotificationSettings()
+                            if (permanentlyBlocked) openAppNotificationSettings()
                             else notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }
@@ -199,7 +203,7 @@ fun UpdatesScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            if (deniedOnce) "Notifications are blocked in Android Settings. Tap Settings to enable them."
+                            if (permanentlyBlocked) "Notifications are blocked in Android Settings. Tap Settings to enable them."
                             else "Allow notifications so Inkvault can alert you when new chapters arrive.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -207,11 +211,11 @@ fun UpdatesScreen(
                         )
                         FilledTonalButton(
                             onClick = {
-                                if (deniedOnce) openAppNotificationSettings()
+                                if (permanentlyBlocked) openAppNotificationSettings()
                                 else notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                             }
                         ) {
-                            Text(if (deniedOnce) "Settings" else "Allow")
+                            Text(if (permanentlyBlocked) "Settings" else "Allow")
                         }
                     }
                 }

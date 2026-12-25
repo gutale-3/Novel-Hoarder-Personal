@@ -529,15 +529,23 @@ object FastHttpScraper {
             .joinToString("\n\n")
     }
 
+    private fun upgradeHttpUrl(url: String): String {
+        if (!url.startsWith("http://", ignoreCase = true)) return url
+        val host = runCatching { URL(url).host.lowercase() }.getOrDefault("")
+        if (host == "127.0.0.1" || host == "localhost") return url
+        return "https://" + url.substring(7)
+    }
+
     private fun downloadHtml(
         initialUrl: String,
         userAgent: String,
         languageHint: String = "en",
         postBody: String? = null
     ): String? {
-        var currentUrl = initialUrl
+        var currentUrl = upgradeHttpUrl(initialUrl)
         var currentPost = postBody
         for (redirect in 0..MAX_REDIRECTS) {
+            currentUrl = upgradeHttpUrl(currentUrl)
             val conn = runCatching { URL(currentUrl).openConnection() as HttpURLConnection }.getOrNull() ?: return null
             try {
                 conn.instanceFollowRedirects = false
@@ -567,7 +575,7 @@ object FastHttpScraper {
                 val code = conn.responseCode
                 if (code in 300..399) {
                     val location = conn.getHeaderField("Location")?.takeIf { it.isNotBlank() } ?: return null
-                    currentUrl = runCatching { URL(URL(currentUrl), location).toString() }.getOrNull() ?: return null
+                    currentUrl = runCatching { upgradeHttpUrl(URL(URL(currentUrl), location).toString()) }.getOrNull() ?: return null
                     if (code in 301..303) currentPost = null // standard browser POST -> GET redirect
                     continue
                 }

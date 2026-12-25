@@ -1094,6 +1094,7 @@ fun LibraryScreen(
                         onUpdateCategory = { newCategory ->
                             scope.launch {
                                 viewModel.repository.updateBookCategory(book.id, newCategory)
+                                viewModel.cloudSync.recordBookMetaUpdate(book.id)
                                 android.widget.Toast.makeText(context, "Moved to '$newCategory'", android.widget.Toast.LENGTH_SHORT).show()
                             }
                         },

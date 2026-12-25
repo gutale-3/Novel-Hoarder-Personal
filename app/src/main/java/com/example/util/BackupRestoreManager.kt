@@ -585,9 +585,17 @@ object BackupRestoreManager {
 
         // Restoring the same backup twice must not double glossaries, stats or text rules.
         val haveGloss = repository.getAllGlossaries().map { it.bookId to it.originalText }.toSet()
-        glossariesList.filter { ok(it.bookId) && (it.bookId to it.originalText) !in haveGloss }
+        val glossToInsert = glossariesList.filter { ok(it.bookId) && (it.bookId to it.originalText) !in haveGloss }
             .distinctBy { it.bookId to it.originalText }
-            .takeIf { it.isNotEmpty() }?.let { repository.insertGlossaries(it) }
+        glossToInsert.takeIf { it.isNotEmpty() }?.let { repository.insertGlossaries(it) }
+        if (sync != null) {
+            for (g in glossToInsert) {
+                val delAt = sync.glossaryDeletedAt(g.bookId, g.originalText)
+                if (delAt > 0L) {
+                    sync.recordGlossaryUpdate(g.bookId, g.originalText, maxOf(restoreNow, delAt + 1))
+                }
+            }
+        }
         val haveSessions = repository.getAllReadingSessions().map { Triple(it.bookId, it.chapterId, it.timestamp) }.toSet()
         sessionsList.filter { Triple(it.bookId, it.chapterId, it.timestamp) !in haveSessions }
             .takeIf { it.isNotEmpty() }?.let { repository.insertReadingSessions(it) }
@@ -818,14 +826,15 @@ object BackupRestoreManager {
             }
         }
 
-        // Refresh in-memory SettingsManager and TtsPlaybackManager immediately so restored settings
-        // appear right away without needing an app restart.
+        // Refresh in-memory SettingsManager, TtsPlaybackManager, and PluginManager immediately so
+        // restored settings and custom site add-ons appear right away without restarting.
         runCatching {
             val app = context.applicationContext as? android.app.Application
             if (app != null) {
                 val container = com.example.NovelHoarderApp.getContainer(app)
                 container.settings.reloadFromPrefs()
                 container.tts.reloadFromPrefs()
+                container.pluginManager.loadPlugins()
             }
         }
     }

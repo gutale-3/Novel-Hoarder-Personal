@@ -29,13 +29,18 @@ object AutoShelves {
                 if (!isEnabled(context)) return@collect
                 val moved = prefs.getStringSet("auto_waiting", emptySet()).orEmpty().toMutableSet()
                 var changed = false
+                val sync = runCatching {
+                    (context.applicationContext as? android.app.Application)?.let {
+                        com.example.NovelHoarderApp.getContainer(it).cloudSync
+                    }
+                }.getOrNull()
                 for (b in books) {
                     val p = ReadingProgress.of(b, stats[b.id])
                     if (p.latest <= 0) continue
                     if (p.caughtUp && b.category == "Reading") {
-                        repository.updateBookCategory(b.id, "Waiting"); moved += b.id; changed = true
+                        repository.updateBookCategory(b.id, "Waiting"); sync?.recordBookMetaUpdate(b.id); moved += b.id; changed = true
                     } else if (!p.caughtUp && p.left > 0 && b.category == "Waiting" && b.id in moved) {
-                        repository.updateBookCategory(b.id, "Reading"); moved -= b.id; changed = true
+                        repository.updateBookCategory(b.id, "Reading"); sync?.recordBookMetaUpdate(b.id); moved -= b.id; changed = true
                     }
                 }
                 if (changed) prefs.edit().putStringSet("auto_waiting", moved).apply()

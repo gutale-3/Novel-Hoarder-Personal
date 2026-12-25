@@ -1075,7 +1075,10 @@ class TtsPlaybackManager(
         // Save chapter progress & mark chapter as read
         coroutineScope.launch(Dispatchers.IO) {
             saveBookPosition(book.id, chapter)
-            repository.updateChapterReadStatus(chapter.id, true)
+            val sync = runCatching { com.example.NovelHoarderApp.getContainer(application).cloudSync }.getOrNull()
+            val readAt = maxOf(System.currentTimeMillis(), (sync?.chapterUnreadAt(chapter.id) ?: 0L) + 1L)
+            repository.updateChapterReadStatus(chapter.id, true, readAt)
+            runCatching { sync?.clearChapterUnread(chapter.id) }
         }
 
         ttsPlayingBook = book
