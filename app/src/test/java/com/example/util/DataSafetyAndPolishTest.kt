@@ -350,4 +350,201 @@ class DataSafetyAndPolishTest {
             bookExportDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun clearRemovalDoesNotMoveReadingPlaceBackwardsAcrossTwoPhones() = runBlocking {
+        val book = BookEntity("b1", "https://site/b1", "Novel One", "Author", "", null, null, "b1_5", 30, lastReadChapterNumber = 5)
+        repoA.insertBook(book)
+        val prefs = context.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("progress_chapter_b1", "b1_5")
+            .putInt("progress_para_b1_b1_5", 2)
+            .putLong("progress_at_b1", 1000L)
+            .commit()
+
+        val syncA = CloudSync(context, repoA)
+        // Clearing removal (e.g. restoring or re-adding) must NEVER overwrite progress_at_b1!
+        syncA.clearRemoval("b1")
+        assertEquals(1000L, prefs.getLong("progress_at_b1", 0L))
+
+        // Remote phone B is ahead at chapter 25 with progressAt = 5000L
+        val remoteSnapshot = org.json.JSONObject().put(
+            "books",
+            org.json.JSONArray().put(
+                org.json.JSONObject()
+                    .put("id", "b1")
+                    .put("url", "https://site/b1")
+                    .put("title", "Novel One")
+                    .put("lastReadChapterId", "b1_25")
+                    .put("lastReadChapterNumber", 25)
+                    .put("para", 12)
+                    .put("progressAt", 5000L)
+                    .put("chapters", org.json.JSONArray())
+            )
+        )
+        syncA.merge(remoteSnapshot)
+        assertEquals("b1_25", prefs.getString("progress_chapter_b1", null))
+        assertEquals(12, prefs.getInt("progress_para_b1_b1_25", 0))
+    }
+
+    @Test
+    fun spaceSaverProtectsHandAddedChaptersInsideOnlineNovel() = runBlocking {
+        val onlineBook = BookEntity("web_1", "https://wtr-lab.com/en/novel/1/x", "Web Novel", "A", "", null, null, null, 3)
+        repoA.insertBookAndChapters(
+            onlineBook,
+            listOf(
+                ChapterEntity(
+                    id = "web_1_1", bookId = "web_1", chapterId = "1", chapterNumber = 1,
+                    title = "Ch 1", url = "https://wtr-lab.com/1", content = "Scraped 1", hash = "h1",
+                    isRead = true, readAt = 1000L
+                ),
+                ChapterEntity(
+                    id = "web_1_manual", bookId = "web_1", chapterId = "manual_1", chapterNumber = 2,
+                    title = "My Typed Chapter", url = "local://web_1/ch/manual_1", content = "Hand-typed text", hash = "h2",
+                    isRead = true, readAt = 2000L
+                ),
+                ChapterEntity(
+                    id = "web_1_3", bookId = "web_1", chapterId = "3", chapterNumber = 3,
+                    title = "Ch 3", url = "https://wtr-lab.com/3", content = "Scraped 3", hash = "h3",
+                    isRead = true, readAt = 3000L
+                )
+            )
+        )
+
+        repoA.pruneOldReadChapters(keepLastCount = 0)
+        assertEquals("", repoA.getChapter("web_1_1")!!.content)
+        assertEquals("", repoA.getChapter("web_1_3")!!.content)
+        assertEquals("Hand-typed text", repoA.getChapter("web_1_manual")!!.content)
+
+        // Full clearAllReadChaptersContent must also protect the hand-added chapter
+        repoA.clearAllReadChaptersContent()
+        assertEquals("Hand-typed text", repoA.getChapter("web_1_manual")!!.content)
+    }
+
+    @Test
+    fun backupRestoreClearsTrashTombstoneSoNextSyncKeepsNovelLive() = runBlocking {
+        val book = BookEntity("b1", "https://site/b1", "Novel One", "Author", "", null, null, null, 1)
+        val ch = ChapterEntity(
+            id = "b1_1", bookId = "b1", chapterId = "1", chapterNumber = 1, title = "Ch 1",
+            url = "https://site/b1/1", content = "Body text", hash = "h1"
+        )
+        repoA.insertBookAndChapters(book, listOf(ch))
+        val backupFile = BackupRestoreManager.createLocalAutoBackup(context, repoA).getOrThrow()
+
+        // User trashes the novel and records sync removal
+        val syncA = CloudSync(context, repoA)
+        repoA.softDeleteBook("b1")
+        syncA.recordRemoval("b1")
+        val trashedSnapshot = syncA.snapshot()
+
+        // Later, user restores from backup
+        delay(5)
+        BackupRestoreManager.restoreFullBackupZip(context, repoA, Uri.fromFile(backupFile)).getOrThrow()
+
+        // Next sync against the older trashed snapshot MUST keep b1 live!
+        syncA.merge(trashedSnapshot)
+        val restoredBook = repoA.getBook("b1")
+        assertNotNull(restoredBook)
+        assertFalse("Novel restored from backup must not be re-trashed on sync", restoredBook!!.isDeleted)
+    }
+
+    @Test
+    fun backupRoundTripPreservesAllFiveReportedSettings() = runBlocking {
+        val book = BookEntity("b1", "https://site/b1", "Novel One", "Author", "", null, null, null, 1)
+        repoA.insertBook(book)
+        val prefs = context.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("tts_selected_voice", "en-us-x-sfg-local")
+            .putFloat("tts_speed", 1.65f)
+            .putBoolean("reader_page_turn_mode", true)
+            .putInt("reader_paragraph_spacing", 20)
+            .putBoolean("auto_download_next", false)
+            .commit()
+
+        val backupFile = BackupRestoreManager.createLocalAutoBackup(context, repoA).getOrThrow()
+        prefs.edit().clear().commit()
+
+        BackupRestoreManager.restoreFullBackupZip(context, repoB, Uri.fromFile(backupFile)).getOrThrow()
+        assertEquals("en-us-x-sfg-local", prefs.getString("tts_selected_voice", null))
+        assertEquals(1.65f, prefs.getFloat("tts_speed", 0f), 0.01f)
+        assertTrue(prefs.getBoolean("reader_page_turn_mode", false))
+        assertEquals(20, prefs.getInt("reader_paragraph_spacing", 0))
+        assertFalse(prefs.getBoolean("auto_download_next", true))
+    }
+
+    @Test
+    fun cloudSyncTombstonesKeepDeletedPronunciationRulesAndUpNextQueueRemoved() = runBlocking {
+        val b1 = BookEntity("b1", "https://site/b1", "Novel One", "Author", "", null, null, null, 1)
+        val b2 = BookEntity("b2", "https://site/b2", "Novel Two", "Author", "", null, null, null, 1)
+        repoA.insertBook(b1)
+        repoA.insertBook(b2)
+
+        PronunciationRules.save(context, null, emptyList())
+        PronunciationRules.save(context, "b1", emptyList())
+        PronunciationRules.saveDeletedMap(context, org.json.JSONObject())
+        AudioQueueManager.clear(context)
+        AudioQueueManager.applySyncedState(context, emptyList(), org.json.JSONObject(), org.json.JSONObject())
+
+        PronunciationRules.addOrUpdate(context, null, PronunciationRules.Rule("Dao", "Dow", true))
+        PronunciationRules.addOrUpdate(context, "b1", PronunciationRules.Rule("Qi", "Chee", true))
+        AudioQueueManager.enqueue(context, "b1")
+        AudioQueueManager.enqueue(context, "b2")
+
+        val syncA = CloudSync(context, repoA)
+        val oldRemoteSnapshot = syncA.snapshot()
+
+        delay(5)
+        PronunciationRules.remove(context, null, "Dao")
+        PronunciationRules.remove(context, "b1", "Qi")
+        AudioQueueManager.remove(context, "b1")
+
+        // Merging stale remote snapshot must NOT resurrect deleted pronunciation rules or removed Up Next novel!
+        syncA.merge(oldRemoteSnapshot)
+        assertTrue("Deleted global pronunciation rule must stay deleted", PronunciationRules.load(context, null).isEmpty())
+        assertTrue("Deleted per-book pronunciation rule must stay deleted", PronunciationRules.load(context, "b1").isEmpty())
+        assertEquals("Removed Up Next novel must stay removed while others remain", listOf("b2"), AudioQueueManager.load(context))
+    }
+
+    @Test
+    fun legacyAutoSaveBookmarksStayGoneAfterSync() = runBlocking {
+        val book = BookEntity("b1", "https://site/b1", "Novel One", "Author", "", null, null, null, 2)
+        repoA.insertBook(book)
+        repoA.insertBookmarks(
+            listOf(
+                BookmarkEntity("b1_ch1_2", "b1", "b1_ch1", 2, "Old spot 1", "Auto-saved Progress", timestamp = 1000L),
+                BookmarkEntity("b1_ch1_8", "b1", "b1_ch1", 8, "Old spot 2", "Auto-saved Progress", timestamp = 2000L),
+                BookmarkEntity("b1_ch2_4", "b1", "b1_ch2", 4, "Old spot 3", "Auto-saved Progress", timestamp = 3000L)
+            )
+        )
+        val syncA = CloudSync(context, repoA)
+        val oldRemoteSnapshot = syncA.snapshot()
+
+        delay(5)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val container = com.example.NovelHoarderApp.getContainer(app)
+            val progressMgr = ReadingProgressManager(app, repoA, container.tts, scope)
+            progressMgr.autoSaveProgressAndBookmark("b1", "b1_ch2", 9, "Current spot")
+            delay(150)
+
+            // Syncing against old remote snapshot containing all 3 legacy auto-saves must NOT bring them back!
+            syncA.merge(oldRemoteSnapshot)
+            val autosaves = repoA.getAllBookmarks().filter { it.bookId == "b1" && it.note == "Auto-saved Progress" }
+            assertEquals("Legacy Auto-saved Progress bookmarks must not return on sync", 1, autosaves.size)
+            assertEquals("autosave_b1", autosaves.first().id)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun webViewClientBlocksExternalIntentSchemes() {
+        val client = WebViewFactory.SafeWebViewClient()
+        @Suppress("DEPRECATION")
+        assertTrue(client.shouldOverrideUrlLoading(null, "intent://ad.example/#Intent;scheme=market;end"))
+        @Suppress("DEPRECATION")
+        assertTrue(client.shouldOverrideUrlLoading(null, "market://details?id=com.spam.app"))
+        @Suppress("DEPRECATION")
+        assertFalse(client.shouldOverrideUrlLoading(null, "https://wtr-lab.com/en/novel/123"))
+    }
 }

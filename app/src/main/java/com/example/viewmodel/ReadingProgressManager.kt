@@ -274,8 +274,15 @@ class ReadingProgressManager(
                     note = "Auto-saved Progress",
                     timestamp = System.currentTimeMillis()
                 )
+                val oldIds = repository.getOtherAutoSaveBookmarkIds(bookId, bookmarkId)
                 repository.insertBookmark(bookmark)
-                repository.deleteOtherAutoSaveBookmarks(bookId, bookmarkId)
+                if (oldIds.isNotEmpty()) {
+                    repository.deleteOtherAutoSaveBookmarks(bookId, bookmarkId)
+                    runCatching {
+                        val sync = com.example.NovelHoarderApp.getContainer(application).cloudSync
+                        for (oldId in oldIds) sync.recordBookmarkRemoval(oldId)
+                    }
+                }
             }
         }
     }

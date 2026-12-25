@@ -42,4 +42,22 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
             }
         } finally { c.disconnect() }
     }
+
+    /** Deletes all synced blobs in this password's cloud space. */
+    fun deleteSpace() {
+        val c = (URL("${baseUrl.trimEnd('/')}/v1/${crypto.space}").openConnection() as HttpURLConnection).apply {
+            requestMethod = "DELETE"
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            setRequestProperty("X-Sync-Token", crypto.token)
+        }
+        try {
+            when (c.responseCode) {
+                in 200..299, 404 -> {}
+                403 -> throw WrongPasswordException()
+                405 -> throw java.io.IOException("Sync server needs to be updated to support cloud deletion")
+                else -> throw java.io.IOException("Sync service answered ${c.responseCode}")
+            }
+        } finally { c.disconnect() }
+    }
 }

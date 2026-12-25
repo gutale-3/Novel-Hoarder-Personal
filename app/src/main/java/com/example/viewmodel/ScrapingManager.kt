@@ -936,9 +936,12 @@ class ScrapingManager(
                 explicitBookName = bookName
             )
             repository.insertBook(currentBookState)
-            // If this novel was previously trashed and is now re-added, record it as live for two-phone sync.
-            runCatching {
-                com.example.NovelHoarderApp.getContainer(application).cloudSync.clearRemoval(currentBookState.id)
+            // Only mark as restored in sync when newly added or recovered from Trash — never touch
+            // reading timestamps on an already-live novel.
+            if (existingBook == null || existingBook.isDeleted) {
+                runCatching {
+                    com.example.NovelHoarderApp.getContainer(application).cloudSync.clearRemoval(currentBookState.id)
+                }
             }
             addLog("Successfully saved book info: ${currentBookState.title} by ${currentBookState.author}")
 
@@ -1237,7 +1240,8 @@ class ScrapingManager(
             // 3. Post-compile formats (EPUB/PDF) if required
             if (sessionDownloadedCount > 0 || chapterUrls.isNotEmpty()) {
                 val allLocalChapters = repository.getChapters(currentBookState.id)
-                currentBookState = currentBookState.copy(totalChapters = allLocalChapters.size)
+                val freshBook = repository.getBook(currentBookState.id) ?: currentBookState
+                currentBookState = freshBook.copy(totalChapters = maxOf(freshBook.totalChapters, allLocalChapters.size))
                 repository.updateBook(currentBookState)
 
                 val context = application.applicationContext

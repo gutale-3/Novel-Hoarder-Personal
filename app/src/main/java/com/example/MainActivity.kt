@@ -344,8 +344,8 @@ class MainActivity : ComponentActivity() {
                                 NavigationBarItem(
                                     selected = currentRoute == "scrape",
                                     onClick = { goToTab("scrape") },
-                                    icon = { Icon(Icons.Default.CloudDownload, contentDescription = "Scrape") },
-                                    label = { Text("Scrape") },
+                                    icon = { Icon(Icons.Default.CloudDownload, contentDescription = "Add") },
+                                    label = { Text("Add") },
                                     modifier = Modifier.testTag("nav_scrape_tab")
                                 )
 

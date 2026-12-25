@@ -16,11 +16,13 @@ object PronunciationRules {
 
     private const val PREFS = "tts_pronunciation_rules"
     private const val GLOBAL_KEY = "rules_global"
+    private const val DELETED_KEY = "deleted_rules"
 
     data class Rule(
         val written: String,
         val spoken: String,
-        val wholeWord: Boolean = true
+        val wholeWord: Boolean = true,
+        val updatedAt: Long = 0L
     )
 
     private fun prefs(context: Context) =
@@ -28,6 +30,9 @@ object PronunciationRules {
 
     private fun keyFor(bookId: String?) =
         if (bookId.isNullOrBlank()) GLOBAL_KEY else "rules_$bookId"
+
+    fun ruleKey(bookId: String?, written: String): String =
+        "${bookId.orEmpty()}|${written.trim().lowercase()}"
 
     fun load(context: Context, bookId: String?): List<Rule> {
         val raw = prefs(context).getString(keyFor(bookId), null) ?: return emptyList()
@@ -50,25 +55,46 @@ object PronunciationRules {
                     .put("w", r.written.trim())
                     .put("s", r.spoken.trim())
                     .put("ww", r.wholeWord)
+                    .put("at", r.updatedAt)
             )
         }
         prefs(context).edit().putString(keyFor(bookId), arr.toString()).apply()
     }
 
+    fun deletedMap(context: Context): JSONObject =
+        runCatching { JSONObject(prefs(context).getString(DELETED_KEY, "{}")!!) }.getOrDefault(JSONObject())
+
+    fun saveDeletedMap(context: Context, map: JSONObject) {
+        prefs(context).edit().putString(DELETED_KEY, map.toString()).apply()
+    }
+
     fun addOrUpdate(context: Context, bookId: String?, rule: Rule): List<Rule> {
         val cleanWritten = rule.written.trim()
         if (cleanWritten.isEmpty()) return load(context, bookId)
+        val now = if (rule.updatedAt > 0L) rule.updatedAt else System.currentTimeMillis()
         val current = load(context, bookId).toMutableList()
         val idx = current.indexOfFirst { it.written.equals(cleanWritten, ignoreCase = true) }
-        val clean = rule.copy(written = cleanWritten, spoken = rule.spoken.trim())
+        val clean = rule.copy(written = cleanWritten, spoken = rule.spoken.trim(), updatedAt = now)
         if (idx >= 0) current[idx] = clean else current.add(0, clean)
         save(context, bookId, current)
+        // Clear any older tombstone for this written term.
+        val del = deletedMap(context)
+        val rk = ruleKey(bookId, cleanWritten)
+        if (del.has(rk)) {
+            del.remove(rk)
+            saveDeletedMap(context, del)
+        }
         return current
     }
 
     fun remove(context: Context, bookId: String?, written: String): List<Rule> {
         val current = load(context, bookId).filterNot { it.written.equals(written, ignoreCase = true) }
         save(context, bookId, current)
+        val cleanWritten = written.trim()
+        if (cleanWritten.isNotEmpty()) {
+            val del = deletedMap(context).apply { put(ruleKey(bookId, cleanWritten), System.currentTimeMillis()) }
+            saveDeletedMap(context, del)
+        }
         return current
     }
 
@@ -104,7 +130,8 @@ object PronunciationRules {
             Rule(
                 written = w,
                 spoken = o.optString("s").trim(),
-                wholeWord = o.optBoolean("ww", true)
+                wholeWord = o.optBoolean("ww", true),
+                updatedAt = o.optLong("at", 0L)
             )
         }
     }.getOrDefault(emptyList())

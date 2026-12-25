@@ -306,6 +306,7 @@ fun ReaderScreen(
         var backgroundedAtMs = 0L
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                sessionStartTime = System.currentTimeMillis()
                 if (!wasBackgrounded) return@LifecycleEventObserver
                 wasBackgrounded = false
                 val ttsCh = if (viewModel.ttsPlayingBook?.id == bookId) viewModel.ttsPlayingChapter else null
@@ -327,8 +328,10 @@ fun ReaderScreen(
                     }
                 }
             } else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                val now = System.currentTimeMillis()
+                val alreadyPaused = wasBackgrounded
                 wasBackgrounded = true
-                backgroundedAtMs = System.currentTimeMillis()
+                backgroundedAtMs = now
                 val ch = latestActiveChapter
                 val isTtsPlayingForBook = viewModel.ttsPlayingBook?.id == bookId &&
                     viewModel.ttsPlayingChapter != null &&
@@ -347,13 +350,15 @@ fun ReaderScreen(
                         paragraphText = currentParaText
                     )
                     viewModel.progress.setActiveReaderSession(bookId, ch.id, currentParagraphIndex)
-                    val durationSec = ((System.currentTimeMillis() - sessionStartTime) / 1000L).coerceAtMost(1800L)
-                    if (viewModel.settings.enableReadingStats && durationSec >= 5L) {
-                        val wordsInSession = lines.take(currentParagraphIndex + 1).sumOf { it.split("\\s+".toRegex()).size }.coerceAtLeast(10)
-                        viewModel.stats.recordReadingSession(bookId, ch.id, durationSec, wordsInSession)
-                        sessionStartTime = System.currentTimeMillis()
+                    if (!alreadyPaused) {
+                        val durationSec = ((now - sessionStartTime) / 1000L).coerceAtMost(1800L)
+                        if (viewModel.settings.enableReadingStats && durationSec >= 5L) {
+                            val wordsInSession = lines.take(currentParagraphIndex + 1).sumOf { it.split("\\s+".toRegex()).size }.coerceAtLeast(10)
+                            viewModel.stats.recordReadingSession(bookId, ch.id, durationSec, wordsInSession)
+                        }
                     }
                 }
+                sessionStartTime = now
                 if (viewModel.cloudSync.isEnabled) {
                     val container = com.example.NovelHoarderApp.getContainer(context.applicationContext as android.app.Application)
                     container.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {

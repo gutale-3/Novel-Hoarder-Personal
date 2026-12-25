@@ -69,8 +69,8 @@ fun ReaderTopBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                color = barContentColor.copy(alpha = 0.7f),
-                                fontSize = 11.sp
+                                color = barContentColor.copy(alpha = 0.75f),
+                                fontSize = 12.sp
                             )
                         )
                     }
@@ -82,26 +82,28 @@ fun ReaderTopBar(
                 }
             },
             actions = {
-                // Milestone Tag Button for Active Chapter
+                // Milestone Tag Button (inline on tablets; inside More menu on phones so the title stays readable)
                 val activeTags = if (activeChapter != null) viewModel.chapterTags.getTagsForChapter(activeChapter.id) else emptyList()
-                IconButton(onClick = onOpenTags) {
-                    BadgedBox(
-                        badge = {
-                            if (activeTags.isNotEmpty()) {
-                                Badge(
-                                    containerColor = Color(activeTags.first().colorHex),
-                                    contentColor = Color.White
-                                ) {
-                                    Text("${activeTags.size}")
+                if (!isCompact) {
+                    IconButton(onClick = onOpenTags) {
+                        BadgedBox(
+                            badge = {
+                                if (activeTags.isNotEmpty()) {
+                                    Badge(
+                                        containerColor = Color(activeTags.first().colorHex),
+                                        contentColor = Color.White
+                                    ) {
+                                        Text("${activeTags.size}")
+                                    }
                                 }
                             }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Label,
+                                contentDescription = "Tag Chapter",
+                                tint = if (activeTags.isNotEmpty()) Color(activeTags.first().colorHex) else barContentColor.copy(alpha = 0.7f)
+                            )
                         }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Label,
-                            contentDescription = "Tag Chapter",
-                            tint = if (activeTags.isNotEmpty()) Color(activeTags.first().colorHex) else barContentColor.copy(alpha = 0.7f)
-                        )
                     }
                 }
 
@@ -129,13 +131,15 @@ fun ReaderTopBar(
                     Icon(imageVector = icon, contentDescription = if (isCurrentChapterPlaying) "Pause narration" else "Listen to Chapter")
                 }
 
-                // Novel Summary & Chapter Recap
-                IconButton(onClick = onOpenSummary) {
-                    Icon(
-                        imageVector = Icons.Default.Summarize,
-                        contentDescription = "Novel Summary & Recap",
-                        tint = barContentColor.copy(alpha = 0.85f)
-                    )
+                // Novel Summary & Chapter Recap (inline on tablets; already in More menu on phones)
+                if (!isCompact) {
+                    IconButton(onClick = onOpenSummary) {
+                        Icon(
+                            imageVector = Icons.Default.Summarize,
+                            contentDescription = "Novel Summary & Recap",
+                            tint = barContentColor.copy(alpha = 0.85f)
+                        )
+                    }
                 }
 
                 // Open TOC drawer (Always visible)
@@ -249,6 +253,21 @@ fun ReaderTopBar(
                                 onOpenTermTracker()
                             }
                         )
+
+                        if (isCompact) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (activeTags.isNotEmpty()) "Tag Chapter (${activeTags.size})" else "Tag Chapter"
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) },
+                                onClick = {
+                                    showMenu = false
+                                    onOpenTags()
+                                }
+                            )
+                        }
 
                         DropdownMenuItem(
                             text = { Text("Novel Summary & Recap") },

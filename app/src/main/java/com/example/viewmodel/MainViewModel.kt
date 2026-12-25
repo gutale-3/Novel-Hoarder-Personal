@@ -257,7 +257,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val totalChapters: StateFlow<Int> = repository.allBookStatsFlow
         .map { list -> list.sumOf { it.totalChapters } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
-    val totalDownloadedChapters: StateFlow<Int> = repository.getTotalDownloadedChapterCountFlow()
+    val totalDownloadedChapters: StateFlow<Int> = repository.allBookStatsFlow
+        .map { list -> list.sumOf { it.downloadedCount } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     // --- Search Helper ---

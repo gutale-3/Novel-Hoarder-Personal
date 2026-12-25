@@ -15,6 +15,8 @@ object AudioQueueManager {
 
     private const val PREFS = "tts_audio_queue"
     private const val KEY_QUEUE = "book_ids"
+    private const val KEY_ADDED = "book_added_at"
+    private const val KEY_DELETED = "book_deleted_at"
 
     private val _queue = MutableStateFlow<List<String>>(emptyList())
     val queue: StateFlow<List<String>> = _queue.asStateFlow()
@@ -22,8 +24,10 @@ object AudioQueueManager {
     @Volatile
     private var loaded = false
 
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
     fun load(context: Context): List<String> {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_QUEUE, null)
+        val raw = prefs(context).getString(KEY_QUEUE, null)
         val parsed = runCatching {
             val arr = JSONArray(raw ?: "[]")
             (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
@@ -31,6 +35,29 @@ object AudioQueueManager {
         _queue.value = parsed
         loaded = true
         return parsed
+    }
+
+    fun addedMap(context: Context): org.json.JSONObject =
+        runCatching { org.json.JSONObject(prefs(context).getString(KEY_ADDED, "{}")!!) }.getOrDefault(org.json.JSONObject())
+
+    fun deletedMap(context: Context): org.json.JSONObject =
+        runCatching { org.json.JSONObject(prefs(context).getString(KEY_DELETED, "{}")!!) }.getOrDefault(org.json.JSONObject())
+
+    fun applySyncedState(
+        context: Context,
+        list: List<String>,
+        added: org.json.JSONObject,
+        deleted: org.json.JSONObject
+    ) {
+        _queue.value = list
+        loaded = true
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        prefs(context).edit()
+            .putString(KEY_QUEUE, arr.toString())
+            .putString(KEY_ADDED, added.toString())
+            .putString(KEY_DELETED, deleted.toString())
+            .apply()
     }
 
     private fun ensureLoaded(context: Context) {
@@ -44,16 +71,22 @@ object AudioQueueManager {
 
     fun enqueue(context: Context, bookId: String): List<String> {
         ensureLoaded(context)
-        if (bookId.isBlank() || bookId in _queue.value) return _queue.value
-        val updated = _queue.value + bookId
-        save(context, updated)
+        if (bookId.isBlank()) return _queue.value
+        val now = System.currentTimeMillis()
+        val added = addedMap(context).apply { put(bookId, now) }
+        val deleted = deletedMap(context).apply { remove(bookId) }
+        val updated = if (bookId in _queue.value) _queue.value else _queue.value + bookId
+        applySyncedState(context, updated, added, deleted)
         return updated
     }
 
     fun remove(context: Context, bookId: String): List<String> {
         ensureLoaded(context)
+        val now = System.currentTimeMillis()
+        val added = addedMap(context)
+        val deleted = deletedMap(context).apply { put(bookId, now) }
         val updated = _queue.value.filterNot { it == bookId }
-        save(context, updated)
+        applySyncedState(context, updated, added, deleted)
         return updated
     }
 
@@ -74,12 +107,19 @@ object AudioQueueManager {
         val idx = current.indexOfFirst { it != excludeBookId }
         if (idx == -1) return null
         val next = current.removeAt(idx)
-        save(context, current)
+        val added = addedMap(context)
+        val deleted = deletedMap(context).apply { put(next, System.currentTimeMillis()) }
+        applySyncedState(context, current, added, deleted)
         return next
     }
 
     fun clear(context: Context) {
-        save(context, emptyList())
+        ensureLoaded(context)
+        val now = System.currentTimeMillis()
+        val added = addedMap(context)
+        val deleted = deletedMap(context)
+        for (bid in _queue.value) deleted.put(bid, now)
+        applySyncedState(context, emptyList(), added, deleted)
     }
 
     private fun save(context: Context, list: List<String>) {
@@ -87,7 +127,7 @@ object AudioQueueManager {
         loaded = true
         val arr = JSONArray()
         list.forEach { arr.put(it) }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs(context)
             .edit()
             .putString(KEY_QUEUE, arr.toString())
             .apply()

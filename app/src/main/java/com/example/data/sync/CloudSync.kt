@@ -158,7 +158,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             .apply()
     }
 
-    /** A novel restored from the Trash (or re-added) is live again everywhere. */
+    /** A novel restored from the Trash (or re-added) is live again everywhere without altering reading timestamps. */
     fun clearRemoval(bookId: String) {
         val now = System.currentTimeMillis()
         val removedSet = removals().apply { remove(bookId) }
@@ -167,7 +167,18 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             .putString(KEY_REMOVED, removedSet.toString())
             .putString(KEY_RESTORED, restoredSet.toString())
             .apply()
-        progressPrefs.edit().putLong("progress_at_$bookId", now).apply()
+    }
+
+    /** Deletes all encrypted blobs stored on the cloud sync server for this password and signs out. */
+    suspend fun deleteCloudData(): Result<Unit> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            runCatching {
+                val crypto = cloudCrypto() ?: throw IllegalStateException("Cloud sync is not signed in")
+                val url = serviceUrl().takeIf { it.isNotBlank() } ?: throw IllegalStateException("Sync service URL is empty")
+                CloudStore(url, crypto).deleteSpace()
+                signOut()
+            }
+        }
     }
 
     /** Records a deleted bookmark so sync does not re-insert it on this or other devices. */
@@ -273,9 +284,12 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                         .put("restored", manifest.optJSONObject("restored") ?: JSONObject())
                         .put("deletedBookmarks", manifest.optJSONObject("deletedBookmarks") ?: JSONObject())
                         .put("deletedTextRules", manifest.optJSONObject("deletedTextRules") ?: JSONObject())
+                        .put("deletedPronunciation", manifest.optJSONObject("deletedPronunciation") ?: JSONObject())
                         .put("globalPronunciation", manifest.optJSONArray("globalPronunciation") ?: JSONArray())
                         .put("textRules", manifest.optJSONArray("textRules") ?: JSONArray())
                         .put("audioQueue", manifest.optJSONArray("audioQueue") ?: JSONArray())
+                        .put("audioQueueAdded", manifest.optJSONObject("audioQueueAdded") ?: JSONObject())
+                        .put("audioQueueDeleted", manifest.optJSONObject("audioQueueDeleted") ?: JSONObject())
                 )
                 // Chapter text is copied afterwards by [syncText] (in the background, resumable);
                 // here we only note which bundles the other device has.
@@ -304,9 +318,12 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     .put("restored", restores())
                     .put("deletedBookmarks", deletedBookmarks())
                     .put("deletedTextRules", deletedTextRules())
+                    .put("deletedPronunciation", com.example.util.PronunciationRules.deletedMap(context))
                     .put("globalPronunciation", pronunciationJson(null))
                     .put("textRules", textRulesJson())
                     .put("audioQueue", audioQueueJson())
+                    .put("audioQueueAdded", com.example.util.AudioQueueManager.addedMap(context))
+                    .put("audioQueueDeleted", com.example.util.AudioQueueManager.deletedMap(context))
                 val oldComparable = JSONObject(manifest.toString()).apply { remove("savedAt") }.toString()
                 if (newManifest.toString() != oldComparable) {
                     dir.write(MANIFEST, JSONObject(newManifest.toString()).put("savedAt", System.currentTimeMillis()).toString())
@@ -421,7 +438,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     private fun pronunciationJson(bookId: String?): JSONArray {
         val arr = JSONArray()
         for (r in com.example.util.PronunciationRules.load(context, bookId)) {
-            arr.put(JSONObject().put("w", r.written).put("s", r.spoken).put("ww", r.wholeWord))
+            arr.put(JSONObject().put("w", r.written).put("s", r.spoken).put("ww", r.wholeWord).put("at", r.updatedAt))
         }
         return arr
     }
@@ -611,9 +628,12 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             .put("restored", restores())
             .put("deletedBookmarks", deletedBookmarks())
             .put("deletedTextRules", deletedTextRules())
+            .put("deletedPronunciation", com.example.util.PronunciationRules.deletedMap(context))
             .put("globalPronunciation", pronunciationJson(null))
             .put("textRules", textRulesJson())
             .put("audioQueue", audioQueueJson())
+            .put("audioQueueAdded", com.example.util.AudioQueueManager.addedMap(context))
+            .put("audioQueueDeleted", com.example.util.AudioQueueManager.deletedMap(context))
     }
 
     private fun progressAt(bookId: String) = progressPrefs.getLong("progress_at_$bookId", 0L)
@@ -635,6 +655,11 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         var positions = 0
         var marked = 0
         var removed = 0
+
+        val mergedDeletedPron = mergeTimestampMaps(
+            com.example.util.PronunciationRules.deletedMap(context),
+            remote.optJSONObject("deletedPronunciation") ?: JSONObject()
+        )
 
         // Reconcile removals vs restores by latest timestamp so Trash/Restore and delete->re-add never fight.
         val mergedRemovals = mergeTimestampMaps(removals(), remote.optJSONObject("removed") ?: JSONObject())
@@ -785,9 +810,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 }
             }
 
-            // Per-book Spoken Pronunciation Dictionary (additive merge)
+            // Per-book Spoken Pronunciation Dictionary (tombstone-aware merge)
             rb.optJSONArray("pronunciation")?.let { arr ->
-                mergePronunciationArray(id, arr)
+                mergePronunciationArray(id, arr, mergedDeletedPron)
             }
 
             // Per-novel TTS presets (apply if remote is newer or unset locally)
@@ -810,8 +835,12 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             }
         }
 
-        // Global Spoken Pronunciation Dictionary
-        remote.optJSONArray("globalPronunciation")?.let { mergePronunciationArray(null, it) }
+        // Global Spoken Pronunciation Dictionary & tombstone sweep across all local books
+        mergePronunciationArray(null, remote.optJSONArray("globalPronunciation") ?: JSONArray(), mergedDeletedPron)
+        for (b in repository.getAllBooks()) {
+            pruneDeletedPronunciation(b.id, mergedDeletedPron)
+        }
+        com.example.util.PronunciationRules.saveDeletedMap(context, mergedDeletedPron)
 
         // Text Replacement Rules (tombstone-aware merge so deleted/edited rules stay gone)
         val mergedDeletedRules = mergeTimestampMaps(deletedTextRules(), remote.optJSONObject("deletedTextRules") ?: JSONObject())
@@ -869,17 +898,34 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         }
         syncPrefs.edit().putString(KEY_DELETED_TEXT_RULES, mergedDeletedRules.toString()).apply()
 
-        // Smart Audio Reading Queue ("Up Next")
+        // Smart Audio Reading Queue ("Up Next") — tombstone-aware merge so removed novels stay removed
+        val mergedQueueAdded = mergeTimestampMaps(
+            com.example.util.AudioQueueManager.addedMap(context),
+            remote.optJSONObject("audioQueueAdded") ?: JSONObject()
+        )
+        val mergedQueueDeleted = mergeTimestampMaps(
+            com.example.util.AudioQueueManager.deletedMap(context),
+            remote.optJSONObject("audioQueueDeleted") ?: JSONObject()
+        )
+        val reconciledQueue = com.example.util.AudioQueueManager.load(context).filter { bid ->
+            val delAt = mergedQueueDeleted.optLong(bid, 0L)
+            val addAt = mergedQueueAdded.optLong(bid, 0L)
+            !(delAt > 0L && delAt >= addAt)
+        }.toMutableList()
         remote.optJSONArray("audioQueue")?.let { arr ->
             for (idx in 0 until arr.length()) {
                 val bid = arr.optString(idx)
-                if (bid.isNotBlank() && repository.getBook(bid) != null) {
-                    com.example.util.AudioQueueManager.enqueue(context, bid)
-                }
+                if (bid.isBlank() || bid in reconciledQueue) continue
+                if (repository.getBook(bid) == null) continue
+                val delAt = mergedQueueDeleted.optLong(bid, 0L)
+                val addAt = mergedQueueAdded.optLong(bid, 0L)
+                if (delAt > 0L && delAt >= addAt) continue
+                reconciledQueue.add(bid)
             }
         }
+        com.example.util.AudioQueueManager.applySyncedState(context, reconciledQueue, mergedQueueAdded, mergedQueueDeleted)
 
-        // Bookmarks (tombstone-aware merge so deleted bookmarks never come back)
+        // Bookmarks (tombstone-aware merge so deleted & legacy auto-save bookmarks never come back)
         val mergedDeletedBookmarks = mergeTimestampMaps(deletedBookmarks(), remote.optJSONObject("deletedBookmarks") ?: JSONObject())
         for (localBm in repository.getAllBookmarks()) {
             val deletedAt = mergedDeletedBookmarks.optLong(localBm.id, 0L)
@@ -888,14 +934,30 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             }
         }
         val bookmarks = remote.optJSONArray("bookmarks") ?: JSONArray()
-        val known = repository.getAllBookmarks().map { it.id }.toSet()
+        val currentBookmarks = repository.getAllBookmarks()
+        val known = currentBookmarks.map { it.id }.toSet()
+        val booksWithCanonicalAutoSave = currentBookmarks
+            .filter { it.id == "autosave_${it.bookId}" }
+            .mapTo(HashSet()) { it.bookId }
+        for (i in 0 until bookmarks.length()) {
+            val o = bookmarks.getJSONObject(i)
+            val bid = o.optString("bookId")
+            if (o.optString("id") == "autosave_$bid") booksWithCanonicalAutoSave.add(bid)
+        }
         val missing = (0 until bookmarks.length()).map { bookmarks.getJSONObject(it) }
             .filter {
                 val bmId = it.getString("id")
+                val bid = it.getString("bookId")
                 val bmAt = it.optLong("at", 0L)
                 val deletedAt = mergedDeletedBookmarks.optLong(bmId, 0L)
                 val isTombstoned = deletedAt > 0L && deletedAt >= bmAt
-                !isTombstoned && bmId !in known && repository.getBook(it.getString("bookId")) != null
+                val isLegacyDuplicateAutoSave = it.optString("note") == "Auto-saved Progress" &&
+                    bmId != "autosave_$bid" &&
+                    bid in booksWithCanonicalAutoSave
+                if (isLegacyDuplicateAutoSave) {
+                    mergedDeletedBookmarks.put(bmId, maxOf(mergedDeletedBookmarks.optLong(bmId, 0L), System.currentTimeMillis()))
+                }
+                !isTombstoned && !isLegacyDuplicateAutoSave && bmId !in known && repository.getBook(bid) != null
             }
             .map {
                 BookmarkEntity(
@@ -910,24 +972,48 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         return Summary(added, positions, marked, removed)
     }
 
-    private fun mergePronunciationArray(bookId: String?, arr: JSONArray) {
+    private fun pruneDeletedPronunciation(bookId: String?, deletedMap: JSONObject) {
+        val local = com.example.util.PronunciationRules.load(context, bookId)
+        if (local.isEmpty()) return
+        val kept = local.filterNot { r ->
+            val key = com.example.util.PronunciationRules.ruleKey(bookId, r.written)
+            val delAt = deletedMap.optLong(key, 0L)
+            delAt > 0L && delAt >= r.updatedAt
+        }
+        if (kept.size != local.size) {
+            com.example.util.PronunciationRules.save(context, bookId, kept)
+        }
+    }
+
+    private fun mergePronunciationArray(bookId: String?, arr: JSONArray, deletedMap: JSONObject) {
+        pruneDeletedPronunciation(bookId, deletedMap)
         if (arr.length() == 0) return
-        val existing = com.example.util.PronunciationRules.load(context, bookId)
-            .map { it.written.lowercase() }.toHashSet()
+        val existingByKey = com.example.util.PronunciationRules.load(context, bookId)
+            .associateBy { it.written.lowercase() }.toMutableMap()
+        var changed = false
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val w = o.optString("w").trim()
-            if (w.isNotEmpty() && existing.add(w.lowercase())) {
-                com.example.util.PronunciationRules.addOrUpdate(
-                    context,
-                    bookId,
-                    com.example.util.PronunciationRules.Rule(
-                        written = w,
-                        spoken = o.optString("s").trim(),
-                        wholeWord = o.optBoolean("ww", true)
-                    )
-                )
+            if (w.isEmpty()) continue
+            val remoteAt = o.optLong("at", 0L)
+            val key = com.example.util.PronunciationRules.ruleKey(bookId, w)
+            val delAt = deletedMap.optLong(key, 0L)
+            if (delAt > 0L && delAt >= remoteAt) continue
+            val lower = w.lowercase()
+            val cur = existingByKey[lower]
+            val incoming = com.example.util.PronunciationRules.Rule(
+                written = w,
+                spoken = o.optString("s").trim(),
+                wholeWord = o.optBoolean("ww", true),
+                updatedAt = remoteAt
+            )
+            if (cur == null || remoteAt > cur.updatedAt) {
+                existingByKey[lower] = incoming
+                changed = true
             }
+        }
+        if (changed) {
+            com.example.util.PronunciationRules.save(context, bookId, existingByKey.values.toList())
         }
     }
 

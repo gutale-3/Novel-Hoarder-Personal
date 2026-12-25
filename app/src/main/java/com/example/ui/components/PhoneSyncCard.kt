@@ -134,6 +134,40 @@ fun PhoneSyncCard() {
                         )
                     }
                 }
+                var confirmCloudDelete by remember { mutableStateOf(false) }
+                if (confirmCloudDelete) {
+                    AlertDialog(
+                        onDismissRequest = { confirmCloudDelete = false },
+                        title = { Text("Delete cloud sync data?") },
+                        text = {
+                            Text("This removes your encrypted copy from the sync server and signs out on this phone. Novels saved on this phone are NOT deleted.")
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    confirmCloudDelete = false
+                                    working = true
+                                    message = "Deleting cloud copy…"
+                                    scope.launch {
+                                        val res = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                            sync.deleteCloudData()
+                                        }
+                                        working = false
+                                        message = res.fold(
+                                            onSuccess = { "Cloud sync data deleted." },
+                                            onFailure = { it.message ?: "Could not delete cloud data" }
+                                        )
+                                        refresh++
+                                    }
+                                },
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                            ) { Text("Delete cloud data") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmCloudDelete = false }) { Text("Cancel") }
+                        }
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(enabled = !working, onClick = {
                         working = true
@@ -149,6 +183,13 @@ fun PhoneSyncCard() {
                     TextButton(enabled = !working, onClick = { sync.signOut(); message = null; refresh++ }) {
                         Text("Turn off on this phone")
                     }
+                }
+                TextButton(
+                    enabled = !working,
+                    onClick = { confirmCloudDelete = true },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete cloud data")
                 }
             }
             message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }

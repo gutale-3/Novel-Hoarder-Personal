@@ -587,6 +587,14 @@ object BackupRestoreManager {
 
         // Restore exact reading positions, TTS presets, pronunciation rules, Up Next queue, settings, and custom plugins.
         if (context != null) {
+            // If any restored active novel had a local Trash tombstone in CloudSync, clear it so
+            // the next sync does not move the restored novel back into Trash.
+            val sync = com.example.data.sync.CloudSync(context, repository)
+            for (b in booksList) {
+                if (!b.isDeleted) {
+                    sync.clearRemoval(b.id)
+                }
+            }
             restoreExtrasFromJson(context, root)
         }
 
@@ -625,7 +633,7 @@ object BackupRestoreManager {
         val pronObj = JSONObject()
         val globalArr = JSONArray()
         for (r in PronunciationRules.load(context, null)) {
-            globalArr.put(JSONObject().put("w", r.written).put("s", r.spoken).put("ww", r.wholeWord))
+            globalArr.put(JSONObject().put("w", r.written).put("s", r.spoken).put("ww", r.wholeWord).put("at", r.updatedAt))
         }
         pronObj.put("global", globalArr)
         val booksPronObj = JSONObject()
@@ -633,7 +641,7 @@ object BackupRestoreManager {
             val rules = PronunciationRules.load(context, b.id)
             if (rules.isNotEmpty()) {
                 val arr = JSONArray()
-                for (r in rules) arr.put(JSONObject().put("w", r.written).put("s", r.spoken).put("ww", r.wholeWord))
+                for (r in rules) arr.put(JSONObject().put("w", r.written).put("s", r.spoken).put("ww", r.wholeWord).put("at", r.updatedAt))
                 booksPronObj.put(b.id, arr)
             }
         }
@@ -724,8 +732,14 @@ object BackupRestoreManager {
             }
         }
 
-        // Key App & Reader Settings
+        // Key App & Reader Settings (with backwards-compatible fallback for Build 111 key aliases)
         root.optJSONObject("appSettings")?.let { s ->
+            if (!s.has("auto_download_next") && s.has("auto_download_next_enabled")) {
+                editor.putBoolean("auto_download_next", s.optBoolean("auto_download_next_enabled"))
+            }
+            if (!s.has("tts_speed") && s.has("tts_speech_rate")) {
+                editor.putFloat("tts_speed", s.optDouble("tts_speech_rate").toFloat())
+            }
             for (k in BACKUP_SETTING_KEYS) {
                 if (!s.has(k)) continue
                 when (k) {
@@ -750,7 +764,7 @@ object BackupRestoreManager {
                         PronunciationRules.addOrUpdate(
                             context,
                             bookId,
-                            PronunciationRules.Rule(w, o.optString("s").trim(), o.optBoolean("ww", true))
+                            PronunciationRules.Rule(w, o.optString("s").trim(), o.optBoolean("ww", true), o.optLong("at", 0L))
                         )
                     }
                 }
@@ -787,14 +801,19 @@ object BackupRestoreManager {
 
     private val BACKUP_FLOAT_SETTING_KEYS = setOf(
         "reader_line_height", "reader_letter_spacing", "reader_word_spacing",
-        "tts_speech_rate", "tts_pitch"
+        "reading_guide_opacity", "tts_speed", "tts_pitch"
     )
     private val BACKUP_INT_SETTING_KEYS = setOf(
-        "reader_font_size", "reader_margin", "user_reading_wpm", "rsvp_wpm",
-        "reading_guide_height", "update_check_interval_hours", "reader_extra_dim_percent",
-        "keep_last_read_chapters_count", "default_toc_batch_size"
+        "reader_font_size", "reader_margin", "reader_paragraph_spacing",
+        "user_reading_wpm", "rsvp_wpm", "reading_guide_height",
+        "update_check_interval_hours", "reader_extra_dim_percent",
+        "keep_last_read_chapters_count", "default_toc_batch_size",
+        "request_delay_ms", "chapter_timeout_seconds", "batch_size",
+        "tts_sleep_timer_minutes"
     )
     private val BACKUP_BOOL_SETTING_KEYS = setOf(
+        "auto_download_next", "source_fallback_enabled", "auto_fetch_while_reading",
+        "reader_page_turn_mode", "reader_first_line_indent_enabled",
         "reader_justification_enabled", "reader_hyphenation_enabled", "reader_ambient_sync_enabled",
         "reader_tap_zones_enabled", "reader_keep_screen_on_enabled", "aggressive_clean_default",
         "enable_reading_stats", "enable_bionic_reading", "bionic_reading_active",
@@ -802,10 +821,12 @@ object BackupRestoreManager {
         "enable_reading_guide", "enable_auto_check_updates", "auto_grab_new_chapters",
         "update_check_wifi_only", "enable_auto_apply_text_rules", "reader_extra_dim_enabled",
         "watermark_removal_enabled", "auto_prune_read_chapters_enabled",
-        "auto_download_next_enabled", "tts_speech_cleaner_enabled", "tts_skip_stat_boxes"
+        "tts_speech_cleaner_enabled", "tts_skip_stat_boxes",
+        "tts_sleep_timer_fade_out", "focus_mode", "tts_auto_scroll"
     )
     private val BACKUP_STRING_SETTING_KEYS = setOf(
-        "selected_theme", "reader_theme", "reader_font_family", "library_sort", "library_view",
+        "selected_theme", "reader_theme", "reader_font_family", "reader_paging_mode",
+        "tts_selected_voice", "reading_guide_color", "library_sort", "library_view",
         "chapter_numbering_mode", "default_toc_subdivision_mode", "custom_watermark_phrases",
         "tap_zone_tl", "tap_zone_tc", "tap_zone_tr", "tap_zone_ml", "tap_zone_mc", "tap_zone_mr",
         "tap_zone_bl", "tap_zone_bc", "tap_zone_br"

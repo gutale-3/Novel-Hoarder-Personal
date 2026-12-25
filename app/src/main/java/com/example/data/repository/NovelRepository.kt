@@ -323,10 +323,14 @@ class NovelRepository(private val bookDao: BookDao) {
         return cleanText
     }
 
+    suspend fun getOtherAutoSaveBookmarkIds(bookId: String, keepId: String): List<String> =
+        bookDao.getOtherAutoSaveBookmarkIds(bookId, keepId)
+
     /**
      * Smart Space Saver:
      * Prunes text content from read chapters older than the latest [keepLastCount] read chapters for each book.
-     * Skips imported local:// EPUB/TXT books because they cannot be re-downloaded.
+     * Skips imported local:// EPUB/TXT books and hand-added chapters (local:// or blank URL) because
+     * they cannot be re-downloaded.
      * All metadata, chapter numbers, read flags, and bookmarks are preserved.
      * Returns the total count of chapters whose text was cleared to free device storage.
      */
@@ -337,7 +341,12 @@ class NovelRepository(private val bookDao: BookDao) {
             if (book.url.startsWith("local://", ignoreCase = true) || book.url.isBlank()) continue
             val chapters = getChapters(book.id)
             val readWithContent = chapters
-                .filter { it.isRead && it.content.isNotBlank() }
+                .filter {
+                    it.isRead &&
+                        it.content.isNotBlank() &&
+                        it.url.isNotBlank() &&
+                        !it.url.startsWith("local://", ignoreCase = true)
+                }
                 .sortedBy { it.chapterNumber }
 
             if (readWithContent.size > keepLastCount) {

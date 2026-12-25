@@ -357,7 +357,7 @@ fun ScrapeScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Save Format (App Only is fastest)",
+                            text = "Save Format (In-App is fastest)",
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -365,10 +365,10 @@ fun ScrapeScreen(
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             listOf(
-                                "DB Only" to "App Only",
+                                "DB Only" to "In-App",
                                 "EPUB" to "EPUB",
                                 "PDF" to "PDF",
                                 "Both" to "Both"
@@ -377,7 +377,14 @@ fun ScrapeScreen(
                                 FilterChip(
                                     selected = selected,
                                     onClick = { viewModel.selectedFormat = fmt },
-                                    label = { Text(label, maxLines = 1) },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(8.dp),
                                     colors = FilterChipDefaults.filterChipColors(

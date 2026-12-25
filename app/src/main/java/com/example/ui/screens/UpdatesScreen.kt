@@ -110,22 +110,75 @@ fun UpdatesScreen(
         run {
             val nPrefs = remember { com.example.background.NotificationPrefs.get(context) }
             var alertsOn by remember { mutableStateOf(nPrefs.newChapters) }
+            val needsNotifPermission = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+            var hasNotifPermission by remember {
+                mutableStateOf(
+                    !needsNotifPermission ||
+                        androidx.core.content.ContextCompat.checkSelfPermission(
+                            context, android.Manifest.permission.POST_NOTIFICATIONS
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                )
+            }
+            val notifPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                hasNotifPermission = granted
+                if (!granted) {
+                    Toast.makeText(context, "Notifications are blocked in system settings", Toast.LENGTH_SHORT).show()
+                }
+            }
             LaunchedEffect(showNotifications) { if (!showNotifications) alertsOn = nPrefs.newChapters }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    if (alertsOn) Icons.Default.Notifications else Icons.Default.NotificationsOff, null,
+                    if (alertsOn && hasNotifPermission) Icons.Default.Notifications else Icons.Default.NotificationsOff, null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    if (alertsOn) "New-chapter notifications on" else "New-chapter notifications off",
+                    if (alertsOn && hasNotifPermission) "New-chapter notifications on"
+                    else if (alertsOn) "Notifications need permission"
+                    else "New-chapter notifications off",
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f).padding(start = 10.dp)
                 )
                 TextButton(onClick = { showNotifications = true }) { Text("Options") }
-                Switch(checked = alertsOn, onCheckedChange = { alertsOn = it; nPrefs.newChapters = it })
+                Switch(
+                    checked = alertsOn && hasNotifPermission,
+                    onCheckedChange = { enabled ->
+                        alertsOn = enabled
+                        nPrefs.newChapters = enabled
+                        if (enabled && needsNotifPermission && !hasNotifPermission) {
+                            notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                )
+            }
+            if (needsNotifPermission && alertsOn && !hasNotifPermission) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Allow notifications so Inkvault can alert you when new chapters arrive.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalButton(
+                            onClick = { notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+                        ) {
+                            Text("Allow")
+                        }
+                    }
+                }
             }
         }
 

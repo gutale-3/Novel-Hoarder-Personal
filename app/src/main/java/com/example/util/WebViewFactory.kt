@@ -65,43 +65,9 @@ object WebViewFactory {
                     return false
                 }
 
-                val context = view?.context ?: return true
-
-                // Special handling for Android intent:// URI scheme commonly used by ads and redirects
-                if (scheme == "intent") {
-                    try {
-                        val parsedIntent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-                        if (parsedIntent != null) {
-                            val pm = context.packageManager
-                            if (parsedIntent.resolveActivity(pm) != null) {
-                                parsedIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                context.startActivity(parsedIntent)
-                                return true
-                            }
-                            // Fallback to browser URL if available in intent extras
-                            val fallback = parsedIntent.getStringExtra("browser_fallback_url")
-                            if (!fallback.isNullOrBlank()) {
-                                view.loadUrl(fallback)
-                                return true
-                            }
-                        }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Failed resolving intent URI: $url", e)
-                    }
-                    return true
-                }
-
-                // Handling for common external schemes: market://, tel://, mailto://, sms://, etc.
-                try {
-                    val externalIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    if (externalIntent.resolveActivity(context.packageManager) != null) {
-                        context.startActivity(externalIntent)
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed launching external scheme $scheme for $url", e)
-                }
+                // Block external schemes (intent://, market://, tel://, sms://, etc.) so web ads
+                // and popups can never launch other apps or hijack navigation.
+                Log.w(TAG, "Blocked external WebView navigation scheme '$scheme': $url")
                 return true
             } catch (e: Exception) {
                 Log.w(TAG, "Error handling URL navigation for $url", e)
