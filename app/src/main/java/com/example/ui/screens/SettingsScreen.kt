@@ -29,9 +29,7 @@ import com.example.util.BackupRestoreManager
 import com.example.util.StorageBreakdown
 import com.example.util.StorageMaintenanceManager
 import com.example.viewmodel.MainViewModel
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -61,7 +59,7 @@ fun SettingsScreen(
 
     fun refreshStorage() {
         coroutineScope.launch {
-            storageBreakdown = StorageMaintenanceManager.computeStorageBreakdown(context, viewModel.repository)
+            storageBreakdown = viewModel.backups.storageBreakdown()
         }
     }
 
@@ -81,7 +79,7 @@ fun SettingsScreen(
         if (uri != null) {
             coroutineScope.launch {
                 try {
-                    val json = settingsManager.exportLibraryMetadataJson(viewModel.repository)
+                    val json = viewModel.backups.exportMetadata()
                     context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
                     Toast.makeText(context, "Exported library metadata", Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {
@@ -99,7 +97,7 @@ fun SettingsScreen(
                 try {
                     val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                     if (json != null) {
-                        val count = settingsManager.importLibraryMetadataJson(viewModel.repository, json)
+                        val count = viewModel.backups.importMetadata(json)
                         Toast.makeText(context, "Imported $count books", Toast.LENGTH_SHORT).show()
                     }
                 } catch (e: Exception) {
@@ -115,9 +113,7 @@ fun SettingsScreen(
         if (uri != null) {
             coroutineScope.launch {
                 isBackingUp = true
-                val result = withContext(NonCancellable) {
-                    BackupRestoreManager.createFullBackupZip(context.applicationContext, viewModel.repository, uri)
-                }
+                val result = viewModel.backups.saveFullBackup(uri)
                 isBackingUp = false
                 result.fold(
                     onSuccess = { count -> Toast.makeText(context, "Full archive created ($count novels packaged)", Toast.LENGTH_LONG).show() },
@@ -133,9 +129,7 @@ fun SettingsScreen(
         if (uri != null) {
             coroutineScope.launch {
                 isRestoring = true
-                val result = withContext(NonCancellable) {
-                    BackupRestoreManager.restoreFullBackupZip(context.applicationContext, viewModel.repository, uri)
-                }
+                val result = viewModel.backups.restoreFullBackup(uri)
                 isRestoring = false
                 result.fold(
                     onSuccess = { count -> Toast.makeText(context, "Successfully restored $count novels & database archive!", Toast.LENGTH_LONG).show() },
@@ -195,7 +189,7 @@ fun SettingsScreen(
             item {
                 SettingsSectionHeader("Notifications")
                 var showNotifDialog by remember { mutableStateOf(false) }
-                val allBooksForNotif by viewModel.repository.allBooks.collectAsState(initial = emptyList())
+                val allBooksForNotif by viewModel.novels.allBooks.collectAsState(initial = emptyList())
                 if (showNotifDialog) {
                     com.example.ui.components.NotificationSettingsDialog(
                         allBooksForNotif.filter { !it.url.startsWith("local://") }
@@ -259,7 +253,7 @@ fun SettingsScreen(
                     onSaveSnapshot = {
                         coroutineScope.launch {
                             isBackingUp = true
-                            val res = BackupRestoreManager.createLocalAutoBackup(context, viewModel.repository)
+                            val res = viewModel.backups.saveSnapshot()
                             isBackingUp = false
                             res.fold(
                                 onSuccess = { file ->
@@ -277,7 +271,7 @@ fun SettingsScreen(
                     onPruneReadChapters = {
                         coroutineScope.launch {
                             isPruningStorage = true
-                            val count = viewModel.repository.pruneOldReadChapters(settingsManager.keepLastReadChaptersCount)
+                            val count = viewModel.backups.pruneReadChapters()
                             StorageMaintenanceManager.vacuumDatabase(context)
                             refreshStorage()
                             isPruningStorage = false
@@ -290,7 +284,7 @@ fun SettingsScreen(
                         coroutineScope.launch {
                             isCleaningStorage = true
                             val freedExports = StorageMaintenanceManager.cleanTempExportFiles(context)
-                            val deletedCovers = StorageMaintenanceManager.cleanOrphanedCovers(context, viewModel.repository)
+                            val deletedCovers = viewModel.backups.cleanOrphanedCovers()
                             StorageMaintenanceManager.vacuumDatabase(context)
                             refreshStorage()
                             isCleaningStorage = false
@@ -326,7 +320,7 @@ fun SettingsScreen(
             title = { Text("Crash Diagnostics Log") },
             text = {
                 Box(modifier = Modifier.fillMaxWidth().height(260.dp).verticalScroll(rememberScrollState())) {
-                    Text(text = crashLogContent ?: "", fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                    Text(text = crashLogContent ?: "", fontFamily = FontFamily.Monospace, fontSize = 14.sp)
                 }
             },
             confirmButton = {
@@ -364,7 +358,7 @@ fun SettingsScreen(
             title = { Text("Chapter Watermark Stripper") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Enter promotional phrases, aggregator watermarks, or site names to strip (separated by commas or newlines):", style = MaterialTheme.typography.bodySmall, fontSize = 13.sp)
+                    Text("Enter promotional phrases, aggregator watermarks, or site names to strip (separated by commas or newlines):", style = MaterialTheme.typography.bodySmall, fontSize = 14.sp)
                     OutlinedTextField(
                         value = tempPhrases,
                         onValueChange = { tempPhrases = it },
@@ -391,9 +385,7 @@ fun SettingsScreen(
             onRestore = { file ->
                 coroutineScope.launch {
                     isRestoring = true
-                    val res = withContext(NonCancellable) {
-                        BackupRestoreManager.restoreLocalBackup(context.applicationContext, viewModel.repository, file)
-                    }
+                    val res = viewModel.backups.restoreSnapshot(file)
                     isRestoring = false
                     res.fold(
                         onSuccess = { count ->

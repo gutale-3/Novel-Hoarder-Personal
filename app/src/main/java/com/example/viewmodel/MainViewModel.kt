@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.util.Log
 import android.app.Application
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -22,7 +23,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val container: AppContainer = NovelHoarderApp.getContainer(application)
 
-    val repository: NovelRepository get() = container.repository
+    private val repository: NovelRepository get() = container.repository
     val settings: SettingsManager get() = container.settings
     val pluginManager: PluginManager get() = container.pluginManager
     val aiRegistry: AiProviderRegistry get() = container.aiRegistry
@@ -37,6 +38,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val sourceMigration: SourceMigrationManager get() = container.sourceMigration
     val manualCapture: ManualCaptureManager get() = container.manualCapture
     val chapterTags: ChapterTagManager get() = container.chapterTags
+    val novels: NovelDataManager get() = container.novels
+    val chapterEdits: ChapterEditManager get() = container.chapterEdits
+    val backups: BackupManager get() = container.backups
 
     private val prefs = application.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
 
@@ -393,7 +397,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return response
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("MainViewModel", "Chapter recap failed", e)
         } finally {
             _chapterRecapLoading.update { it - chapter.id }
         }

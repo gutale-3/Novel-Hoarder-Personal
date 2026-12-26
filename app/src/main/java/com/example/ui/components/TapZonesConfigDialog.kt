@@ -138,7 +138,7 @@ fun TapZonesConfigDialog(
                                     ) {
                                         Text(
                                             text = title,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 14.sp),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
@@ -146,7 +146,7 @@ fun TapZonesConfigDialog(
                                             text = getActionLabel(action),
                                             style = MaterialTheme.typography.labelMedium.copy(
                                                 fontWeight = FontWeight.Bold,
-                                                fontSize = 13.sp
+                                                fontSize = 14.sp
                                             ),
                                             textAlign = TextAlign.Center,
                                             color = if (action == "TOGGLE_CONTROLS") MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,

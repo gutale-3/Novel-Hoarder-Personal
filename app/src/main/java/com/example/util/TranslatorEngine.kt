@@ -14,6 +14,7 @@
  */
 package com.example.util
 
+import android.util.Log
 import android.content.Context
 import com.example.data.local.GlossaryEntity
 import com.google.android.gms.tasks.Task
@@ -22,7 +23,6 @@ import com.google.mlkit.common.model.RemoteModelManager
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.Translation
-import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -33,7 +33,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import java.util.Locale
 import kotlin.coroutines.resume
 
 sealed class ModelDownloadState {
@@ -243,7 +242,7 @@ object TranslatorEngine {
         } catch (e: Exception) {
             // Callers keep the original text and count the failure; returning the source here
             // made a failed translation look like a finished one.
-            e.printStackTrace()
+            Log.e("TranslatorEngine", "Translation failed", e)
             throw e
         } finally {
             translator.close()

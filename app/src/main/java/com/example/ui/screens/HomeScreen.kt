@@ -17,17 +17,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.res.painterResource
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.BookEntity
 import com.example.viewmodel.MainViewModel
 import coil.compose.AsyncImage
@@ -44,7 +38,7 @@ fun HomeScreen(
     onOpenHandoff: (String, String, Int) -> Unit = { bookId, _, _ -> onOpenBook(bookId) },
     modifier: Modifier = Modifier
 ) {
-    val books by viewModel.repository.allBooks.collectAsState(emptyList())
+    val books by viewModel.novels.allBooks.collectAsState(emptyList())
     val totalBooksCount by viewModel.totalBooks.collectAsState(0)
     val totalChaptersCount by viewModel.totalChapters.collectAsState(0)
     val totalDownloadedChaptersCount by viewModel.totalDownloadedChapters.collectAsState(0)

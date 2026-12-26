@@ -21,7 +21,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import java.io.File
 
 class AppContainer(val application: Application) {
 
@@ -80,6 +79,10 @@ class AppContainer(val application: Application) {
     val sourceMigration by lazy {
         SourceMigrationManager(application, repository, appScope)
     }
+
+    val novels by lazy { com.example.viewmodel.NovelDataManager(repository) { cloudSync } }
+    val chapterEdits by lazy { com.example.viewmodel.ChapterEditManager(repository) }
+    val backups by lazy { com.example.viewmodel.BackupManager(application, repository, settings) }
 
     val chapterTags by lazy {
         ChapterTagManager(application)

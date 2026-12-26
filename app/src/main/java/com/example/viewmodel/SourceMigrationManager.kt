@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.util.Log
 import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,7 +51,7 @@ class SourceMigrationManager(
                 try {
                     newUrls = scraper.scrapeChapterList(webView, newSourceUrl)
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    Log.e("SourceMigrationManager", "Couldn't load the chapter list of the new source", e)
                 } finally {
                     com.example.util.WebViewFactory.destroySafely(webView)
                 }

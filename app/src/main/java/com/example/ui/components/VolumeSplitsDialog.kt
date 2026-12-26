@@ -1,8 +1,6 @@
 package com.example.ui.components
 
-import android.content.Context
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -143,7 +141,7 @@ fun VolumeSplitsDialog(
                 ) {
                     Icon(imageVector = Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Auto-Detect from Titles & Restarts", fontSize = 13.sp)
+                    Text("Auto-Detect from Titles & Restarts", fontSize = 14.sp)
                 }
 
                 HorizontalDivider()
@@ -193,7 +191,7 @@ fun VolumeSplitsDialog(
                                         Text(
                                             text = "$volNum",
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp,
+                                            fontSize = 14.sp,
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                     }

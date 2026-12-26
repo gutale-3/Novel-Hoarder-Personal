@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.util.Log
 import android.app.Application
 import android.webkit.CookieManager
 import android.webkit.WebView
@@ -422,7 +423,7 @@ class ScrapingManager(
             } catch (e: Exception) {
                 scrapingStatus = "● Error: ${e.message}"
                 addLog("CRITICAL ERROR: ${e.message}")
-                e.printStackTrace()
+                Log.e("ScrapingManager", "Download failed", e)
             } finally {
                 markSessionEnded()
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
@@ -723,7 +724,8 @@ class ScrapingManager(
                     }
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.e("ScrapingManager", "Checking for new chapters failed", e)
+                addLog("Couldn't check for new chapters: ${e.message}")
                 withContext(Dispatchers.Main) {
                     isCheckingNewChapters = false
                     checkingNewChaptersBookId = null
@@ -781,7 +783,7 @@ class ScrapingManager(
             } catch (e: Exception) {
                 scrapingStatus = "● Error: ${e.message}"
                 addLog("CRITICAL ERROR: ${e.message}")
-                e.printStackTrace()
+                Log.e("ScrapingManager", "Download of missing chapters failed", e)
             } finally {
                 markSessionEnded()
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
@@ -844,7 +846,7 @@ class ScrapingManager(
             } catch (e: Exception) {
                 scrapingStatus = "● Error: ${e.message}"
                 addLog("CRITICAL ERROR: ${e.message}")
-                e.printStackTrace()
+                Log.e("ScrapingManager", "Download of new chapters failed", e)
             } finally {
                 markSessionEnded()
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
@@ -1686,7 +1688,7 @@ class ScrapingManager(
                     refetchChapter(chapter, webView)
                     successCount++
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    Log.e("ScrapingManager", "Couldn't download ${chapter.title} again", e)
                 } finally {
                     withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) { com.example.util.WebViewFactory.destroySafely(webView) }
                 }
@@ -1735,7 +1737,7 @@ class ScrapingManager(
                             refetchChapter(chapter, webView)
                             successCount++
                         } catch (e: Exception) {
-                            e.printStackTrace()
+                            Log.e("ScrapingManager", "Couldn't repair ${chapter.title}", e)
                         }
                         withContext(Dispatchers.Main) {
                             rescrapeBookProgress = (index + 1).toFloat() / corrupted.size

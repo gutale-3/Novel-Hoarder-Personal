@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.util.Log
 import android.app.Application
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -61,7 +62,7 @@ class ChapterTagManager(private val application: Application) {
                 }
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("ChapterTagManager", "Couldn't load chapter tags", e)
         }
     }
 
@@ -77,7 +78,7 @@ class ChapterTagManager(private val application: Application) {
             }
             prefs.edit().putString("chapter_milestone_tags", json.toString()).apply()
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("ChapterTagManager", "Couldn't save chapter tags", e)
         }
     }
 

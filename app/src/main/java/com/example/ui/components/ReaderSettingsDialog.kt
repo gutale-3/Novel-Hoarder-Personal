@@ -33,16 +33,6 @@ fun ReaderSettingsDialog(
     onOpenTextRules: () -> Unit,
     onOpenTapZones: () -> Unit
 ) {
-    val fontPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri ->
-        uri?.let {
-            viewModel.settings.importCustomFont(context, it)
-        }
-    }
-
-    val isDark = isSystemInDarkTheme()
-
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Reading Style & Controls", fontWeight = FontWeight.Bold) },
@@ -54,531 +44,60 @@ fun ReaderSettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 // 0. Book-style page turning instead of scrolling
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Turn pages like a book", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
-                        Text(
-                            "Swipe or tap the edges to turn; tap the middle for controls",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = viewModel.settings.readerPageTurnMode,
-                        onCheckedChange = { viewModel.settings.updateReaderPageTurnMode(it) }
-                    )
-                }
+                SwitchRow("Turn pages like a book", "Swipe or tap the edges to turn; tap the middle for controls", viewModel.settings.readerPageTurnMode) { viewModel.settings.updateReaderPageTurnMode(it) }
 
-                // 1. Navigation / Paging Mode (Continuous Scroll vs Manual Button)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Chapter Navigation Mode",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val isContinuous = viewModel.settings.readerPagingMode == "continuous"
-                        
-                        OutlinedCard(
-                            onClick = { viewModel.settings.updateReaderPagingMode("continuous") },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = CardDefaults.outlinedCardColors(
-                                containerColor = if (isContinuous) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surface
-                            ),
-                            border = CardDefaults.outlinedCardBorder(enabled = true).copy(
-                                brush = androidx.compose.ui.graphics.SolidColor(
-                                    if (isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                                )
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.UnfoldMore, 
-                                    contentDescription = null, 
-                                    tint = if (isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "Continuous",
-                                    fontWeight = if (isContinuous) FontWeight.Bold else FontWeight.Normal,
-                                    fontSize = 13.sp,
-                                    color = if (isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Seamless scroll",
-                                    fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        OutlinedCard(
-                            onClick = { viewModel.settings.updateReaderPagingMode("manual") },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = CardDefaults.outlinedCardColors(
-                                containerColor = if (!isContinuous) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surface
-                            ),
-                            border = CardDefaults.outlinedCardBorder(enabled = true).copy(
-                                brush = androidx.compose.ui.graphics.SolidColor(
-                                    if (!isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                                )
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.TouchApp, 
-                                    contentDescription = null, 
-                                    tint = if (!isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "Manual Next",
-                                    fontWeight = if (!isContinuous) FontWeight.Bold else FontWeight.Normal,
-                                    fontSize = 13.sp,
-                                    color = if (!isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Tap button",
-                                    fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // TOC Subdivision Mode
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Table of Contents Subdivision",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Text(
-                        text = "Structure chapters with collapsible drop-downs in the navigation drawer:",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val currentMode = viewModel.settings.defaultTocSubdivisionMode
-                        listOf(
-                            Triple("as_is", "As Is", Icons.Default.FormatListNumbered),
-                            Triple("chapters", "Chapters", Icons.Default.Layers),
-                            Triple("volumes", "Volumes", Icons.Default.AutoStories)
-                        ).forEach { (code, label, icon) ->
-                            val isSel = currentMode == code
-                            OutlinedCard(
-                                onClick = { viewModel.settings.updateDefaultTocSubdivisionMode(code) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(8.dp),
-                                colors = CardDefaults.outlinedCardColors(
-                                    containerColor = if (isSel) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface
-                                ),
-                                border = CardDefaults.outlinedCardBorder(enabled = true).copy(
-                                    brush = androidx.compose.ui.graphics.SolidColor(
-                                        if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                                    )
-                                )
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(8.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                        tint = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = label,
-                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
-                                        fontSize = 13.sp,
-                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                NavigationModeChooser(viewModel)
+                ContentsGroupingChooser(viewModel)
 
                 Divider()
 
-                // 2. Background Theme Selector
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Background Theme",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(
-                                Triple("Auto", "auto", MaterialTheme.colorScheme.background),
-                                Triple("Pristine", "light", Color(0xFFFCFBF9)),
-                                Triple("Sepia", "sepia", Color(0xFFF4ECD8))
-                            ).forEach { (name, themeKey, color) ->
-                                val selected = viewModel.readerTheme == themeKey
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(36.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(color)
-                                        .clickable { viewModel.settings.updateReaderTheme(themeKey) }
-                                        .border(
-                                            width = if (selected) 2.dp else 1.dp,
-                                            color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.3f),
-                                            shape = RoundedCornerShape(8.dp)
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = name,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (themeKey == "light" || themeKey == "sepia" || (themeKey == "auto" && !isDark)) Color.Black else Color.White
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                        
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(
-                                Triple("Charcoal", "charcoal", Color(0xFF2C2C2C)),
-                                Triple("OLED", "oled", Color(0xFF000000)),
-                                Triple("E-Ink", "eink", Color(0xFFFFFFFF))
-                            ).forEach { (name, themeKey, color) ->
-                                val selected = viewModel.readerTheme == themeKey
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(36.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(color)
-                                        .clickable { viewModel.settings.updateReaderTheme(themeKey) }
-                                        .border(
-                                            width = if (selected) 2.dp else 1.dp,
-                                            color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.3f),
-                                            shape = RoundedCornerShape(8.dp)
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = name,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (themeKey == "eink") Color.Black else Color.White
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                BackgroundThemeChooser(viewModel)
 
                 // 3. Font Size Slider
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Font Size: ${viewModel.readerFontSize} sp",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Slider(
-                        value = viewModel.readerFontSize.toFloat(),
-                        onValueChange = { viewModel.settings.updateFontSize(it.toInt()) },
-                        valueRange = 12f..40f,
-                        steps = 28
-                    )
-                }
+                SliderRow("Font Size: ${viewModel.readerFontSize} sp", viewModel.readerFontSize.toFloat(), 12f..40f, steps = 28) { viewModel.settings.updateFontSize(it.toInt()) }
 
                 // 4. Line Spacing Slider
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Line Spacing: ${"%.1f".format(viewModel.readerLineHeight)}x",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Slider(
-                        value = viewModel.readerLineHeight,
-                        onValueChange = { viewModel.settings.updateReaderLineHeight(it) },
-                        valueRange = 1.0f..2.5f
-                    )
-                }
+                SliderRow("Line Spacing: ${"%.1f".format(viewModel.readerLineHeight)}x", viewModel.readerLineHeight, 1.0f..2.5f) { viewModel.settings.updateReaderLineHeight(it) }
 
                 // 5. Paragraph Margin Slider
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Paragraph Padding: ${viewModel.readerMargin} dp",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Slider(
-                        value = viewModel.readerMargin.toFloat(),
-                        onValueChange = { viewModel.settings.updateReaderMargin(it.toInt()) },
-                        valueRange = 8f..48f,
-                        steps = 5
-                    )
-                }
+                SliderRow("Paragraph Padding: ${viewModel.readerMargin} dp", viewModel.readerMargin.toFloat(), 8f..48f, steps = 5) { viewModel.settings.updateReaderMargin(it.toInt()) }
 
                 // 6. Letter Spacing Slider
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Letter Spacing: ${"%.2f".format(viewModel.readerLetterSpacing)} em",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Slider(
-                        value = viewModel.readerLetterSpacing,
-                        onValueChange = { viewModel.settings.updateReaderLetterSpacing(it) },
-                        valueRange = -0.05f..0.25f
-                    )
-                }
+                SliderRow("Letter Spacing: ${"%.2f".format(viewModel.readerLetterSpacing)} em", viewModel.readerLetterSpacing, -0.05f..0.25f) { viewModel.settings.updateReaderLetterSpacing(it) }
 
                 // 7. Word Spacing Slider (Typography Pack)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Word Spacing: ${"%.2f".format(viewModel.settings.readerWordSpacing)} em",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Slider(
-                        value = viewModel.settings.readerWordSpacing,
-                        onValueChange = { viewModel.settings.updateReaderWordSpacing(it) },
-                        valueRange = 0f..0.5f
-                    )
-                }
+                SliderRow("Word Spacing: ${"%.2f".format(viewModel.settings.readerWordSpacing)} em", viewModel.settings.readerWordSpacing, 0f..0.5f) { viewModel.settings.updateReaderWordSpacing(it) }
 
-                // 8. Font Family Selector
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Font Style",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    com.example.ui.theme.ReaderFonts.choices.chunked(3).forEach { row ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            row.forEach { (fontKey, name, family) ->
-                                val selected = viewModel.readerFontFamily == fontKey
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { viewModel.settings.updateFontFamily(fontKey) },
-                                    // Each chip previews its own typeface.
-                                    label = { Text(name, fontFamily = family) },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                            }
-                        }
-                    }
-                    
-                    if (viewModel.readerCustomFontPath.isNotEmpty()) {
-                        val selected = viewModel.readerFontFamily == "custom"
-                        FilterChip(
-                            selected = selected,
-                            onClick = { viewModel.settings.updateFontFamily("custom") },
-                            label = { Text("Custom: ${viewModel.readerCustomFontName}") },
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = { fontPickerLauncher.launch("*/*") },
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Upload, contentDescription = "Upload Font")
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Upload Custom Font (.ttf/.otf)", fontWeight = FontWeight.Bold)
-                    }
-                }
+                FontChooser(viewModel, context)
 
                 Divider()
 
                 // 9. Ambient Light Sensor Sync
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Ambient Light Sync",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "Automatically adapt contrast based on room lighting",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = viewModel.readerAmbientSyncEnabled,
-                        onCheckedChange = { viewModel.settings.updateAmbientSyncEnabled(it) }
-                    )
-                }
+                SwitchRow("Ambient Light Sync", "Automatically adapt contrast based on room lighting", viewModel.readerAmbientSyncEnabled) { viewModel.settings.updateAmbientSyncEnabled(it) }
 
                 // 10. Text Justification
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Text Justification",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "Align text with both left and right margins",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = viewModel.readerJustificationEnabled,
-                        onCheckedChange = { viewModel.settings.updateJustificationEnabled(it) }
-                    )
-                }
+                SwitchRow("Text Justification", "Align text with both left and right margins", viewModel.readerJustificationEnabled) { viewModel.settings.updateJustificationEnabled(it) }
 
                 // 11. Soft Hyphenation Engine
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Soft Hyphenation Engine",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "Break long words with soft-hyphens for better spacing",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = viewModel.readerHyphenationEnabled,
-                        onCheckedChange = { viewModel.settings.updateHyphenationEnabled(it) }
-                    )
-                }
+                SwitchRow("Soft Hyphenation Engine", "Break long words with soft-hyphens for better spacing", viewModel.readerHyphenationEnabled) { viewModel.settings.updateHyphenationEnabled(it) }
 
                 // 12. Focus Mode Toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Focus Mode",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "Dim non-active paragraphs during TTS",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = viewModel.focusModeEnabled,
-                        onCheckedChange = { viewModel.tts.toggleFocusMode() }
-                    )
-                }
+                SwitchRow("Focus Mode", "Dim non-active paragraphs during TTS", viewModel.focusModeEnabled) { viewModel.tts.toggleFocusMode() }
 
                 // 13. Bionic Reading Toggle
                 if (viewModel.settings.enableBionicReading) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Bionic Reading",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                            Text(
-                                text = "Bold first fixation letters of words for faster comprehension",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = viewModel.settings.bionicReadingActiveInReader,
-                            onCheckedChange = { viewModel.settings.updateBionicReadingActiveInReader(it) }
-                        )
-                    }
+                    SwitchRow("Bionic Reading", "Bold first fixation letters of words for faster comprehension", viewModel.settings.bionicReadingActiveInReader) { viewModel.settings.updateBionicReadingActiveInReader(it) }
                 }
 
                 // 14. Reading Focus Guide Toggle
                 if (viewModel.settings.enableReadingGuide) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Reading Focus Guide",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                            Text(
-                                text = "Highlight bar to anchor eye tracking on the page",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = viewModel.settings.enableReadingGuide,
-                            onCheckedChange = { viewModel.settings.updateEnableReadingGuide(it) }
-                        )
-                    }
+                    SwitchRow("Reading Focus Guide", "Highlight bar to anchor eye tracking on the page", viewModel.settings.enableReadingGuide) { viewModel.settings.updateEnableReadingGuide(it) }
                 }
 
                 Divider()
 
                 // Extra Dim Night Reading Mode
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Extra Dim (Sub-Zero)",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "Software black filter for pitch-black night reading",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = viewModel.settings.readerExtraDimEnabled,
-                        onCheckedChange = { viewModel.settings.updateReaderExtraDimEnabled(it) }
-                    )
-                }
+                SwitchRow("Extra Dim (Sub-Zero)", "Software black filter for pitch-black night reading", viewModel.settings.readerExtraDimEnabled) { viewModel.settings.updateReaderExtraDimEnabled(it) }
 
                 if (viewModel.settings.readerExtraDimEnabled) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -599,117 +118,11 @@ fun ReaderSettingsDialog(
                 }
 
                 // Watermark & Aggregator Noise Removal
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Strip Watermarks & Noise",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "Auto-removes chapter header/footer watermarks & aggregator spam",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = viewModel.settings.watermarkRemovalEnabled,
-                        onCheckedChange = { viewModel.settings.updateWatermarkRemovalEnabled(it) }
-                    )
-                }
+                SwitchRow("Strip Watermarks & Noise", "Auto-removes chapter header/footer watermarks & aggregator spam", viewModel.settings.watermarkRemovalEnabled) { viewModel.settings.updateWatermarkRemovalEnabled(it) }
 
-                if (viewModel.settings.watermarkRemovalEnabled) {
-                    var showWatermarkFilterDialog by remember { mutableStateOf(false) }
-                    OutlinedButton(
-                        onClick = { showWatermarkFilterDialog = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Icon(Icons.Default.FilterAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (viewModel.settings.customWatermarkPhrases.isNotBlank()) "Custom Watermarks (Configured)" else "Configure Custom Watermarks",
-                            fontSize = 13.sp
-                        )
-                    }
+                if (viewModel.settings.watermarkRemovalEnabled) CustomWatermarks(viewModel)
 
-                    if (showWatermarkFilterDialog) {
-                        var tempPhrases by remember { mutableStateOf(viewModel.settings.customWatermarkPhrases) }
-                        AlertDialog(
-                            onDismissRequest = { showWatermarkFilterDialog = false },
-                            title = { Text("Custom Watermark Filters") },
-                            text = {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        "Enter phrases, author watermarks, or site URLs to strip (comma or newline separated):",
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                    OutlinedTextField(
-                                        value = tempPhrases,
-                                        onValueChange = { tempPhrases = it },
-                                        placeholder = { Text("e.g. read at novelupdates.com, chapter updated by bot") },
-                                        modifier = Modifier.fillMaxWidth().height(120.dp),
-                                        maxLines = 5
-                                    )
-                                }
-                            },
-                            confirmButton = {
-                                Button(
-                                    onClick = {
-                                        viewModel.settings.updateCustomWatermarkPhrases(tempPhrases)
-                                        showWatermarkFilterDialog = false
-                                    }
-                                ) {
-                                    Text("Save")
-                                }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = { showWatermarkFilterDialog = false }) {
-                                    Text("Cancel")
-                                }
-                            }
-                        )
-                    }
-                }
-
-                // 15. Quick Action Buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (viewModel.settings.enableAutoApplyTextRules) {
-                        OutlinedButton(
-                            onClick = {
-                                onDismiss()
-                                onOpenTextRules()
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Icon(Icons.Default.FindReplace, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Text Rules", fontSize = 13.sp)
-                        }
-                    }
-
-                    if (viewModel.settings.enableTapZonesCustomization) {
-                        OutlinedButton(
-                            onClick = {
-                                onDismiss()
-                                onOpenTapZones()
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Tap Zones", fontSize = 13.sp)
-                        }
-                    }
-                }
+                RulesAndTapZonesButtons(viewModel, onDismiss, onOpenTextRules, onOpenTapZones)
             }
         },
         confirmButton = {
@@ -718,4 +131,417 @@ fun ReaderSettingsDialog(
             }
         }
     )
+}
+
+@Composable
+private fun NavigationModeChooser(viewModel: MainViewModel) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "Chapter Navigation Mode",
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val isContinuous = viewModel.settings.readerPagingMode == "continuous"
+
+            OutlinedCard(
+                onClick = { viewModel.settings.updateReaderPagingMode("continuous") },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                colors = CardDefaults.outlinedCardColors(
+                    containerColor = if (isContinuous) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surface
+                ),
+                border = CardDefaults.outlinedCardBorder(enabled = true).copy(
+                    brush = androidx.compose.ui.graphics.SolidColor(
+                        if (isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                    )
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        Icons.Default.UnfoldMore, 
+                        contentDescription = null, 
+                        tint = if (isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Continuous",
+                        fontWeight = if (isContinuous) FontWeight.Bold else FontWeight.Normal,
+                        fontSize = 14.sp,
+                        color = if (isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Seamless scroll",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            OutlinedCard(
+                onClick = { viewModel.settings.updateReaderPagingMode("manual") },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                colors = CardDefaults.outlinedCardColors(
+                    containerColor = if (!isContinuous) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surface
+                ),
+                border = CardDefaults.outlinedCardBorder(enabled = true).copy(
+                    brush = androidx.compose.ui.graphics.SolidColor(
+                        if (!isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                    )
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        Icons.Default.TouchApp, 
+                        contentDescription = null, 
+                        tint = if (!isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Manual Next",
+                        fontWeight = if (!isContinuous) FontWeight.Bold else FontWeight.Normal,
+                        fontSize = 14.sp,
+                        color = if (!isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Tap button",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContentsGroupingChooser(viewModel: MainViewModel) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "Table of Contents Subdivision",
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+        )
+        Text(
+            text = "Structure chapters with collapsible drop-downs in the navigation drawer:",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val currentMode = viewModel.settings.defaultTocSubdivisionMode
+            listOf(
+                Triple("as_is", "As Is", Icons.Default.FormatListNumbered),
+                Triple("chapters", "Chapters", Icons.Default.Layers),
+                Triple("volumes", "Volumes", Icons.Default.AutoStories)
+            ).forEach { (code, label, icon) ->
+                val isSel = currentMode == code
+                OutlinedCard(
+                    onClick = { viewModel.settings.updateDefaultTocSubdivisionMode(code) },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = CardDefaults.outlinedCardColors(
+                        containerColor = if (isSel) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface
+                    ),
+                    border = CardDefaults.outlinedCardBorder(enabled = true).copy(
+                        brush = androidx.compose.ui.graphics.SolidColor(
+                            if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        )
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = label,
+                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = 14.sp,
+                            color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackgroundThemeChooser(viewModel: MainViewModel) {
+    val isDark = isSystemInDarkTheme()
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = "Background Theme",
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    Triple("Auto", "auto", MaterialTheme.colorScheme.background),
+                    Triple("Pristine", "light", Color(0xFFFCFBF9)),
+                    Triple("Sepia", "sepia", Color(0xFFF4ECD8))
+                ).forEach { (name, themeKey, color) ->
+                    val selected = viewModel.readerTheme == themeKey
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(color)
+                            .clickable { viewModel.settings.updateReaderTheme(themeKey) }
+                            .border(
+                                width = if (selected) 2.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.3f),
+                                shape = RoundedCornerShape(8.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = name,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = if (themeKey == "light" || themeKey == "sepia" || (themeKey == "auto" && !isDark)) Color.Black else Color.White
+                            )
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    Triple("Charcoal", "charcoal", Color(0xFF2C2C2C)),
+                    Triple("OLED", "oled", Color(0xFF000000)),
+                    Triple("E-Ink", "eink", Color(0xFFFFFFFF))
+                ).forEach { (name, themeKey, color) ->
+                    val selected = viewModel.readerTheme == themeKey
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(color)
+                            .clickable { viewModel.settings.updateReaderTheme(themeKey) }
+                            .border(
+                                width = if (selected) 2.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.3f),
+                                shape = RoundedCornerShape(8.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = name,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = if (themeKey == "eink") Color.Black else Color.White
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FontChooser(viewModel: MainViewModel, context: Context) {
+    val fontPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        uri?.let {
+            viewModel.settings.importCustomFont(context, it)
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = "Font Style",
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+        )
+        com.example.ui.theme.ReaderFonts.choices.chunked(3).forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                row.forEach { (fontKey, name, family) ->
+                    val selected = viewModel.readerFontFamily == fontKey
+                    FilterChip(
+                        selected = selected,
+                        onClick = { viewModel.settings.updateFontFamily(fontKey) },
+                        // Each chip previews its own typeface.
+                        label = { Text(name, fontFamily = family) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                }
+            }
+        }
+
+        if (viewModel.readerCustomFontPath.isNotEmpty()) {
+            val selected = viewModel.readerFontFamily == "custom"
+            FilterChip(
+                selected = selected,
+                onClick = { viewModel.settings.updateFontFamily("custom") },
+                label = { Text("Custom: ${viewModel.readerCustomFontName}") },
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        OutlinedButton(
+            onClick = { fontPickerLauncher.launch("*/*") },
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.Upload, contentDescription = "Upload Font")
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Upload Custom Font (.ttf/.otf)", fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun CustomWatermarks(viewModel: MainViewModel) {
+    var showWatermarkFilterDialog by remember { mutableStateOf(false) }
+    OutlinedButton(
+        onClick = { showWatermarkFilterDialog = true },
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp)
+    ) {
+        Icon(Icons.Default.FilterAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = if (viewModel.settings.customWatermarkPhrases.isNotBlank()) "Custom Watermarks (Configured)" else "Configure Custom Watermarks",
+            fontSize = 14.sp
+        )
+    }
+
+    if (showWatermarkFilterDialog) {
+        var tempPhrases by remember { mutableStateOf(viewModel.settings.customWatermarkPhrases) }
+        AlertDialog(
+            onDismissRequest = { showWatermarkFilterDialog = false },
+            title = { Text("Custom Watermark Filters") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Enter phrases, author watermarks, or site URLs to strip (comma or newline separated):",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = tempPhrases,
+                        onValueChange = { tempPhrases = it },
+                        placeholder = { Text("e.g. read at novelupdates.com, chapter updated by bot") },
+                        modifier = Modifier.fillMaxWidth().height(120.dp),
+                        maxLines = 5
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.settings.updateCustomWatermarkPhrases(tempPhrases)
+                        showWatermarkFilterDialog = false
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWatermarkFilterDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun RulesAndTapZonesButtons(viewModel: MainViewModel, onDismiss: () -> Unit, onOpenTextRules: () -> Unit, onOpenTapZones: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (viewModel.settings.enableAutoApplyTextRules) {
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    onOpenTextRules()
+                },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Icon(Icons.Default.FindReplace, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Text Rules", fontSize = 14.sp)
+            }
+        }
+
+        if (viewModel.settings.enableTapZonesCustomization) {
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    onOpenTapZones()
+                },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Tap Zones", fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
+            Text(description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun SliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    steps: Int = 0,
+    onChange: (Float) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
+        Slider(value = value, onValueChange = onChange, valueRange = range, steps = steps)
+    }
 }

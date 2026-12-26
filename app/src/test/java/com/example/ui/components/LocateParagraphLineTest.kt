@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import com.example.viewmodel.locateParagraphLine
+
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

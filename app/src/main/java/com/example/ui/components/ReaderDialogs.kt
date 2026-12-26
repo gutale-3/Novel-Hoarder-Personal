@@ -39,8 +39,7 @@ fun NovelSummaryDialog(
 
     LaunchedEffect(chapter?.id) {
         if (chapter != null) {
-            val cached = viewModel.repository.getChapterRecap(chapter.id)
-            if (cached != null) chapterSummaryText = cached.summary
+            viewModel.novels.savedRecap(chapter.id)?.let { chapterSummaryText = it }
         }
     }
 

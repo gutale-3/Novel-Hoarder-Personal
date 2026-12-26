@@ -2,22 +2,12 @@ package com.example.ui.screens
 
 import kotlinx.coroutines.launch
 import android.webkit.CookieManager
-import android.webkit.WebChromeClient
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.automirrored.filled.*
@@ -25,24 +15,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
-import com.example.ui.theme.MinTouchTarget
-import com.example.ui.theme.isNarrowScreen
 import com.example.util.WebViewFactory
 import com.example.viewmodel.MainViewModel
 
@@ -60,7 +40,7 @@ fun ManualBrowserScreen(viewModel: MainViewModel) {
         var webViewInstance by remember { mutableStateOf<WebView?>(null) }
         var showNovelPicker by remember { mutableStateOf(false) }
         if (showNovelPicker) {
-            val libraryBooks by viewModel.repository.allBooks.collectAsState(initial = emptyList())
+            val libraryBooks by viewModel.novels.allBooks.collectAsState(initial = emptyList())
             com.example.ui.components.NovelPickerDialog(
                 books = libraryBooks,
                 onPick = { book ->
@@ -237,7 +217,7 @@ fun ManualBrowserScreen(viewModel: MainViewModel) {
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = if (manualCapture.isCapturing) "Saving…" else "Grab Info",
-                                        fontSize = 13.sp,
+                                        fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -276,7 +256,7 @@ fun ManualBrowserScreen(viewModel: MainViewModel) {
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = if (manualCapture.isCapturing) "Saving…" else "Save Chap",
-                                        fontSize = 13.sp,
+                                        fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }

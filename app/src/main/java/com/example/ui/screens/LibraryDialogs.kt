@@ -64,7 +64,7 @@ internal fun LibraryShelfManagerDialog(
                         Text(
                             "Caught-up novels move to Waiting and back to Reading when new chapters arrive",
                             style = MaterialTheme.typography.bodySmall,
-                            fontSize = 13.sp,
+                            fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -154,7 +154,7 @@ internal fun LibraryConfigureImportDialog(
                 Text(
                     text = "If left empty, the book will be imported purely as a local offline file.",
                     style = MaterialTheme.typography.bodySmall,
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                 )
             }
@@ -261,14 +261,14 @@ internal fun LibraryEditBookDialog(
                         ) {
                             Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Pick Gallery Image", fontSize = 13.sp)
+                            Text("Pick Gallery Image", fontSize = 14.sp)
                         }
                         if (coverLocalPath.isNotEmpty()) {
                             TextButton(
                                 onClick = { onCoverLocalPathChange("") },
                                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                             ) {
-                                Text("Reset Local Photo", fontSize = 13.sp)
+                                Text("Reset Local Photo", fontSize = 14.sp)
                             }
                         }
                     }
@@ -291,7 +291,7 @@ internal fun LibraryEditBookDialog(
                         FilterChip(
                             selected = editCategory == cat,
                             onClick = { editCategory = cat },
-                            label = { Text(cat, fontSize = 13.sp) },
+                            label = { Text(cat, fontSize = 14.sp) },
                             shape = RoundedCornerShape(8.dp)
                         )
                     }
@@ -354,7 +354,7 @@ internal fun LibraryNewChaptersDialog(
                             onCheckedChange = { viewModel.autoGrabNewChapters = it }
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Always auto-grab new chapters without asking", style = MaterialTheme.typography.bodySmall, fontSize = 13.sp)
+                        Text("Always auto-grab new chapters without asking", style = MaterialTheme.typography.bodySmall, fontSize = 14.sp)
                     }
                 } else {
                     Text("No new chapters found for \"$bookName\". Everything is up to date!")

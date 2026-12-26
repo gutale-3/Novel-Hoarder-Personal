@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -34,6 +35,7 @@ fun ReaderTopBar(
     onOpenSettings: () -> Unit,
     onOpenRsvp: () -> Unit,
     onOpenStats: () -> Unit,
+    onOpenFindReplace: () -> Unit,
     onOpenTextRules: () -> Unit,
     onOpenTapZones: () -> Unit,
     onOpenSourceMigration: () -> Unit,
@@ -70,7 +72,7 @@ fun ReaderTopBar(
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 color = barContentColor.copy(alpha = 0.75f),
-                                fontSize = 13.sp
+                                fontSize = 14.sp
                             )
                         )
                     }
@@ -226,10 +228,7 @@ fun ReaderTopBar(
                                 if (ch != null && bk != null) {
                                     com.example.NovelHoarderApp.getContainer(context.applicationContext as android.app.Application)
                                         .appScope.launch {
-                                            val n = viewModel.repository.markChaptersReadBefore(bk.id, ch.chapterNumber)
-                                            viewModel.repository.getBook(bk.id)?.let {
-                                                viewModel.repository.updateBook(it.copy(lastReadChapterNumber = maxOf(it.lastReadChapterNumber, ch.chapterNumber)))
-                                            }
+                                            val n = viewModel.novels.markEarlierChaptersRead(ch)
                                             android.widget.Toast.makeText(context, "Marked $n earlier chapters read", android.widget.Toast.LENGTH_SHORT).show()
                                         }
                                 }
@@ -254,21 +253,6 @@ fun ReaderTopBar(
                             }
                         )
 
-                        if (isCompact) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (activeTags.isNotEmpty()) "Tag Chapter (${activeTags.size})" else "Tag Chapter"
-                                    )
-                                },
-                                leadingIcon = { Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) },
-                                onClick = {
-                                    showMenu = false
-                                    onOpenTags()
-                                }
-                            )
-                        }
-
                         DropdownMenuItem(
                             text = { Text("Novel Summary & Recap") },
                             leadingIcon = { Icon(Icons.Default.Summarize, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) },
@@ -279,7 +263,7 @@ fun ReaderTopBar(
                         )
 
                         DropdownMenuItem(
-                            text = { Text("Milestone Tags") },
+                            text = { Text(if (activeTags.isNotEmpty()) "Tag Chapter (${activeTags.size})" else "Tag Chapter") },
                             leadingIcon = { Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) },
                             onClick = {
                                 showMenu = false
@@ -338,10 +322,20 @@ fun ReaderTopBar(
                             }
                         )
 
+                        DropdownMenuItem(
+                            text = { Text("Find & Replace") },
+                            leadingIcon = { Icon(Icons.Default.FindReplace, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                            onClick = {
+                                showMenu = false
+                                onOpenFindReplace()
+                            },
+                            modifier = Modifier.testTag("bulk_replace_menu_item")
+                        )
+
                         if (viewModel.settings.enableAutoApplyTextRules) {
                             DropdownMenuItem(
                                 text = { Text("Text Replacement Rules") },
-                                leadingIcon = { Icon(Icons.Default.FindReplace, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                leadingIcon = { Icon(Icons.Default.Rule, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                 onClick = {
                                     showMenu = false
                                     onOpenTextRules()

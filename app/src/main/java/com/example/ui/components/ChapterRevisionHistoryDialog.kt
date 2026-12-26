@@ -4,8 +4,6 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -52,11 +50,11 @@ fun ChapterRevisionHistoryDialog(
         scope.launch {
             isLoading = true
             if (activeChapter != null) {
-                histories = viewModel.repository.getChapterHistories(activeChapter.id)
-                canUndo = viewModel.repository.canUndoChapter(activeChapter.id)
-                canRedo = viewModel.repository.canRedoChapter(activeChapter.id)
+                histories = viewModel.chapterEdits.history(activeChapter.id)
+                canUndo = viewModel.chapterEdits.canUndo(activeChapter.id)
+                canRedo = viewModel.chapterEdits.canRedo(activeChapter.id)
             }
-            deletedChapters = viewModel.repository.getDeletedChaptersForBook(bookId)
+            deletedChapters = viewModel.chapterEdits.trashedChapters(bookId)
             isLoading = false
         }
     }
@@ -116,7 +114,7 @@ fun ChapterRevisionHistoryDialog(
                             Button(
                                 onClick = {
                                     scope.launch {
-                                        val ok = viewModel.repository.undoChapterContent(activeChapter.id)
+                                        val ok = viewModel.chapterEdits.undo(activeChapter.id)
                                         if (ok) {
                                             Toast.makeText(context, "Undid last content truncation!", Toast.LENGTH_SHORT).show()
                                             refreshData()
@@ -140,7 +138,7 @@ fun ChapterRevisionHistoryDialog(
                             Button(
                                 onClick = {
                                     scope.launch {
-                                        val ok = viewModel.repository.redoChapterContent(activeChapter.id)
+                                        val ok = viewModel.chapterEdits.redo(activeChapter.id)
                                         if (ok) {
                                             Toast.makeText(context, "Redid content truncation!", Toast.LENGTH_SHORT).show()
                                             refreshData()
@@ -174,12 +172,12 @@ fun ChapterRevisionHistoryDialog(
                     Tab(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        text = { Text("Chapter Revisions (${histories.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                        text = { Text("Chapter Revisions (${histories.size})", fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
                     )
                     Tab(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        text = { Text("Deleted Chapters (${deletedChapters.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                        text = { Text("Deleted Chapters (${deletedChapters.size})", fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
                     )
                 }
 
@@ -251,7 +249,7 @@ fun ChapterRevisionHistoryDialog(
                                                 Text(
                                                     text = "$wordCount words",
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                                 )
                                             }
                                         }
@@ -291,7 +289,7 @@ fun ChapterRevisionHistoryDialog(
                                                 onClick = {
                                                     scope.launch {
                                                         if (activeChapter != null) {
-                                                            viewModel.repository.restoreChapterToSnapshot(activeChapter.id, item.id)
+                                                            viewModel.chapterEdits.restoreVersion(activeChapter.id, item.id)
                                                             Toast.makeText(context, "Version restored successfully!", Toast.LENGTH_SHORT).show()
                                                             refreshData()
                                                         }
@@ -302,7 +300,7 @@ fun ChapterRevisionHistoryDialog(
                                             ) {
                                                 Icon(Icons.Default.RestorePage, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Restore This", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                                Text("Restore This", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                             }
                                         }
                                     }
@@ -342,7 +340,7 @@ fun ChapterRevisionHistoryDialog(
                                     onClick = {
                                         scope.launch {
                                             val ids = deletedChapters.map { it.id }
-                                            viewModel.repository.restoreChapters(ids)
+                                            viewModel.chapterEdits.restoreFromTrash(ids)
                                             Toast.makeText(context, "Restored all ${ids.size} chapters!", Toast.LENGTH_SHORT).show()
                                             refreshData()
                                         }
@@ -352,7 +350,7 @@ fun ChapterRevisionHistoryDialog(
                                 ) {
                                     Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Restore All", fontSize = 13.sp)
+                                    Text("Restore All", fontSize = 14.sp)
                                 }
                             }
 
@@ -393,7 +391,7 @@ fun ChapterRevisionHistoryDialog(
                                             FilledTonalButton(
                                                 onClick = {
                                                     scope.launch {
-                                                        viewModel.repository.restoreChapters(listOf(chap.id))
+                                                        viewModel.chapterEdits.restoreFromTrash(listOf(chap.id))
                                                         Toast.makeText(context, "Restored ${chap.title}!", Toast.LENGTH_SHORT).show()
                                                         refreshData()
                                                     }
@@ -401,7 +399,7 @@ fun ChapterRevisionHistoryDialog(
                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                                 shape = RoundedCornerShape(6.dp)
                                             ) {
-                                                Text("Restore", fontSize = 13.sp)
+                                                Text("Restore", fontSize = 14.sp)
                                             }
                                         }
                                     }

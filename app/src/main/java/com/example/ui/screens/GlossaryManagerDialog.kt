@@ -1,12 +1,8 @@
 package com.example.ui.screens
 
-import android.content.Context
-import android.content.Intent
 import kotlinx.coroutines.launch
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,45 +13,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
-import androidx.core.content.FileProvider
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.BookEntity
-import com.example.data.local.BookStats
 import com.example.data.local.GlossaryEntity
 import com.example.ui.components.*
 import com.example.viewmodel.MainViewModel
-import java.io.File
-import coil.compose.AsyncImage
-import androidx.compose.ui.layout.ContentScale
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.ui.unit.Velocity
-import kotlin.math.roundToInt
-import com.example.ui.theme.AppTheme
 
 @Composable
 fun GlossaryManagerDialog(
@@ -63,7 +26,7 @@ fun GlossaryManagerDialog(
     viewModel: MainViewModel,
     onDismiss: () -> Unit
 ) {
-    val glossaries by viewModel.repository.getGlossaryFlow(book.id).collectAsState(emptyList())
+    val glossaries by viewModel.novels.glossary(book.id).collectAsState(emptyList())
     var origText by remember { mutableStateOf("") }
     var replText by remember { mutableStateOf("") }
     var editingGlossary by remember { mutableStateOf<GlossaryEntity?>(null) }
@@ -136,22 +99,7 @@ fun GlossaryManagerDialog(
                         onClick = {
                             if (origText.trim().isNotEmpty()) {
                                 scope.launch {
-                                    val previousOriginal = editingGlossary?.originalText
-                                    val toSave = editingGlossary?.copy(
-                                        originalText = origText.trim(),
-                                        replacementText = replText.trim()
-                                    ) ?: GlossaryEntity(
-                                        bookId = book.id,
-                                        originalText = origText.trim(),
-                                        replacementText = replText.trim()
-                                    )
-                                    viewModel.repository.insertGlossary(toSave)
-                                    if (!previousOriginal.isNullOrBlank() &&
-                                        !previousOriginal.equals(toSave.originalText, ignoreCase = true)
-                                    ) {
-                                        viewModel.cloudSync.recordGlossaryRemoval(book.id, previousOriginal)
-                                    }
-                                    viewModel.cloudSync.recordGlossaryUpdate(book.id, toSave.originalText)
+                                    viewModel.novels.saveGlossaryTerm(book.id, origText, replText, editing = editingGlossary)
                                     editingGlossary = null
                                     origText = ""
                                     replText = ""
@@ -253,8 +201,7 @@ fun GlossaryManagerDialog(
                                                     origText = ""
                                                     replText = ""
                                                 }
-                                                viewModel.repository.deleteGlossary(glossary)
-                                                viewModel.cloudSync.recordGlossaryRemoval(book.id, glossary.originalText)
+                                                viewModel.novels.deleteGlossaryTerm(glossary)
                                             }
                                         },
                                         modifier = Modifier.size(28.dp)

@@ -47,7 +47,7 @@ fun UpdatesScreen(
     val context = LocalContext.current
     val store = remember { ChapterUpdatesStore.get(context) }
     val entries by store.entries.collectAsState()
-    val books by viewModel.repository.allBooks.collectAsState(initial = emptyList())
+    val books by viewModel.novels.allBooks.collectAsState(initial = emptyList())
 
     val checkNowInfo by remember {
         WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(ChapterUpdateWorker.CHECK_NOW_WORK_NAME)
@@ -362,7 +362,7 @@ private fun DownloadQueueSection(viewModel: MainViewModel) {
     val queue = remember { com.example.background.DownloadQueue.get(context) }
     val queued by queue.books.collectAsState()
     if (queued.isEmpty()) return
-    val books by viewModel.repository.allBooks.collectAsState(initial = emptyList())
+    val books by viewModel.novels.allBooks.collectAsState(initial = emptyList())
     val running by remember {
         WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(com.example.background.DownloadQueue.WORK_NOW)
     }.collectAsState(initial = emptyList())
@@ -386,7 +386,7 @@ private fun DownloadQueueSection(viewModel: MainViewModel) {
             queued.forEach { id ->
                 val book = books.firstOrNull { it.id == id } ?: return@forEach
                 val pending by produceState(initialValue = -1, id, isRunning) {
-                    value = viewModel.repository.getPendingVisibleCount(id)
+                    value = viewModel.novels.pendingDownloadCount(id)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(book.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

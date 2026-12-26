@@ -1,5 +1,6 @@
 package com.example.util
 
+import android.util.Log
 import android.content.Context
 import com.example.data.local.AppDatabase
 import com.example.data.repository.NovelRepository
@@ -153,7 +154,7 @@ object StorageMaintenanceManager {
             db.openHelper.writableDatabase.execSQL("VACUUM")
             true
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("StorageMaintenanceManager", "Couldn't compact the database", e)
             false
         }
     }

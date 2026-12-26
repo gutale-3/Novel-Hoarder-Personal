@@ -134,7 +134,7 @@ internal fun LibraryTrashSection(
                                 ) {
                                     Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Restore", fontSize = 13.sp)
+                                    Text("Restore", fontSize = 14.sp)
                                 }
                                 IconButton(onClick = { onPermanentlyDeleteBook(book.id) }) {
                                     Icon(Icons.Default.DeleteForever, contentDescription = "Delete Permanently", tint = MaterialTheme.colorScheme.error)
@@ -192,7 +192,7 @@ internal fun LibraryTrashSection(
                                 ) {
                                     Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Restore", fontSize = 13.sp)
+                                    Text("Restore", fontSize = 14.sp)
                                 }
                                 IconButton(onClick = { onPermanentlyDeleteChapter(ch.id) }) {
                                     Icon(Icons.Default.DeleteForever, contentDescription = "Delete Permanently", tint = MaterialTheme.colorScheme.error)

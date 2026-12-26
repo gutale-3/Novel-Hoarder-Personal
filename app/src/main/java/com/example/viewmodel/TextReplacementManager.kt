@@ -18,6 +18,8 @@ class TextReplacementManager(
 ) {
     var lastOperationStatus by mutableStateOf<String?>(null)
 
+    fun apply(text: String, rules: List<TextReplacementRuleEntity>): String = repository.applyReplacementRules(text, rules)
+
     fun getAllRulesFlow(): Flow<List<TextReplacementRuleEntity>> = repository.getAllReplacementRulesFlow()
 
     fun getRulesForBookFlow(bookId: String): Flow<List<TextReplacementRuleEntity>> = repository.getReplacementRulesForBookFlow(bookId)

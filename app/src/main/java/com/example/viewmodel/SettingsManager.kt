@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.util.Log
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -13,8 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 
 class SettingsManager(val application: Application) {
@@ -426,14 +425,13 @@ class SettingsManager(val application: Application) {
                 if (!fontsDir.exists()) {
                     fontsDir.mkdirs()
                 }
+                // Copy first, so a failed import leaves the current font alone.
+                val copy = File(context.cacheDir, "new_font.tmp")
+                contentResolver.openInputStream(uri)!!.use { input -> copy.outputStream().use { input.copyTo(it) } }
                 fontsDir.listFiles()?.forEach { it.delete() }
-
                 val destFile = File(fontsDir, displayName)
-                contentResolver.openInputStream(uri)?.use { inputStream ->
-                    destFile.outputStream().use { outputStream ->
-                        inputStream.copyTo(outputStream)
-                    }
-                }
+                copy.copyTo(destFile, overwrite = true)
+                copy.delete()
 
                 if (destFile.exists()) {
                     withContext(Dispatchers.Main) {
@@ -442,7 +440,10 @@ class SettingsManager(val application: Application) {
                     }
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.e("SettingsManager", "Couldn't add the font", e)
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(context, "Couldn't add that font: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+                }
             }
         }
     }

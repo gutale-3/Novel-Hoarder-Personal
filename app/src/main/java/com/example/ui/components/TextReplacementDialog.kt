@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import android.widget.Toast
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,7 +15,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.local.TextReplacementRuleEntity
 import com.example.viewmodel.MainViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -173,7 +171,7 @@ fun TextReplacementDialog(
                                                         Text(
                                                             text = "Regex",
                                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 14.sp),
                                                             color = MaterialTheme.colorScheme.onTertiaryContainer
                                                         )
                                                     }
@@ -186,7 +184,7 @@ fun TextReplacementDialog(
                                                         Text(
                                                             text = "Match Case",
                                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 14.sp),
                                                             color = MaterialTheme.colorScheme.onSecondaryContainer
                                                         )
                                                     }
@@ -199,7 +197,7 @@ fun TextReplacementDialog(
                                                         Text(
                                                             text = "Global",
                                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 14.sp),
                                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                                         )
                                                     }

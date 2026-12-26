@@ -419,25 +419,25 @@ fun TtsPlayerBar(
                     Tab(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        text = { Text("Voices", fontWeight = FontWeight.Bold, fontSize = 13.sp) },
+                        text = { Text("Voices", fontWeight = FontWeight.Bold, fontSize = 14.sp) },
                         icon = { Icon(Icons.Default.Hearing, null, Modifier.size(18.dp)) }
                     )
                     Tab(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        text = { Text("Speed & Sleep", fontWeight = FontWeight.Bold, fontSize = 13.sp) },
+                        text = { Text("Speed & Sleep", fontWeight = FontWeight.Bold, fontSize = 14.sp) },
                         icon = { Icon(Icons.Default.Tune, null, Modifier.size(18.dp)) }
                     )
                     Tab(
                         selected = selectedTab == 2,
                         onClick = { selectedTab = 2 },
-                        text = { Text("Pronunciation", fontWeight = FontWeight.Bold, fontSize = 13.sp) },
+                        text = { Text("Pronunciation", fontWeight = FontWeight.Bold, fontSize = 14.sp) },
                         icon = { Icon(Icons.Default.RecordVoiceOver, null, Modifier.size(18.dp)) }
                     )
                     Tab(
                         selected = selectedTab == 3,
                         onClick = { selectedTab = 3 },
-                        text = { Text("Up Next (${queueIds.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp) },
+                        text = { Text("Up Next (${queueIds.size})", fontWeight = FontWeight.Bold, fontSize = 14.sp) },
                         icon = { Icon(Icons.Default.QueueMusic, null, Modifier.size(18.dp)) }
                     )
                 }
@@ -643,7 +643,7 @@ private fun SpeedAndSleepTab(
                     FilterChip(
                         selected = kotlin.math.abs(viewModel.ttsSpeed - preset) < 0.05f,
                         onClick = { viewModel.tts.updateTtsSettings(viewModel.ttsPitch, preset) },
-                        label = { Text("${preset}x", fontSize = 13.sp) },
+                        label = { Text("${preset}x", fontSize = 14.sp) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -706,7 +706,7 @@ private fun SpeedAndSleepTab(
                     FilterChip(
                         selected = viewModel.sleepTimerMinutes == mins,
                         onClick = { viewModel.tts.startSleepTimer(mins) },
-                        label = { Text(label, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) },
+                        label = { Text(label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -958,7 +958,7 @@ private fun AudioQueueTab(
 ) {
     val context = LocalContext.current
     val queueIds by AudioQueueManager.queue.collectAsState()
-    val allBooks by viewModel.repository.allBooks.collectAsState(initial = emptyList())
+    val allBooks by viewModel.novels.allBooks.collectAsState(initial = emptyList())
     val booksById = remember(allBooks) { allBooks.associateBy { it.id } }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {

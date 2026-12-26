@@ -1,18 +1,15 @@
 package com.example.viewmodel
 
+import android.util.Log
 import android.app.Application
 import android.content.Context
 import android.net.Uri
-import android.webkit.WebView
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
-import com.example.data.local.GlossaryEntity
-import com.example.data.local.BookmarkEntity
 import com.example.data.repository.NovelRepository
 import com.example.data.scraper.SourceManager
 import com.example.util.NovelCompiler
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -121,6 +118,16 @@ class LibraryManager(
         return renamed
     }
 
+    /** Something the user asked for didn't happen: tell them, and keep the details for a bug report. */
+    private suspend fun reportFailure(what: String, e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        Log.e("LibraryManager", "Couldn't $what", e)
+        scrapingManager.addLog("Couldn't $what: ${e.message}")
+        withContext(Dispatchers.Main) {
+            android.widget.Toast.makeText(application, "Couldn't $what. Please try again.", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
     // --- Book & Chapter Soft-Delete / Restore / Trash Helpers ---
     fun deleteBook(bookId: String) {
         coroutineScope.launch(Dispatchers.IO) {
@@ -133,7 +140,7 @@ class LibraryManager(
                 com.example.NovelHoarderApp.getContainer(application).cloudSync.recordRemoval(bookId)
                 scrapingManager.addLog("Moved novel to Trash: $bookId")
             } catch (e: Exception) {
-                e.printStackTrace()
+                reportFailure("move the novel to the Trash", e)
             }
         }
     }
@@ -145,7 +152,7 @@ class LibraryManager(
                 com.example.NovelHoarderApp.getContainer(application).cloudSync.clearRemoval(bookId)
                 scrapingManager.addLog("Restored novel from Trash: $bookId")
             } catch (e: Exception) {
-                e.printStackTrace()
+                reportFailure("restore the novel", e)
             }
         }
     }
@@ -165,7 +172,7 @@ class LibraryManager(
                 repository.deleteBook(bookId)
                 scrapingManager.addLog("Permanently deleted novel: $bookId")
             } catch (e: Exception) {
-                e.printStackTrace()
+                reportFailure("delete the novel", e)
             }
         }
     }
@@ -176,7 +183,7 @@ class LibraryManager(
                 repository.softDeleteChapter(chapterId)
                 scrapingManager.addLog("Moved chapter to Trash: $chapterId")
             } catch (e: Exception) {
-                e.printStackTrace()
+                reportFailure("move the chapter to the Trash", e)
             }
         }
     }
@@ -187,7 +194,7 @@ class LibraryManager(
                 repository.softDeleteChapters(chapterIds)
                 scrapingManager.addLog("Moved ${chapterIds.size} chapters to Trash")
             } catch (e: Exception) {
-                e.printStackTrace()
+                reportFailure("move the chapters to the Trash", e)
             }
         }
     }
@@ -198,7 +205,7 @@ class LibraryManager(
                 repository.restoreChapter(chapterId)
                 scrapingManager.addLog("Restored chapter from Trash: $chapterId")
             } catch (e: Exception) {
-                e.printStackTrace()
+                reportFailure("restore the chapter", e)
             }
         }
     }
@@ -209,7 +216,7 @@ class LibraryManager(
                 repository.restoreChapters(chapterIds)
                 scrapingManager.addLog("Restored ${chapterIds.size} chapters from Trash")
             } catch (e: Exception) {
-                e.printStackTrace()
+                reportFailure("restore the chapters", e)
             }
         }
     }
@@ -260,7 +267,7 @@ class LibraryManager(
                 repository.deleteChapter(chapterId)
                 scrapingManager.addLog("Permanently deleted chapter: $chapterId")
             } catch (e: Exception) {
-                e.printStackTrace()
+                reportFailure("delete the chapter", e)
             }
         }
     }
@@ -275,7 +282,7 @@ class LibraryManager(
                 repository.deleteChapters(chapterIds)
                 scrapingManager.addLog("Permanently deleted ${chapterIds.size} chapters")
             } catch (e: Exception) {
-                e.printStackTrace()
+                reportFailure("delete the chapters", e)
             }
         }
     }
@@ -294,7 +301,7 @@ class LibraryManager(
                 repository.emptyTrash()
                 scrapingManager.addLog("Emptied trash permanently")
             } catch (e: Exception) {
-                e.printStackTrace()
+                reportFailure("empty the Trash", e)
             }
         }
     }
@@ -304,7 +311,7 @@ class LibraryManager(
             try {
                 repository.moveChapterUp(bookId, chapterId)
             } catch (e: Exception) {
-                e.printStackTrace()
+                reportFailure("move the chapter", e)
             }
         }
     }
@@ -314,7 +321,7 @@ class LibraryManager(
             try {
                 repository.moveChapterDown(bookId, chapterId)
             } catch (e: Exception) {
-                e.printStackTrace()
+                reportFailure("move the chapter", e)
             }
         }
     }
@@ -324,7 +331,7 @@ class LibraryManager(
             try {
                 repository.moveChaptersUp(bookId, chapterIds)
             } catch (e: Exception) {
-                e.printStackTrace()
+                reportFailure("move the chapters", e)
             }
         }
     }
@@ -334,7 +341,7 @@ class LibraryManager(
             try {
                 repository.moveChaptersDown(bookId, chapterIds)
             } catch (e: Exception) {
-                e.printStackTrace()
+                reportFailure("move the chapters", e)
             }
         }
     }
@@ -490,7 +497,7 @@ class LibraryManager(
                     }
                     checked++
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    Log.e("LibraryManager", "Update check failed for ${book.title}", e)
                 }
             }
             withContext(Dispatchers.Main) {
@@ -515,7 +522,7 @@ class LibraryManager(
                     onResult(true, backupFile.absolutePath)
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.e("LibraryManager", "Library backup failed", e)
                 withContext(Dispatchers.Main) {
                     onResult(false, e.message ?: "Failed to generate backup")
                 }
@@ -658,7 +665,7 @@ class LibraryManager(
             androidx.work.WorkManager.getInstance(context).cancelUniqueWork("chapter_updates_work")
             com.example.background.ChapterUpdateWorker.schedulePeriodicUpdates(context)
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("LibraryManager", "Couldn't schedule the background update check", e)
         }
     }
 

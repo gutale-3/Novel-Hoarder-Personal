@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,12 +42,14 @@ import com.example.ui.components.WebInspectorDialog
 import com.example.ui.theme.MinTouchTarget
 import com.example.ui.theme.TextDefaults
 import com.example.util.WebViewFactory
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
+/** Sites the app can download from: installed ones, the catalog, and tools to test or add one. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PluginManagementScreen(
@@ -57,33 +60,8 @@ fun PluginManagementScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val plugins by pluginManager.plugins.collectAsState()
+    val state = remember { SitesScreenState(pluginManager, context, coroutineScope, libraryUrls) }
 
-    val healthChecker = remember { SourceHealthChecker(context.applicationContext, pluginManager) }
-    var healthResults by remember { mutableStateOf(healthChecker.lastResults()) }
-    var healthProgress by remember { mutableStateOf<String?>(null) }
-    var healthJob by remember { mutableStateOf<Job?>(null) }
-    var isUpdatingRemote by remember { mutableStateOf(false) }
-    var showLimitsDialog by remember { mutableStateOf(false) }
-
-    var activeTopTab by remember { mutableIntStateOf(0) } // 0 = Installed, 1 = Catalog & Presets, 2 = Diagnostic Lab
-    var searchQuery by remember { mutableStateOf("") }
-
-    // Dialog & Studio States
-    var showStudioDialog by remember { mutableStateOf(false) }
-    var studioConfigToEdit by remember { mutableStateOf<PluginConfig?>(null) }
-    var studioIsNew by remember { mutableStateOf(false) }
-
-    var showInspectorDialog by remember { mutableStateOf(false) }
-    var inspectorInitialUrl by remember { mutableStateOf("") }
-
-    var showTemplatePickerDialog by remember { mutableStateOf(false) }
-    var showPasteJsonDialog by remember { mutableStateOf(false) }
-    var pasteJsonText by remember { mutableStateOf("") }
-
-    var pluginToDelete by remember { mutableStateOf<PluginConfig?>(null) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    // Export plugin launcher
     var pendingExportPlugin by remember { mutableStateOf<PluginConfig?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -91,13 +69,13 @@ fun PluginManagementScreen(
         if (uri != null && pendingExportPlugin != null) {
             coroutineScope.launch {
                 try {
-                    val json = pluginManager.exportPluginJson(pendingExportPlugin!!)
+                    val json = state.pluginManager.exportPluginJson(pendingExportPlugin!!)
                     context.contentResolver.openOutputStream(uri)?.use { os ->
                         os.write(json.toByteArray())
                     }
                     Toast.makeText(context, "Exported ${pendingExportPlugin!!.name} add-on", Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {
-                    errorMessage = "Export failed: ${e.message}"
+                    state.errorMessage = "Export failed: ${e.message}"
                 } finally {
                     pendingExportPlugin = null
                 }
@@ -114,766 +92,635 @@ fun PluginManagementScreen(
                 try {
                     val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                     if (content != null) {
-                        val result = pluginManager.savePlugin(content)
+                        val result = state.pluginManager.savePlugin(content)
                         result.onSuccess {
                             Toast.makeText(context, "Add-on '${it.name}' installed successfully!", Toast.LENGTH_SHORT).show()
                         }.onFailure {
-                            errorMessage = it.message
+                            state.errorMessage = it.message
                         }
                     }
                 } catch (e: Exception) {
-                    errorMessage = e.message
+                    state.errorMessage = e.message
                 }
             }
         }
     }
-
-    // Diagnostic Site Tester state
-    var diagnosticUrl by remember { mutableStateOf("") }
-    var isRunningDiagnostic by remember { mutableStateOf(false) }
-    var diagnosticOutput by remember { mutableStateOf("") }
-    var diagnosticJob by remember { mutableStateOf<Job?>(null) }
-
-    // Filter plugins
-    val filteredPlugins = remember(plugins, searchQuery) {
-        if (searchQuery.isBlank()) plugins
-        else {
-            val q = searchQuery.trim().lowercase()
-            plugins.filter {
-                it.name.lowercase().contains(q) ||
-                it.id.lowercase().contains(q) ||
-                it.baseUrl.lowercase().contains(q) ||
-                it.extraHosts.any { host -> host.lowercase().contains(q) }
-            }
-        }
-    }
-
-    val builtInPlugins = filteredPlugins.filter { it.isBuiltIn }
-    val customPlugins = filteredPlugins.filter { !it.isBuiltIn }
-    val catalogPresets = remember { pluginManager.getBuiltInCatalog() }
-
-    var showTopMoreMenu by remember { mutableStateOf(false) }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        if (activeTopTab == 2) "Site Diagnostics" else "Sites & Add-ons",
-                        maxLines = 1,
-                        overflow = TextDefaults.OVERFLOW
-                    )
-                },
-                navigationIcon = {
-                    IconButton(
-                        onClick = { if (activeTopTab == 2) activeTopTab = 0 else onBack() },
-                        modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    if (isUpdatingRemote) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.padding(horizontal = 12.dp).size(20.dp),
-                            strokeWidth = 2.dp
-                        )
-                    }
-                    IconButton(
-                        onClick = { showTemplatePickerDialog = true },
-                        modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "Add New Site")
-                    }
-                    Box {
-                        IconButton(
-                            onClick = { showTopMoreMenu = true },
-                            modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)
-                        ) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "More site options")
-                        }
-                        DropdownMenu(
-                            expanded = showTopMoreMenu,
-                            onDismissRequest = { showTopMoreMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Update site add-ons") },
-                                leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) },
-                                enabled = !isUpdatingRemote,
-                                onClick = {
-                                    showTopMoreMenu = false
-                                    isUpdatingRemote = true
-                                    coroutineScope.launch {
-                                        pluginManager.updateFromRemote()
-                                            .onSuccess { summary ->
-                                                val msg = when {
-                                                    summary.updated.isNotEmpty() -> "Updated: ${summary.updated.joinToString()}"
-                                                    summary.failed.isNotEmpty() -> "Some add-ons failed: ${summary.failed.joinToString()}"
-                                                    else -> "All site add-ons are up to date"
-                                                }
-                                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                            }
-                                            .onFailure { errorMessage = "Update check failed: ${it.message}" }
-                                        isUpdatingRemote = false
-                                    }
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Download speed limits") },
-                                leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null) },
-                                onClick = {
-                                    showTopMoreMenu = false
-                                    showLimitsDialog = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Site diagnostics") },
-                                leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
-                                onClick = {
-                                    showTopMoreMenu = false
-                                    activeTopTab = 2
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Inspect web page") },
-                                leadingIcon = { Icon(Icons.Default.TravelExplore, contentDescription = null) },
-                                onClick = {
-                                    showTopMoreMenu = false
-                                    inspectorInitialUrl = ""
-                                    showInspectorDialog = true
-                                }
-                            )
-                        }
-                    }
-                }
-            )
-        }
+        topBar = { SitesTopBar(state, onBack = { if (state.activeTopTab == 2) state.activeTopTab = 0 else onBack() }) }
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
-            // Primary Tabs (Site Diagnostics opens cleanly from the More menu or card Test button)
-            if (activeTopTab != 2) {
-                TabRow(selectedTabIndex = activeTopTab.coerceIn(0, 1)) {
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            // Site Diagnostics opens from the More menu or a card's Test button, so it has no tab.
+            if (state.activeTopTab != 2) {
+                TabRow(selectedTabIndex = state.activeTopTab.coerceIn(0, 1)) {
                     Tab(
-                        selected = activeTopTab == 0,
-                        onClick = { activeTopTab = 0 },
+                        selected = state.activeTopTab == 0,
+                        onClick = { state.activeTopTab = 0 },
                         text = { Text("Installed (${plugins.size})") }
                     )
                     Tab(
-                        selected = activeTopTab == 1,
-                        onClick = { activeTopTab = 1 },
+                        selected = state.activeTopTab == 1,
+                        onClick = { state.activeTopTab = 1 },
                         text = { Text("Catalog") }
                     )
                 }
             }
+            if (state.errorMessage != null) ErrorBanner(state)
 
-            if (errorMessage != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            errorMessage ?: "",
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = { errorMessage = null }) {
-                            Icon(Icons.Default.Close, contentDescription = "Dismiss")
-                        }
-                    }
+            when (state.activeTopTab) {
+                0 -> InstalledSites(state, plugins) { plugin ->
+                    pendingExportPlugin = plugin
+                    exportLauncher.launch("${plugin.id}.json")
                 }
-            }
-
-            when (activeTopTab) {
-                // Tab 0: Installed Sites
-                0 -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        // Search bar
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            placeholder = { Text("Search installed sites by name or domain...") },
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                            trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(Icons.Default.Clear, contentDescription = "Clear")
-                                    }
-                                }
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp)
-                        )
-
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            // Section: Custom Sites
-                            item {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        "My Custom Add-ons (${customPlugins.size})",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    TextButton(onClick = { showTemplatePickerDialog = true }) {
-                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("New Add-on")
-                                    }
-                                }
-                            }
-
-                            if (customPlugins.isEmpty()) {
-                                item {
-                                    Card(
-                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(20.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally
-                                        ) {
-                                            Icon(Icons.Default.DesignServices, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            Text("No custom add-ons yet", fontWeight = FontWeight.Bold)
-                                            Text(
-                                                "Tap '+ New Add-on' or pick from the Catalog to create tailored scrapers for any website.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
-                                items(customPlugins, key = { it.id }) { plugin ->
-                                    PluginCardItem(
-                                        plugin = plugin,
-                                        isBuiltIn = false,
-                                        health = healthResults[plugin.id],
-                                        onToggle = { enabled ->
-                                            coroutineScope.launch { pluginManager.togglePlugin(plugin.id, enabled) }
-                                        },
-                                        onEdit = {
-                                            studioConfigToEdit = plugin
-                                            studioIsNew = false
-                                            showStudioDialog = true
-                                        },
-                                        onDuplicate = {
-                                            coroutineScope.launch {
-                                                pluginManager.duplicatePlugin(plugin.id)
-                                                    .onSuccess {
-                                                        Toast.makeText(context, "Duplicated '${plugin.name}'", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                    .onFailure { errorMessage = it.message }
-                                            }
-                                        },
-                                        onExport = {
-                                            pendingExportPlugin = plugin
-                                            exportLauncher.launch("${plugin.id}.json")
-                                        },
-                                        onCopyJson = {
-                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            clipboard.setPrimaryClip(ClipData.newPlainText("Plugin JSON", pluginManager.exportPluginJson(plugin)))
-                                            Toast.makeText(context, "Copied JSON to clipboard", Toast.LENGTH_SHORT).show()
-                                        },
-                                        onTest = {
-                                            diagnosticUrl = "https://${plugin.baseUrl}"
-                                            activeTopTab = 2
-                                        },
-                                        onDelete = { pluginToDelete = plugin }
-                                    )
-                                }
-                            }
-
-                            // Section: Built-in Site Engines
-                            item {
-                                Text(
-                                    "Built-in Site Engines (${builtInPlugins.size})",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(top = 12.dp)
-                                )
-                            }
-
-                            items(builtInPlugins, key = { it.id }) { plugin ->
-                                PluginCardItem(
-                                    plugin = plugin,
-                                    isBuiltIn = true,
-                                    health = healthResults[plugin.id],
-                                    onToggle = { enabled ->
-                                        coroutineScope.launch { pluginManager.togglePlugin(plugin.id, enabled) }
-                                    },
-                                    onEdit = {
-                                        // A personal copy is only written on Save; cancelling must not
-                                        // freeze the site at this version (copies skip remote updates).
-                                        studioConfigToEdit = plugin
-                                        studioIsNew = false
-                                        showStudioDialog = true
-                                    },
-                                    onDuplicate = {
-                                        coroutineScope.launch {
-                                            pluginManager.duplicatePlugin(plugin.id)
-                                                .onSuccess { Toast.makeText(context, "Cloned '${plugin.name}' to custom add-ons", Toast.LENGTH_SHORT).show() }
-                                                .onFailure { errorMessage = it.message }
-                                        }
-                                    },
-                                    onExport = {
-                                        pendingExportPlugin = plugin
-                                        exportLauncher.launch("${plugin.id}.json")
-                                    },
-                                    onCopyJson = {
-                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        clipboard.setPrimaryClip(ClipData.newPlainText("Plugin JSON", pluginManager.exportPluginJson(plugin)))
-                                        Toast.makeText(context, "Copied JSON to clipboard", Toast.LENGTH_SHORT).show()
-                                    },
-                                    onTest = {
-                                        diagnosticUrl = "https://${plugin.baseUrl}"
-                                        activeTopTab = 2
-                                    },
-                                    onDelete = {
-                                        // Restores original if modified
-                                        coroutineScope.launch {
-                                            pluginManager.deletePlugin(plugin.id)
-                                            Toast.makeText(context, "Restored original ${plugin.name}", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Tab 1: Catalog & Presets Gallery
-                1 -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        item {
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)),
-                                shape = RoundedCornerShape(16.dp)
-                            ) {
-                                Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.AutoStories, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
-                                        Text("Curated Site Add-ons Gallery", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                                        Text(
-                                            "Pre-configured, battle-tested scrapers for top novel platforms. Tap 'Install / Customize' to customize any site in the Visual Studio.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        items(catalogPresets, key = { it.id }) { preset ->
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(preset.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                        SuggestionChip(
-                                            onClick = { },
-                                            label = { Text(preset.baseUrl, fontSize = 13.sp) }
-                                        )
-                                    }
-
-                                    if (preset.description.isNotBlank()) {
-                                        Text(preset.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-
-                                    // Tags & features
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                                        if (preset.tocPaginationMode == "query") {
-                                            AssistChip(onClick = {}, label = { Text("Paginated TOC", fontSize = 13.sp) })
-                                        }
-                                        if (preset.junkSelectors.isNotEmpty()) {
-                                            AssistChip(onClick = {}, label = { Text("Ad Filtering", fontSize = 13.sp) })
-                                        }
-                                        if (preset.customTocJs != null) {
-                                            AssistChip(onClick = {}, label = { Text("API Engine", fontSize = 13.sp) })
-                                        }
-                                    }
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 8.dp),
-                                        horizontalArrangement = Arrangement.End,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                studioConfigToEdit = preset.copy(
-                                                    id = "${preset.id}_custom",
-                                                    name = "${preset.name} (Custom)",
-                                                    isBuiltIn = false
-                                                )
-                                                studioIsNew = true
-                                                showStudioDialog = true
-                                            }
-                                        ) {
-                                            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Customize in Studio")
-                                        }
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Button(
-                                            onClick = {
-                                                coroutineScope.launch {
-                                                    if (plugins.any { it.id == preset.id }) {
-                                                        // Saving over a built-in would pin this older copy
-                                                        // and block its updates.
-                                                        Toast.makeText(context, "${preset.name} is already installed", Toast.LENGTH_SHORT).show()
-                                                        return@launch
-                                                    }
-                                                    val saved = pluginManager.savePluginConfig(preset.copy(isBuiltIn = false))
-                                                    Toast.makeText(
-                                                        context,
-                                                        if (saved.isSuccess) "Installed ${preset.name} Add-on!" else "Couldn't install ${preset.name}",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
-                                                }
-                                            }
-                                        ) {
-                                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Install")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Tab 2: Diagnostic Lab
-                2 -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        SourceHealthCard(
-                            results = plugins.filter { it.isEnabled }.mapNotNull { p -> healthResults[p.id]?.let { p to it } },
-                            progress = healthProgress,
-                            onCheckAll = {
-                                healthJob?.cancel()
-                                healthJob = coroutineScope.launch {
-                                    val urls = libraryUrls()
-                                    val targets = plugins.filter { it.isEnabled }
-                                    targets.forEachIndexed { i, plugin ->
-                                        healthProgress = "Checking ${plugin.name} (${i + 1}/${targets.size})…"
-                                        val r = healthChecker.check(plugin, urls)
-                                        healthResults = healthResults + (plugin.id to r)
-                                    }
-                                    healthProgress = null
-                                }
-                            },
-                            onCancel = {
-                                healthJob?.cancel()
-                                healthProgress = null
-                            }
-                        )
-
-                        Text("Site Connection Diagnostics", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Validate any novel URL against all installed add-ons and scrapers. Tests metadata parsing, TOC link extraction, and first chapter scraping without saving to library.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        OutlinedTextField(
-                            value = diagnosticUrl,
-                            onValueChange = { diagnosticUrl = it },
-                            label = { Text("Novel or Chapter URL") },
-                            placeholder = { Text("https://royalroad.com/fiction/12345/...") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Button(
-                                onClick = {
-                                    val url = diagnosticUrl.trim()
-                                    if (url.isBlank()) return@Button
-                                    isRunningDiagnostic = true
-                                    diagnosticOutput = "=== STARTING SITE DIAGNOSTIC ===\nTarget URL: $url\n"
-
-                                    diagnosticJob?.cancel()
-                                    diagnosticJob = coroutineScope.launch(Dispatchers.IO) {
-                                        var testWebView: WebView? = null
-                                        try {
-                                            withTimeout(180_000L) {
-                                                val scraper = SourceManager.getSourceForUrl(url, pluginManager)
-                                                withContext(Dispatchers.Main) {
-                                                    diagnosticOutput += "\n[STEP 1] Source Match: ${scraper.sourceName}\n"
-                                                    diagnosticOutput += "\n[STEP 2] Scraping Metadata...\n"
-                                                    testWebView = WebViewFactory.create(context)
-                                                }
-
-                                                val book = scraper.scrapeBookInfo(testWebView!!, url)
-                                                withContext(Dispatchers.Main) {
-                                                    diagnosticOutput += "  • Title: ${book.title}\n  • Author: ${book.author}\n  • Cover: ${book.coverUrl ?: "none"}\n"
-                                                    diagnosticOutput += "\n[STEP 3] Scraping Table of Contents (Chapter List)...\n"
-                                                }
-
-                                                val chapterUrls = scraper.scrapeChapterList(testWebView!!, url)
-                                                withContext(Dispatchers.Main) {
-                                                    diagnosticOutput += "  • Total Chapters Found: ${chapterUrls.size}\n"
-                                                    if (chapterUrls.isNotEmpty()) {
-                                                        diagnosticOutput += "  • First 3 Chapters:\n"
-                                                        chapterUrls.take(3).forEachIndexed { i, u -> diagnosticOutput += "    [${i+1}] $u\n" }
-                                                    }
-                                                }
-
-                                                if (chapterUrls.isNotEmpty()) {
-                                                    val firstCh = chapterUrls.first()
-                                                    withContext(Dispatchers.Main) {
-                                                        diagnosticOutput += "\n[STEP 4] Scraping Chapter Content ($firstCh)...\n"
-                                                    }
-                                                    val content = scraper.scrapeChapterContent(testWebView!!, firstCh) { false }
-                                                    withContext(Dispatchers.Main) {
-                                                        diagnosticOutput += "  • Chapter Title: ${content.first}\n"
-                                                        diagnosticOutput += "  • Text Length: ${content.second.length} characters\n"
-                                                        diagnosticOutput += "  • Snippet Preview:\n------------------------------------\n${content.second.take(300)}\n------------------------------------\n"
-                                                        diagnosticOutput += "\n=== DIAGNOSTIC FINISHED SUCCESSFULLY ==="
-                                                    }
-                                                }
-                                            }
-                                        } catch (e: Exception) {
-                                            withContext(Dispatchers.Main) {
-                                                diagnosticOutput += "\n[DIAGNOSTIC ERROR] ${e::class.simpleName}: ${e.message}\n"
-                                            }
-                                        } finally {
-                                            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
-                                                try {
-                                                    testWebView?.stopLoading()
-                                                    testWebView?.destroy()
-                                                } catch (e: Exception) { android.util.Log.w("PluginManagementScreen", "PluginManagementScreen error", e) }
-                                                isRunningDiagnostic = false
-                                            }
-                                        }
-                                    }
-                                },
-                                enabled = !isRunningDiagnostic && diagnosticUrl.isNotBlank()
-                            ) {
-                                if (isRunningDiagnostic) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Testing...")
-                                } else {
-                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Run Diagnostic")
-                                }
-                            }
-
-                            if (isRunningDiagnostic) {
-                                OutlinedButton(onClick = {
-                                    diagnosticJob?.cancel()
-                                    isRunningDiagnostic = false
-                                    diagnosticOutput += "\n[Cancelled by user]\n"
-                                }) { Text("Cancel") }
-                            } else if (diagnosticOutput.isNotBlank()) {
-                                TextButton(onClick = { diagnosticOutput = "" }) { Text("Clear Output") }
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                                .padding(12.dp)
-                        ) {
-                            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                                SelectionContainer {
-                                    Text(
-                                        text = if (diagnosticOutput.isBlank()) "Enter a novel URL and tap 'Run Diagnostic'..." else diagnosticOutput,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 13.sp,
-                                        lineHeight = 16.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                1 -> SiteCatalog(state)
+                2 -> SiteDiagnostics(state, plugins)
             }
         }
     }
 
-    if (showLimitsDialog) {
-        com.example.ui.components.DownloadLimitsDialog(pluginManager) { showLimitsDialog = false }
+    SiteDialogs(state, onImportFile = { filePicker.launch(arrayOf("application/json", "text/plain")) })
+}
+
+/** Everything the Sites page remembers, and the longer-running things it can do. */
+@Stable
+private class SitesScreenState(
+    val pluginManager: PluginManager,
+    val context: Context,
+    val coroutineScope: CoroutineScope,
+    val libraryUrls: suspend () -> List<String>
+) {
+    var activeTopTab by mutableIntStateOf(0) // 0 = Installed, 1 = Catalog & Presets, 2 = Diagnostic Lab
+    var searchQuery by mutableStateOf("")
+    var errorMessage by mutableStateOf<String?>(null)
+    var isUpdatingRemote by mutableStateOf(false)
+    var pluginToDelete by mutableStateOf<PluginConfig?>(null)
+    val catalogPresets = pluginManager.getBuiltInCatalog()
+
+    // Open dialogs
+    var showLimitsDialog by mutableStateOf(false)
+    var showTemplatePickerDialog by mutableStateOf(false)
+    var showPasteJsonDialog by mutableStateOf(false)
+    var pasteJsonText by mutableStateOf("")
+    var showInspectorDialog by mutableStateOf(false)
+    var inspectorInitialUrl by mutableStateOf("")
+    var showStudioDialog by mutableStateOf(false)
+    var studioConfigToEdit by mutableStateOf<PluginConfig?>(null)
+    var studioIsNew by mutableStateOf(false)
+
+    // Checks
+    private val healthChecker = SourceHealthChecker(context.applicationContext, pluginManager)
+    var healthResults by mutableStateOf(healthChecker.lastResults())
+    var healthProgress by mutableStateOf<String?>(null)
+    var healthJob: Job? = null
+    var diagnosticUrl by mutableStateOf("")
+    var isRunningDiagnostic by mutableStateOf(false)
+    var diagnosticOutput by mutableStateOf("")
+    var diagnosticJob: Job? = null
+
+    /** A personal copy of a built-in site is only written on Save, so cancelling never freezes it at this version. */
+    fun openStudio(config: PluginConfig, isNew: Boolean) {
+        studioConfigToEdit = config
+        studioIsNew = isNew
+        showStudioDialog = true
     }
 
-    // Modal: Template Picker Dialog
-    if (showTemplatePickerDialog) {
-        AlertDialog(
-            onDismissRequest = { showTemplatePickerDialog = false },
-            title = { Text("Create New Site Add-on", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Select a template to configure your add-on:", style = MaterialTheme.typography.bodySmall)
+    fun restoreOriginal(plugin: PluginConfig) {
+        coroutineScope.launch {
+            pluginManager.deletePlugin(plugin.id)
+            Toast.makeText(context, "Restored original ${plugin.name}", Toast.LENGTH_SHORT).show()
+        }
+    }
 
-                    ListItem(
-                        headlineContent = { Text("Standard Novel Site", fontWeight = FontWeight.Bold) },
-                        supportingContent = { Text("For single-page TOC sites with standard CSS selectors") },
-                        leadingContent = { Icon(Icons.Default.MenuBook, contentDescription = null) },
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                        trailingContent = {
-                            Button(onClick = {
-                                showTemplatePickerDialog = false
-                                studioConfigToEdit = pluginManager.createDefaultPlugin("standard")
-                                studioIsNew = true
-                                showStudioDialog = true
-                            }) { Text("Use") }
-                        }
-                    )
+    fun updateFromRemote() {
+        isUpdatingRemote = true
+        coroutineScope.launch {
+            pluginManager.updateFromRemote()
+                .onSuccess { summary ->
+                    val msg = when {
+                        summary.updated.isNotEmpty() -> "Updated: ${summary.updated.joinToString()}"
+                        summary.failed.isNotEmpty() -> "Some add-ons failed: ${summary.failed.joinToString()}"
+                        else -> "All site add-ons are up to date"
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+                .onFailure { errorMessage = "Update check failed: ${it.message}" }
+            isUpdatingRemote = false
+        }
+    }
 
-                    ListItem(
-                        headlineContent = { Text("Paginated Table of Contents", fontWeight = FontWeight.Bold) },
-                        supportingContent = { Text("For novel sites with multi-page chapter lists (?page=1, 2, ...)") },
-                        leadingContent = { Icon(Icons.Default.FilterList, contentDescription = null) },
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                        trailingContent = {
-                            Button(onClick = {
-                                showTemplatePickerDialog = false
-                                studioConfigToEdit = pluginManager.createDefaultPlugin("paginated")
-                                studioIsNew = true
-                                showStudioDialog = true
-                            }) { Text("Use") }
-                        }
-                    )
+    fun checkAllSites() {
+        healthJob?.cancel()
+        healthJob = coroutineScope.launch {
+            val urls = libraryUrls()
+            val targets = pluginManager.plugins.value.filter { it.isEnabled }
+            targets.forEachIndexed { i, plugin ->
+                healthProgress = "Checking ${plugin.name} (${i + 1}/${targets.size})…"
+                val r = healthChecker.check(plugin, urls)
+                healthResults = healthResults + (plugin.id to r)
+            }
+            healthProgress = null
+        }
+    }
 
-                    ListItem(
-                        headlineContent = { Text("Single-Page App / JS Heavy", fontWeight = FontWeight.Bold) },
-                        supportingContent = { Text("For client-rendered sites requiring content readiness probes") },
-                        leadingContent = { Icon(Icons.Default.Javascript, contentDescription = null) },
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                        trailingContent = {
-                            Button(onClick = {
-                                showTemplatePickerDialog = false
-                                studioConfigToEdit = pluginManager.createDefaultPlugin("spa")
-                                studioIsNew = true
-                                showStudioDialog = true
-                            }) { Text("Use") }
-                        }
-                    )
+    fun runDiagnostic() {
+        val url = diagnosticUrl.trim()
+        if (url.isBlank()) return
+        isRunningDiagnostic = true
+        diagnosticOutput = "=== STARTING SITE DIAGNOSTIC ===\nTarget URL: $url\n"
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        OutlinedButton(onClick = {
-                            showTemplatePickerDialog = false
-                            filePicker.launch(arrayOf("application/json", "text/plain"))
-                        }) {
-                            Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Import File")
+        diagnosticJob?.cancel()
+        diagnosticJob = coroutineScope.launch(Dispatchers.IO) {
+            var testWebView: WebView? = null
+            try {
+                withTimeout(180_000L) {
+                    val scraper = SourceManager.getSourceForUrl(url, pluginManager)
+                    withContext(Dispatchers.Main) {
+                        diagnosticOutput += "\n[STEP 1] Source Match: ${scraper.sourceName}\n"
+                        diagnosticOutput += "\n[STEP 2] Scraping Metadata...\n"
+                        testWebView = WebViewFactory.create(context)
+                    }
+
+                    val book = scraper.scrapeBookInfo(testWebView!!, url)
+                    withContext(Dispatchers.Main) {
+                        diagnosticOutput += "  • Title: ${book.title}\n  • Author: ${book.author}\n  • Cover: ${book.coverUrl ?: "none"}\n"
+                        diagnosticOutput += "\n[STEP 3] Scraping Table of Contents (Chapter List)...\n"
+                    }
+
+                    val chapterUrls = scraper.scrapeChapterList(testWebView!!, url)
+                    withContext(Dispatchers.Main) {
+                        diagnosticOutput += "  • Total Chapters Found: ${chapterUrls.size}\n"
+                        if (chapterUrls.isNotEmpty()) {
+                            diagnosticOutput += "  • First 3 Chapters:\n"
+                            chapterUrls.take(3).forEachIndexed { i, u -> diagnosticOutput += "    [${i+1}] $u\n" }
                         }
-                        OutlinedButton(onClick = {
-                            showTemplatePickerDialog = false
-                            pasteJsonText = ""
-                            showPasteJsonDialog = true
-                        }) {
-                            Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Paste JSON")
+                    }
+
+                    if (chapterUrls.isNotEmpty()) {
+                        val firstCh = chapterUrls.first()
+                        withContext(Dispatchers.Main) {
+                            diagnosticOutput += "\n[STEP 4] Scraping Chapter Content ($firstCh)...\n"
+                        }
+                        val content = scraper.scrapeChapterContent(testWebView!!, firstCh) { false }
+                        withContext(Dispatchers.Main) {
+                            diagnosticOutput += "  • Chapter Title: ${content.first}\n"
+                            diagnosticOutput += "  • Text Length: ${content.second.length} characters\n"
+                            diagnosticOutput += "  • Snippet Preview:\n------------------------------------\n${content.second.take(300)}\n------------------------------------\n"
+                            diagnosticOutput += "\n=== DIAGNOSTIC FINISHED SUCCESSFULLY ==="
                         }
                     }
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showTemplatePickerDialog = false }) { Text("Cancel") }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    diagnosticOutput += "\n[DIAGNOSTIC ERROR] ${e::class.simpleName}: ${e.message}\n"
+                }
+            } finally {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                    try {
+                        testWebView?.stopLoading()
+                        testWebView?.destroy()
+                    } catch (e: Exception) { android.util.Log.w("PluginManagementScreen", "PluginManagementScreen error", e) }
+                    isRunningDiagnostic = false
+                }
             }
-        )
+        }
     }
+}
 
-    // Modal: Paste JSON Dialog
-    if (showPasteJsonDialog) {
-        AlertDialog(
-            onDismissRequest = { showPasteJsonDialog = false },
-            title = { Text("Paste Add-on JSON") },
-            text = {
-                OutlinedTextField(
-                    value = pasteJsonText,
-                    onValueChange = { pasteJsonText = it },
-                    label = { Text("JSON String") },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(200.dp),
-                    textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SitesTopBar(state: SitesScreenState, onBack: () -> Unit) = with(state) {
+    TopAppBar(
+        title = {
+            Text(
+                if (activeTopTab == 2) "Site Diagnostics" else "Sites & Add-ons",
+                maxLines = 1,
+                overflow = TextDefaults.OVERFLOW
+            )
+        },
+        navigationIcon = {
+            IconButton(onClick = onBack, modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+        },
+        actions = {
+            if (isUpdatingRemote) {
+                CircularProgressIndicator(
+                    modifier = Modifier.padding(horizontal = 12.dp).size(20.dp),
+                    strokeWidth = 2.dp
                 )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    coroutineScope.launch {
-                        pluginManager.savePlugin(pasteJsonText)
-                            .onSuccess {
-                                showPasteJsonDialog = false
-                                Toast.makeText(context, "Installed '${it.name}' add-on", Toast.LENGTH_SHORT).show()
-                            }
-                            .onFailure { errorMessage = it.message }
+            }
+            if (activeTopTab != 2) {
+                TextButton(
+                    onClick = { showTemplatePickerDialog = true },
+                    modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Add site")
+                }
+            }
+            SitesMenu(state)
+        }
+    )
+}
+
+@Composable
+private fun SitesMenu(state: SitesScreenState) = with(state) {
+    var showTopMoreMenu by remember { mutableStateOf(false) }
+    Box {
+        IconButton(
+            onClick = { showTopMoreMenu = true },
+            modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)
+        ) {
+            Icon(Icons.Default.MoreVert, contentDescription = "More site options")
+        }
+        DropdownMenu(
+            expanded = showTopMoreMenu,
+            onDismissRequest = { showTopMoreMenu = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text("Update site add-ons") },
+                leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) },
+                enabled = !isUpdatingRemote,
+                onClick = {
+                    showTopMoreMenu = false
+                    updateFromRemote()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Download speed limits") },
+                leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null) },
+                onClick = {
+                    showTopMoreMenu = false
+                    showLimitsDialog = true
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Site diagnostics") },
+                leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
+                onClick = {
+                    showTopMoreMenu = false
+                    activeTopTab = 2
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Inspect web page") },
+                leadingIcon = { Icon(Icons.Default.TravelExplore, contentDescription = null) },
+                onClick = {
+                    showTopMoreMenu = false
+                    inspectorInitialUrl = ""
+                    showInspectorDialog = true
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ErrorBanner(state: SitesScreenState) = with(state) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Default.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                errorMessage ?: "",
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = { errorMessage = null }) {
+                Icon(Icons.Default.Close, contentDescription = "Dismiss")
+            }
+        }
+    }
+}
+
+@Composable
+private fun InstalledSites(state: SitesScreenState, plugins: List<PluginConfig>, onExport: (PluginConfig) -> Unit) = with(state) {
+    val shown = remember(plugins, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) plugins
+        else plugins.filter { p ->
+            (listOf(p.name, p.id, p.baseUrl) + p.extraHosts).any { it.lowercase().contains(q) }
+        }
+    }
+    val (builtIn, custom) = shown.partition { it.isBuiltIn }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            placeholder = { Text("Search installed sites by name or domain...") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Default.Clear, contentDescription = "Clear")
                     }
-                }) { Text("Install") }
+                }
             },
-            dismissButton = {
-                TextButton(onClick = { showPasteJsonDialog = false }) { Text("Cancel") }
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp)
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (shown.isEmpty()) {
+                item {
+                    Text(
+                        "No installed site matches \"${searchQuery.trim()}\".",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 24.dp)
+                    )
+                }
+            }
+            // Your own sites only take up space once you have some.
+            if (custom.isNotEmpty()) {
+                item { SectionTitle("My sites (${custom.size})") }
+                items(custom, key = { it.id }) { SiteCard(state, it, onExport) }
+            }
+            if (builtIn.isNotEmpty()) {
+                item { SectionTitle("Built-in sites (${builtIn.size})") }
+                items(builtIn, key = { it.id }) { SiteCard(state, it, onExport) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) = Text(
+    text,
+    style = MaterialTheme.typography.titleMedium,
+    fontWeight = FontWeight.Bold,
+    color = MaterialTheme.colorScheme.primary,
+    modifier = Modifier.padding(top = 4.dp)
+)
+
+@Composable
+private fun SiteCard(state: SitesScreenState, plugin: PluginConfig, onExport: (PluginConfig) -> Unit) = with(state) {
+    PluginCardItem(
+        plugin = plugin,
+        isBuiltIn = plugin.isBuiltIn,
+        health = healthResults[plugin.id],
+        onToggle = { enabled ->
+            coroutineScope.launch { pluginManager.togglePlugin(plugin.id, enabled) }
+        },
+        onEdit = {
+            openStudio(plugin, isNew = false)
+        },
+        onDuplicate = {
+            coroutineScope.launch {
+                pluginManager.duplicatePlugin(plugin.id)
+                    .onSuccess {
+                        Toast.makeText(context, if (plugin.isBuiltIn) "Cloned '${plugin.name}' to custom add-ons" else "Duplicated '${plugin.name}'", Toast.LENGTH_SHORT).show()
+                    }
+                    .onFailure { errorMessage = it.message }
+            }
+        },
+        onExport = {
+            onExport(plugin)
+        },
+        onCopyJson = {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Plugin JSON", pluginManager.exportPluginJson(plugin)))
+            Toast.makeText(context, "Copied JSON to clipboard", Toast.LENGTH_SHORT).show()
+        },
+        onTest = {
+            diagnosticUrl = "https://${plugin.baseUrl}"
+            activeTopTab = 2
+        },
+        onDelete = {
+            if (plugin.isBuiltIn) restoreOriginal(plugin) else pluginToDelete = plugin
+        }
+    )
+}
+
+@Composable
+private fun SiteCatalog(state: SitesScreenState) = with(state) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.AutoStories, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text("Curated Site Add-ons Gallery", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Pre-configured, battle-tested scrapers for top novel platforms. Tap 'Install / Customize' to customize any site in the Visual Studio.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+        }
+
+        items(catalogPresets, key = { it.id }) { preset ->
+            CatalogCard(state, preset)
+        }
+    }
+}
+
+@Composable
+private fun CatalogCard(state: SitesScreenState, preset: PluginConfig) = with(state) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(preset.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                SuggestionChip(
+                    onClick = { },
+                    label = { Text(preset.baseUrl, fontSize = 14.sp) }
+                )
+            }
+
+            if (preset.description.isNotBlank()) {
+                Text(preset.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            // Tags & features
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+                if (preset.tocPaginationMode == "query") {
+                    AssistChip(onClick = {}, label = { Text("Paginated TOC", fontSize = 14.sp) })
+                }
+                if (preset.junkSelectors.isNotEmpty()) {
+                    AssistChip(onClick = {}, label = { Text("Ad Filtering", fontSize = 14.sp) })
+                }
+                if (preset.customTocJs != null) {
+                    AssistChip(onClick = {}, label = { Text("API Engine", fontSize = 14.sp) })
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        openStudio(preset.copy(
+                            id = "${preset.id}_custom",
+                            name = "${preset.name} (Custom)",
+                            isBuiltIn = false
+                        ), isNew = true)
+                    }
+                ) {
+                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Customize in Studio")
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        coroutineScope.launch {
+                            if (pluginManager.plugins.value.any { it.id == preset.id }) {
+                                // Saving over a built-in would pin this older copy
+                                // and block its updates.
+                                Toast.makeText(context, "${preset.name} is already installed", Toast.LENGTH_SHORT).show()
+                                return@launch
+                            }
+                            val saved = pluginManager.savePluginConfig(preset.copy(isBuiltIn = false))
+                            Toast.makeText(
+                                context,
+                                if (saved.isSuccess) "Installed ${preset.name} Add-on!" else "Couldn't install ${preset.name}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Install")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SiteDiagnostics(state: SitesScreenState, plugins: List<PluginConfig>) = with(state) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        SourceHealthCard(
+            results = plugins.filter { it.isEnabled }.mapNotNull { p -> healthResults[p.id]?.let { p to it } },
+            progress = healthProgress,
+            onCheckAll = {
+                checkAllSites()
+            },
+            onCancel = {
+                healthJob?.cancel()
+                healthProgress = null
             }
         )
+
+        Text("Site Connection Diagnostics", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Validate any novel URL against all installed add-ons and scrapers. Tests metadata parsing, TOC link extraction, and first chapter scraping without saving to library.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        OutlinedTextField(
+            value = diagnosticUrl,
+            onValueChange = { diagnosticUrl = it },
+            label = { Text("Novel or Chapter URL") },
+            placeholder = { Text("https://royalroad.com/fiction/12345/...") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = { runDiagnostic() },
+                enabled = !isRunningDiagnostic && diagnosticUrl.isNotBlank()
+            ) {
+                if (isRunningDiagnostic) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Testing...")
+                } else {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Run Diagnostic")
+                }
+            }
+
+            if (isRunningDiagnostic) {
+                OutlinedButton(onClick = {
+                    diagnosticJob?.cancel()
+                    isRunningDiagnostic = false
+                    diagnosticOutput += "\n[Cancelled by user]\n"
+                }) { Text("Cancel") }
+            } else if (diagnosticOutput.isNotBlank()) {
+                TextButton(onClick = { diagnosticOutput = "" }) { Text("Clear Output") }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                .padding(12.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                SelectionContainer {
+                    Text(
+                        text = if (diagnosticOutput.isBlank()) "Enter a novel URL and tap 'Run Diagnostic'..." else diagnosticOutput,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
+}
+
+@Composable
+private fun SiteDialogs(state: SitesScreenState, onImportFile: () -> Unit) = with(state) {
+    if (showLimitsDialog) com.example.ui.components.DownloadLimitsDialog(pluginManager) { showLimitsDialog = false }
+    if (showTemplatePickerDialog) TemplatePicker(state, onImportFile)
+    if (showPasteJsonDialog) PasteJsonDialog(state)
 
     // Modal: Plugin Studio Dialog (Interactive Form + JSON Editor + Live Tester)
     if (showStudioDialog && studioConfigToEdit != null) {
@@ -906,9 +753,7 @@ fun PluginManagementScreen(
             onDismiss = { showInspectorDialog = false },
             onCreatePluginFromInspector = { prefilled ->
                 showInspectorDialog = false
-                studioConfigToEdit = prefilled
-                studioIsNew = true
-                showStudioDialog = true
+                openStudio(prefilled, isNew = true)
             }
         )
     }
@@ -939,6 +784,104 @@ fun PluginManagementScreen(
             }
         )
     }
+}
+
+@Composable
+private fun TemplatePicker(state: SitesScreenState, onImportFile: () -> Unit) = with(state) {
+    AlertDialog(
+        onDismissRequest = { showTemplatePickerDialog = false },
+        title = { Text("Create New Site Add-on", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Select a template to configure your add-on:", style = MaterialTheme.typography.bodySmall)
+
+                TemplateChoice("Standard Novel Site", "For single-page TOC sites with standard CSS selectors", Icons.Default.MenuBook) {
+                    showTemplatePickerDialog = false
+                    openStudio(pluginManager.createDefaultPlugin("standard"), isNew = true)
+                }
+                TemplateChoice("Paginated Table of Contents", "For novel sites with multi-page chapter lists (?page=1, 2, ...)", Icons.Default.FilterList) {
+                    showTemplatePickerDialog = false
+                    openStudio(pluginManager.createDefaultPlugin("paginated"), isNew = true)
+                }
+                TemplateChoice("Single-Page App / JS Heavy", "For client-rendered sites requiring content readiness probes", Icons.Default.Javascript) {
+                    showTemplatePickerDialog = false
+                    openStudio(pluginManager.createDefaultPlugin("spa"), isNew = true)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    OutlinedButton(onClick = {
+                        showTemplatePickerDialog = false
+                        onImportFile()
+                    }) {
+                        Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Import File")
+                    }
+                    OutlinedButton(onClick = {
+                        showTemplatePickerDialog = false
+                        pasteJsonText = ""
+                        showPasteJsonDialog = true
+                    }) {
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Paste JSON")
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = { showTemplatePickerDialog = false }) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun TemplateChoice(title: String, description: String, icon: ImageVector, onUse: () -> Unit) = ListItem(
+    headlineContent = { Text(title, fontWeight = FontWeight.Bold) },
+    supportingContent = { Text(description) },
+    leadingContent = { Icon(icon, contentDescription = null) },
+    modifier = Modifier
+        .clip(RoundedCornerShape(10.dp))
+        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+    trailingContent = { Button(onClick = onUse) { Text("Use") } }
+)
+
+@Composable
+private fun PasteJsonDialog(state: SitesScreenState) = with(state) {
+    AlertDialog(
+        onDismissRequest = { showPasteJsonDialog = false },
+        title = { Text("Paste Add-on JSON") },
+        text = {
+            OutlinedTextField(
+                value = pasteJsonText,
+                onValueChange = { pasteJsonText = it },
+                label = { Text("JSON String") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(200.dp),
+                textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+            )
+        },
+        confirmButton = {
+            Button(onClick = {
+                coroutineScope.launch {
+                    pluginManager.savePlugin(pasteJsonText)
+                        .onSuccess {
+                            showPasteJsonDialog = false
+                            Toast.makeText(context, "Installed '${it.name}' add-on", Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { errorMessage = it.message }
+                }
+            }) { Text("Install") }
+        },
+        dismissButton = {
+            TextButton(onClick = { showPasteJsonDialog = false }) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable
@@ -979,7 +922,7 @@ private fun PluginCardItem(
                     Text(
                         plugin.baseUrl + if (plugin.extraHosts.isNotEmpty()) " (+${plugin.extraHosts.size})" else "",
                         style = MaterialTheme.typography.bodySmall,
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -997,7 +940,7 @@ private fun PluginCardItem(
                 Text(
                     plugin.description,
                     style = MaterialTheme.typography.bodySmall,
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -1015,7 +958,7 @@ private fun PluginCardItem(
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Test site", fontSize = 13.sp)
+                    Text("Test site", fontSize = 14.sp)
                 }
 
                 Box {
@@ -1023,7 +966,7 @@ private fun PluginCardItem(
                         onClick = { showMoreMenu = true },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
-                        Text("Options", fontSize = 13.sp)
+                        Text("Options", fontSize = 14.sp)
                         Spacer(modifier = Modifier.width(2.dp))
                         Icon(Icons.Default.MoreVert, contentDescription = "Site options", modifier = Modifier.size(18.dp))
                     }

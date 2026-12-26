@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -89,7 +88,7 @@ fun SubdivisionModeDialog(
                                 FilterChip(
                                     selected = selectedBatchSize == size,
                                     onClick = { selectedBatchSize = size },
-                                    label = { Text("$size chapters", fontSize = 13.sp) }
+                                    label = { Text("$size chapters", fontSize = 14.sp) }
                                 )
                             }
                         }
@@ -122,7 +121,7 @@ fun SubdivisionModeDialog(
                         ) {
                             Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Configure Volume Ranges", fontSize = 13.sp)
+                            Text("Configure Volume Ranges", fontSize = 14.sp)
                         }
                     }
                 }

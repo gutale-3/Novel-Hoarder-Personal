@@ -470,7 +470,7 @@ class MainActivity : ComponentActivity() {
                                 PluginManagementScreen(
                                     pluginManager = viewModel.pluginManager,
                                     onBack = { navController.popBackStack() },
-                                    libraryUrls = { viewModel.repository.getAllBooks().map { it.url } }
+                                    libraryUrls = { viewModel.novels.libraryUrls() }
                                 )
                             }
 

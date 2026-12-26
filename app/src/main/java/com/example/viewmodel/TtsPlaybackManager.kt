@@ -6,6 +6,7 @@
  */
 package com.example.viewmodel
 
+import android.util.Log
 import android.app.AlarmManager
 import android.app.Application
 import android.app.Notification
@@ -458,7 +459,7 @@ class TtsPlaybackManager(
                     )
                     repository.insertBookmark(sleepBookmark)
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    Log.e("TtsPlaybackManager", "Couldn't save the sleep-timer bookmark", e)
                 }
             }
         }

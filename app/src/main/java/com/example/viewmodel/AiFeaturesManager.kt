@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.util.Log
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.repository.NovelRepository
@@ -83,7 +84,7 @@ class AiFeaturesManager(
                             )
                             repository.insertChapter(chapterEntity)
                         } catch (e: Exception) {
-                            e.printStackTrace()
+                            Log.e("AiFeaturesManager", "Couldn't download the next chapter $nextUrl", e)
                         }
                     }
                 } finally {
@@ -92,7 +93,7 @@ class AiFeaturesManager(
                     }
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.e("AiFeaturesManager", "Automatic download of the next chapters failed", e)
             }
         }
     }

@@ -1,13 +1,8 @@
 package com.example.background
 
-import android.app.NotificationChannel
+import android.util.Log
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
-import android.os.Build
-import android.webkit.WebView
-import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.data.local.AppDatabase
@@ -128,7 +123,7 @@ class ChapterUpdateWorker(
                     } catch (e: com.example.util.CloudflareException) {
                         checkError = "Blocked by Cloudflare — open the book once to pass the check"
                     } catch (e: Exception) {
-                        e.printStackTrace()
+                        Log.e("ChapterUpdateWorker", "Couldn't load the chapter list of ${book.title}", e)
                         checkError = e.message ?: "Could not load the chapter list"
                     } finally {
                         com.example.util.WebViewFactory.destroySafely(webView)
@@ -192,7 +187,7 @@ class ChapterUpdateWorker(
                     if (newCount > 0) found += Triple(book.id, book.title, stillNew.takeIf { it > 0 } ?: downloaded)
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.e("ChapterUpdateWorker", "Update check failed for ${book.title}", e)
             }
             delay(1000)
         }

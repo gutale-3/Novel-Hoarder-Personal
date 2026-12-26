@@ -1,9 +1,9 @@
 package com.example.util
 
+import android.util.Log
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.text.Layout
 import android.text.StaticLayout
@@ -302,7 +302,7 @@ object NovelCompiler {
 
             return true
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("NovelCompiler", "EPUB export failed", e)
             return false
         } finally {
             try {
@@ -403,7 +403,7 @@ object NovelCompiler {
                     drawDefaultCoverText(canvas, book, titlePaint, subtitlePaint, textPaint, margin, contentWidth, pageHeight)
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.e("NovelCompiler", "Couldn't draw the cover page; using the plain one", e)
                 drawDefaultCoverText(canvas, book, titlePaint, subtitlePaint, textPaint, margin, contentWidth, pageHeight)
             }
         } else {
@@ -501,7 +501,7 @@ object NovelCompiler {
             pdfDocument.writeTo(FileOutputStream(outputFile))
             return true
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("NovelCompiler", "PDF export failed", e)
             return false
         } finally {
             pdfDocument.close()

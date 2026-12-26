@@ -62,7 +62,7 @@ fun AutoArchiveSettingsDialog(
                             .fillMaxWidth()
                             .clickable {
                                 scope.launch {
-                                    viewModel.repository.updateBook(book.copy(autoArchiveHours = hours))
+                                    viewModel.novels.setAutoArchiveHours(book.id, hours)
                                     onDismiss()
                                     android.widget.Toast.makeText(context, "Auto-archive set to $label", android.widget.Toast.LENGTH_SHORT).show()
                                 }
@@ -405,406 +405,59 @@ fun ParagraphBookmarkActionDialog(
                     )
                     
                     // Action 1: Set Reading Position
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                            .clickable {
-                                scope.launch {
-                                    onScrollToParagraph(paragraphIndex)
-                                    viewModel.progress.saveReadingProgress(
-                                        bookId = bookId,
-                                        chapterId = currentChapterId,
-                                        paragraphIndex = paragraphIndex
-                                    )
-                                    onDismiss()
-                                }
-                            }
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ActionRow(
+                        icon = Icons.Default.MenuBook,
+                        title = "Start Reading from Here",
+                        description = "Scroll and resume reading visually from here",
+                        iconColor = MaterialTheme.colorScheme.secondary,
+                        textColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        background = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.MenuBook,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Start Reading from Here",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                        scope.launch {
+                            onScrollToParagraph(paragraphIndex)
+                            viewModel.progress.saveReadingProgress(
+                                bookId = bookId,
+                                chapterId = currentChapterId,
+                                paragraphIndex = paragraphIndex
                             )
-                            Text(
-                                text = "Scroll and resume reading visually from here",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
-                            )
+                            onDismiss()
                         }
                     }
 
                     // Action 2: Start Speech/TTS from Here
                     if (activeChapter != null && bookState != null) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                                .clickable {
-                                    viewModel.tts.speak(
-                                        text = activeChapter.content,
-                                        book = bookState,
-                                        chapter = activeChapter,
-                                        startFromParagraphIndex = paragraphIndex
-                                    )
-                                    onDismiss()
-                                }
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ActionRow(
+                            icon = Icons.Default.PlayCircle,
+                            title = "Read Aloud from Here (TTS)",
+                            description = "Start voice reader narrative from this paragraph",
+                            iconColor = MaterialTheme.colorScheme.tertiary,
+                            textColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            background = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(20.dp)
+                            viewModel.tts.speak(
+                                text = activeChapter.content,
+                                book = bookState,
+                                chapter = activeChapter,
+                                startFromParagraphIndex = paragraphIndex
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Read Aloud from Here (TTS)",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer
-                                )
-                                Text(
-                                    text = "Start voice reader narrative from this paragraph",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.7f)
-                                )
-                            }
+                            onDismiss()
                         }
                     }
 
                     // Action 3: Who Is This Again? (Offline Character & Term Tracker)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                            .clickable {
-                                onDismiss()
-                                onTrackTerm(candidateTerms.firstOrNull().orEmpty(), candidateTerms)
-                            }
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PersonSearch,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Who Is This? · Track Name or Term",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                Text(
-                                    text = "See first mention, peek scenes offline, or fix TTS pronunciation",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
-                                )
-                            }
-                        }
-                        if (candidateTerms.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                candidateTerms.take(6).forEach { term ->
-                                    AssistChip(
-                                        onClick = {
-                                            onDismiss()
-                                            onTrackTerm(term, candidateTerms)
-                                        },
-                                        label = { Text(term, fontSize = 13.sp, maxLines = 1) }
-                                    )
-                                }
-                            }
-                        }
+                    WhoIsThisAction(candidateTerms) { term ->
+                        onDismiss()
+                        onTrackTerm(term, candidateTerms)
                     }
                 }
 
                 Divider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                // Content Editing / Cleaning Section
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    var canUndo by remember { mutableStateOf(false) }
-                    var canRedo by remember { mutableStateOf(false) }
-
-                    LaunchedEffect(activeChapter?.id) {
-                        if (activeChapter != null) {
-                            canUndo = viewModel.repository.canUndoChapter(activeChapter.id)
-                            canRedo = viewModel.repository.canRedoChapter(activeChapter.id)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Content Editing & Truncation",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.error
-                        )
-
-                        // Inline Undo & Redo buttons
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (canUndo) {
-                                FilledTonalButton(
-                                    onClick = {
-                                        scope.launch {
-                                            if (activeChapter != null) {
-                                                val ok = viewModel.repository.undoChapterContent(activeChapter.id)
-                                                if (ok) {
-                                                    android.widget.Toast.makeText(context, "Undid last truncation!", android.widget.Toast.LENGTH_SHORT).show()
-                                                    onDismiss()
-                                                }
-                                            }
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Icon(Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Undo", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                            if (canRedo) {
-                                FilledTonalButton(
-                                    onClick = {
-                                        scope.launch {
-                                            if (activeChapter != null) {
-                                                val ok = viewModel.repository.redoChapterContent(activeChapter.id)
-                                                if (ok) {
-                                                    android.widget.Toast.makeText(context, "Redid truncation!", android.widget.Toast.LENGTH_SHORT).show()
-                                                    onDismiss()
-                                                }
-                                            }
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Icon(Icons.Default.Redo, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Redo", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-
-                    // Action 3A: Delete strictly after this line
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.15f), RoundedCornerShape(10.dp))
-                            .clickable {
-                                scope.launch {
-                                    if (activeChapter != null) {
-                                        val lines = activeChapter.content.split("\n")
-                                        val indexInLines = locateParagraphLine(lines, paragraphText, paragraphIndex)
-                                        if (indexInLines != -1) {
-                                            // Save snapshot into revision history before truncating
-                                            viewModel.repository.saveChapterHistorySnapshot(
-                                                chapterId = activeChapter.id,
-                                                bookId = bookId,
-                                                currentContent = activeChapter.content,
-                                                description = "Truncated after line: ${paragraphText.trim().take(30)}..."
-                                            )
-                                            val newContent = lines.subList(0, indexInLines + 1).joinToString("\n").trim()
-                                            viewModel.repository.updateChapterContent(activeChapter.id, newContent)
-                                            android.widget.Toast.makeText(context, "Truncated following lines. (Undo available)", android.widget.Toast.LENGTH_LONG).show()
-                                        }
-                                    }
-                                    onDismiss()
-                                }
-                            }
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ContentCut,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Delete After This Line",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                            Text(
-                                text = "Keep this line and delete all following lines (Snapshot saved, can be undone)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.7f)
-                            )
-                        }
-                    }
-
-                    // Action 3B: Delete from this line
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
-                            .clickable {
-                                scope.launch {
-                                    if (activeChapter != null) {
-                                        val lines = activeChapter.content.split("\n")
-                                        val indexInLines = locateParagraphLine(lines, paragraphText, paragraphIndex)
-                                        if (indexInLines != -1) {
-                                            // Save snapshot into revision history before truncating
-                                            viewModel.repository.saveChapterHistorySnapshot(
-                                                chapterId = activeChapter.id,
-                                                bookId = bookId,
-                                                currentContent = activeChapter.content,
-                                                description = "Deleted from line: ${paragraphText.trim().take(30)}..."
-                                            )
-                                            val newContent = lines.subList(0, indexInLines).joinToString("\n").trim()
-                                            viewModel.repository.updateChapterContent(activeChapter.id, newContent)
-                                            android.widget.Toast.makeText(context, "Deleted line & following. (Undo available)", android.widget.Toast.LENGTH_LONG).show()
-                                        }
-                                    }
-                                    onDismiss()
-                                }
-                            }
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteSweep,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Delete This Line and Everything After",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                            Text(
-                                text = "Delete this line and all following lines (Snapshot saved, can be undone)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.7f)
-                            )
-                        }
-                    }
-
-                    // Action 3C: delete every line shaped like this one (same text, numbers may differ)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
-                            .clickable { showDeleteLikeThis = true }
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(Icons.Default.PlaylistRemove, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Delete Lines Like This",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                            Text(
-                                "Removes this line and every line like it (numbers may differ) — only that line, " +
-                                    "the rest of the chapter stays. Shows how many first.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)
-                            )
-                        }
-                    }
-
-                    // Action 4: Truncate matching lines in ALL chapters
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
-                            .clickable {
-                                scope.launch {
-                                    val query = paragraphText.trim()
-                                    if (query.isNotEmpty()) {
-                                        val allChaps = viewModel.repository.getChapters(bookId)
-                                        var countUpdated = 0
-                                        for (chap in allChaps) {
-                                            val lines = chap.content.split("\n")
-                                            val matchIdx = lines.indexOfFirst { 
-                                                it.contains(query, ignoreCase = true) 
-                                            }
-                                            if (matchIdx != -1) {
-                                                // Save snapshot before truncation
-                                                viewModel.repository.saveChapterHistorySnapshot(
-                                                    chapterId = chap.id,
-                                                    bookId = bookId,
-                                                    currentContent = chap.content,
-                                                    description = "Bulk truncated matching: ${query.take(30)}..."
-                                                )
-                                                val newContent = lines.subList(0, matchIdx).joinToString("\n").trim()
-                                                viewModel.repository.updateChapterContent(chap.id, newContent)
-                                                countUpdated++
-                                            }
-                                        }
-                                        if (countUpdated > 0) {
-                                            android.widget.Toast.makeText(
-                                                context, 
-                                                "Cleaned and truncated $countUpdated chapters! (Revisions saved)", 
-                                                android.widget.Toast.LENGTH_LONG
-                                            ).show()
-                                        }
-                                    }
-                                    onDismiss()
-                                }
-                            }
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteForever,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Truncate All Chapters Matching This",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                            Text(
-                                text = "Scan all chapters, deleting from matching line to end. (Revisions saved for every chapter)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)
-                            )
-                        }
-                    }
-                }
+                TextEditingActions(
+                    bookId, activeChapter, paragraphIndex, paragraphText, viewModel, context,
+                    onDeleteLikeThis = { showDeleteLikeThis = true },
+                    onDismiss = onDismiss
+                )
 
                 Divider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -830,17 +483,7 @@ fun ParagraphBookmarkActionDialog(
             Button(
                 onClick = {
                     scope.launch {
-                        val bId = "${bookId}_${currentChapterId}_${paragraphIndex}"
-                        val newBookmark = BookmarkEntity(
-                            id = bId,
-                            bookId = bookId,
-                            chapterId = currentChapterId,
-                            paragraphIndex = paragraphIndex,
-                            text = paragraphText,
-                            note = bookmarkNoteText,
-                            timestamp = System.currentTimeMillis()
-                        )
-                        viewModel.repository.insertBookmark(newBookmark)
+                        viewModel.novels.saveBookmark(bookId, currentChapterId, paragraphIndex, paragraphText, bookmarkNoteText)
                         onDismiss()
                     }
                 },
@@ -855,8 +498,7 @@ fun ParagraphBookmarkActionDialog(
                     TextButton(
                         onClick = {
                             scope.launch {
-                                viewModel.repository.deleteBookmark(existingBookmark.id)
-                                viewModel.cloudSync.recordBookmarkRemoval(existingBookmark.id)
+                                viewModel.novels.deleteBookmark(existingBookmark.id)
                                 onDismiss()
                             }
                         },
@@ -873,26 +515,259 @@ fun ParagraphBookmarkActionDialog(
     )
 }
 
-/**
- * The line of [lines] that the tapped paragraph came from. Repeated lines ("***", "…") match
- * several places, so the copy nearest the paragraph's position wins instead of the first one.
- * -1 when the text isn't found as-is (e.g. a text-replacement rule changed what is shown).
- */
-internal fun locateParagraphLine(lines: List<String>, paragraphText: String, paragraphIndex: Int): Int {
-    val target = paragraphText.trim()
-    if (target.isEmpty()) return -1
-    var visible = -1
-    var best = -1
-    var bestDistance = Int.MAX_VALUE
-    lines.forEachIndexed { i, line ->
-        if (line.isBlank()) return@forEachIndexed
-        visible++
-        if (line.trim() == target) {
-            val d = kotlin.math.abs(visible - paragraphIndex)
-            if (d < bestDistance) { bestDistance = d; best = i }
+@Composable
+private fun WhoIsThisAction(candidateTerms: List<String>, onTrack: (String) -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .clickable {
+                onTrack(candidateTerms.firstOrNull().orEmpty())
+            }
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.PersonSearch,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Who Is This? · Track Name or Term",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Text(
+                    text = "See first mention, peek scenes offline, or fix TTS pronunciation",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                )
+            }
+        }
+        if (candidateTerms.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                candidateTerms.take(6).forEach { term ->
+                    AssistChip(
+                        onClick = {
+                            onTrack(term)
+                        },
+                        label = { Text(term, fontSize = 14.sp, maxLines = 1) }
+                    )
+                }
+            }
         }
     }
-    return best
+}
+
+@Composable
+private fun TextEditingActions(
+    bookId: String,
+    activeChapter: ChapterEntity?,
+    paragraphIndex: Int,
+    paragraphText: String,
+    viewModel: MainViewModel,
+    context: Context,
+    onDeleteLikeThis: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var confirmCutAll by remember { mutableStateOf(false) }
+    if (confirmCutAll) {
+        AlertDialog(
+            onDismissRequest = { confirmCutAll = false },
+            title = { Text("Cut every matching chapter?") },
+            text = { Text("In every chapter that contains this line, the line and everything after it is removed. A copy of each chapter is kept in its Undo & History.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmCutAll = false
+                    scope.launch {
+                        val changed = viewModel.chapterEdits.cutAllAt(bookId, paragraphText)
+                        val msg = if (changed > 0) "Cleaned and truncated $changed chapters! (Revisions saved)"
+                        else "No chapter contains this line, so nothing was changed."
+                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                        onDismiss()
+                    }
+                }) { Text("Cut chapters", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmCutAll = false }) { Text("Cancel") } }
+        )
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Content Editing & Truncation",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.error
+            )
+
+            UndoRedoButtons(activeChapter, viewModel, context, onDismiss)
+        }
+
+        // Action 3A: Delete strictly after this line
+        ActionRow(
+            icon = Icons.Default.ContentCut,
+            title = "Delete After This Line",
+            description = "Keep this line and delete all following lines (Snapshot saved, can be undone)",
+            iconColor = MaterialTheme.colorScheme.error,
+            textColor = MaterialTheme.colorScheme.onErrorContainer,
+            background = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.15f)
+        ) {
+            scope.launch {
+                if (activeChapter != null) {
+                    val done = viewModel.chapterEdits.cutAt(activeChapter, paragraphText, paragraphIndex, keepLine = true)
+                    val msg = if (done) "Truncated following lines. (Undo available)" else "Couldn't find this line in the saved chapter, so nothing was changed."
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                }
+                onDismiss()
+            }
+        }
+
+        // Action 3B: Delete from this line
+        ActionRow(
+            icon = Icons.Default.DeleteSweep,
+            title = "Delete This Line and Everything After",
+            description = "Delete this line and all following lines (Snapshot saved, can be undone)",
+            iconColor = MaterialTheme.colorScheme.error,
+            textColor = MaterialTheme.colorScheme.onErrorContainer,
+            background = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f)
+        ) {
+            scope.launch {
+                if (activeChapter != null) {
+                    val done = viewModel.chapterEdits.cutAt(activeChapter, paragraphText, paragraphIndex, keepLine = false)
+                    val msg = if (done) "Deleted line & following. (Undo available)" else "Couldn't find this line in the saved chapter, so nothing was changed."
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                }
+                onDismiss()
+            }
+        }
+
+        // Action 3C: delete every line shaped like this one (same text, numbers may differ)
+        ActionRow(
+            icon = Icons.Default.PlaylistRemove,
+            title = "Delete Lines Like This",
+            description = "Removes this line and every line like it (numbers may differ) — only that line, the rest of the chapter stays. Shows how many first.",
+            iconColor = MaterialTheme.colorScheme.error,
+            textColor = MaterialTheme.colorScheme.onErrorContainer,
+            background = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f)
+        ) { onDeleteLikeThis() }
+
+        // Action 4: Truncate matching lines in ALL chapters
+        ActionRow(
+            icon = Icons.Default.DeleteForever,
+            title = "Truncate All Chapters Matching This",
+            description = "Scan all chapters, deleting from matching line to end. (Revisions saved for every chapter)",
+            iconColor = MaterialTheme.colorScheme.error,
+            textColor = MaterialTheme.colorScheme.onErrorContainer,
+            background = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
+        ) {
+            confirmCutAll = true
+        }
+    }
+}
+
+@Composable
+private fun UndoRedoButtons(activeChapter: ChapterEntity?, viewModel: MainViewModel, context: Context, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var canUndo by remember { mutableStateOf(false) }
+    var canRedo by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeChapter?.id) {
+        if (activeChapter != null) {
+            canUndo = viewModel.chapterEdits.canUndo(activeChapter.id)
+            canRedo = viewModel.chapterEdits.canRedo(activeChapter.id)
+        }
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (canUndo) {
+            FilledTonalButton(
+                onClick = {
+                    scope.launch {
+                        if (activeChapter != null) {
+                            val ok = viewModel.chapterEdits.undo(activeChapter.id)
+                            if (ok) {
+                                android.widget.Toast.makeText(context, "Undid last truncation!", android.widget.Toast.LENGTH_SHORT).show()
+                                onDismiss()
+                            }
+                        }
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Icon(Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Undo", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        if (canRedo) {
+            FilledTonalButton(
+                onClick = {
+                    scope.launch {
+                        if (activeChapter != null) {
+                            val ok = viewModel.chapterEdits.redo(activeChapter.id)
+                            if (ok) {
+                                android.widget.Toast.makeText(context, "Redid truncation!", android.widget.Toast.LENGTH_SHORT).show()
+                                onDismiss()
+                            }
+                        }
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Icon(Icons.Default.Redo, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Redo", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    description: String,
+    iconColor: androidx.compose.ui.graphics.Color,
+    textColor: androidx.compose.ui.graphics.Color,
+    background: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(background, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(20.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = textColor)
+            Text(description, style = MaterialTheme.typography.labelSmall, color = textColor.copy(alpha = 0.8f))
+        }
+    }
 }
 
 /** Preview, then remove every line shaped like [line] in this chapter or the whole novel. */
@@ -906,25 +781,14 @@ private fun DeleteLinesLikeThisDialog(
     onClose: (done: Boolean) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val pattern = remember(line) { com.example.util.LinePattern.forLine(line) }
     var wholeNovel by remember { mutableStateOf(true) }
-    var preview by remember { mutableStateOf<Pair<Int, Int>?>(null) } // lines, chapters
-    var examples by remember { mutableStateOf<List<String>>(emptyList()) }
+    val targetChapterId = if (wholeNovel) null else chapter?.id
+    var preview by remember { mutableStateOf<com.example.viewmodel.ChapterEditManager.SimilarLines?>(null) }
     var working by remember { mutableStateOf(false) }
 
     LaunchedEffect(wholeNovel) {
         preview = null
-        val chapters = if (wholeNovel) viewModel.repository.getAllChaptersIncludingHidden(bookId).filter { !it.isDeleted }
-        else listOfNotNull(chapter?.let { viewModel.repository.getChapter(it.id) })
-        var lines = 0
-        var chs = 0
-        val ex = LinkedHashSet<String>()
-        for (c in chapters) {
-            val hits = c.content.split("\n").filter { com.example.util.LinePattern.matches(pattern, it) }
-            if (hits.isNotEmpty()) { lines += hits.size; chs++; hits.take(2).forEach { if (ex.size < 4) ex += it.trim() } }
-        }
-        preview = lines to chs
-        examples = ex.toList()
+        preview = viewModel.chapterEdits.findLinesLike(bookId, targetChapterId, line)
     }
 
     AlertDialog(
@@ -933,7 +797,7 @@ private fun DeleteLinesLikeThisDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !wholeNovel, onClick = { wholeNovel = false }, label = { Text("This chapter") })
+                    FilterChip(selected = !wholeNovel, enabled = chapter != null, onClick = { wholeNovel = false }, label = { Text("This chapter") })
                     FilterChip(selected = wholeNovel, onClick = { wholeNovel = true }, label = { Text("Whole novel") })
                 }
                 val p = preview
@@ -941,11 +805,11 @@ private fun DeleteLinesLikeThisDialog(
                     Text("Looking…", style = MaterialTheme.typography.bodySmall)
                 } else {
                     Text(
-                        "${p.first} line${if (p.first == 1) "" else "s"} in ${p.second} chapter${if (p.second == 1) "" else "s"} will be removed. " +
+                        "${p.lines} line${if (p.lines == 1) "" else "s"} in ${p.chapters} chapter${if (p.chapters == 1) "" else "s"} will be removed. " +
                             "A copy of each chapter is saved first (Undo & history).",
                         style = MaterialTheme.typography.bodySmall
                     )
-                    examples.forEach {
+                    p.examples.forEach {
                         Text("• ${it.take(80)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -953,24 +817,11 @@ private fun DeleteLinesLikeThisDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = !working && (preview?.first ?: 0) > 0,
+                enabled = !working && (preview?.lines ?: 0) > 0,
                 onClick = {
                     working = true
                     scope.launch {
-                        val chapters = if (wholeNovel) viewModel.repository.getAllChaptersIncludingHidden(bookId).filter { !it.isDeleted }
-                        else listOfNotNull(chapter?.let { viewModel.repository.getChapter(it.id) })
-                        var changed = 0
-                        for (c in chapters) {
-                            val lines = c.content.split("\n")
-                            val kept = lines.filterNot { com.example.util.LinePattern.matches(pattern, it) }
-                            if (kept.size == lines.size) continue
-                            viewModel.repository.saveChapterHistorySnapshot(
-                                chapterId = c.id, bookId = bookId, currentContent = c.content,
-                                description = "Removed lines like: ${line.trim().take(30)}"
-                            )
-                            viewModel.repository.updateChapterContent(c.id, kept.joinToString("\n").trim())
-                            changed++
-                        }
+                        val changed = viewModel.chapterEdits.deleteLinesLike(bookId, targetChapterId, line)
                         android.widget.Toast.makeText(context, "Cleaned $changed chapters (undo in Undo & history)", android.widget.Toast.LENGTH_LONG).show()
                         working = false
                         onClose(true)

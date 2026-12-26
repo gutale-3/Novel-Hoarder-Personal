@@ -22,7 +22,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -789,8 +788,8 @@ private fun JsonEditorTab(
                 .weight(1f),
             textStyle = androidx.compose.ui.text.TextStyle(
                 fontFamily = FontFamily.Monospace,
-                fontSize = 13.sp,
-                lineHeight = 16.sp
+                fontSize = 14.sp,
+                lineHeight = 19.sp
             )
         )
     }
@@ -882,8 +881,8 @@ private fun LiveTesterTab(
                     Text(
                         text = if (testLogs.isBlank()) "Tap 'Run Live Test' to view live scraper output..." else testLogs,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
-                        lineHeight = 16.sp,
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }

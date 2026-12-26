@@ -27,7 +27,6 @@ import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.ui.theme.AppTheme
 import com.example.ui.theme.MinTouchTarget
-import com.example.util.BackupRestoreManager
 import com.example.util.CrashReports
 import com.example.util.FastHttpScraper
 import com.example.util.StorageBreakdown
@@ -66,7 +65,7 @@ internal fun SettingsToggleRow(
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -170,7 +169,7 @@ internal fun SettingsReadAloudSection(viewModel: MainViewModel) {
     Text(
         "Uses your phone's built-in Android TTS voices (zero heavy voice downloads). Speed, pitch, voice, and pronunciation rules are remembered per novel.",
         style = MaterialTheme.typography.bodySmall,
-        fontSize = 13.sp,
+        fontSize = 14.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
     Spacer(modifier = Modifier.height(8.dp))
@@ -239,7 +238,7 @@ internal fun SettingsSummariesSection(
                 if (hasKey) "Gemini key configured for Novel Summaries & Chapter Recaps."
                 else "Off by default. Add a free Gemini key only if you want 'Story So Far' novel summaries & recaps.",
                 style = MaterialTheme.typography.bodySmall,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -284,7 +283,7 @@ internal fun SettingsSummariesSection(
                         }
                     ) { Text(if (testing) "Testing…" else "Test key", softWrap = false) }
                 }
-                keyStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, fontSize = 13.sp) }
+                keyStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, fontSize = 14.sp) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = model == "lite", onClick = { model = "lite"; gemini.modelChoice = "lite" }, label = { Text("Fast (Flash-Lite)") })
                     FilterChip(selected = model == "flash", onClick = { model = "flash"; gemini.modelChoice = "flash" }, label = { Text("Smarter (Flash)") })
@@ -325,7 +324,7 @@ internal fun SettingsDownloadsSection(
         Text(
             "If a chapter isn't loaded by then, you're asked to look at the page right away",
             style = MaterialTheme.typography.bodySmall,
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Slider(
@@ -367,7 +366,7 @@ internal fun SettingsDownloadsSection(
             "New chapters will be numbered sequentially (1, 2, 3...)."
         else "Retain the chapter numbering provided by the source novel site.",
         style = MaterialTheme.typography.bodySmall,
-        fontSize = 13.sp,
+        fontSize = 14.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
 
@@ -385,7 +384,7 @@ internal fun SettingsDownloadsSection(
             else -> "Default to a continuous full chapter list without volume divisions."
         },
         style = MaterialTheme.typography.bodySmall,
-        fontSize = 13.sp,
+        fontSize = 14.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
 
@@ -417,7 +416,7 @@ internal fun SettingsAdvancedSection(
             Text(
                 "Stats, Bionic Reading, RSVP, background chapter checks, tap zones, watermarks, and extra dim.",
                 style = MaterialTheme.typography.bodySmall,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -510,7 +509,7 @@ internal fun SettingsAdvancedSection(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         if (settingsManager.customWatermarkPhrases.isNotBlank()) "Custom Watermarks (Configured)" else "Add Custom Watermark Phrases",
-                        fontSize = 13.sp
+                        fontSize = 14.sp
                     )
                 }
             }
@@ -545,7 +544,7 @@ internal fun SettingsDataAndStorageSection(
     Text(
         "Create full offline zip archives of your entire library, downloaded chapters, bookmarks, glossaries, reading stats, and covers, or export light metadata.",
         style = MaterialTheme.typography.bodySmall,
-        fontSize = 13.sp,
+        fontSize = 14.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(bottom = 8.dp)
     )
@@ -618,14 +617,14 @@ internal fun SettingsDataAndStorageSection(
             }
             if (storageBreakdown != null) {
                 Text("Total App Storage: ${StorageMaintenanceManager.formatBytes(storageBreakdown.totalSizeBytes)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                Text("• Database: ${StorageMaintenanceManager.formatBytes(storageBreakdown.databaseSizeBytes)} (${storageBreakdown.totalBooksCount} books, ${storageBreakdown.totalChaptersCount} chapters)", style = MaterialTheme.typography.bodySmall, fontSize = 13.sp)
-                Text("• Book Covers: ${StorageMaintenanceManager.formatBytes(storageBreakdown.coversSizeBytes)}", style = MaterialTheme.typography.bodySmall, fontSize = 13.sp)
-                Text("• Compiled Exports & Temp Cache: ${StorageMaintenanceManager.formatBytes(storageBreakdown.tempExportsSizeBytes + storageBreakdown.otherCacheSizeBytes)}", style = MaterialTheme.typography.bodySmall, fontSize = 13.sp)
+                Text("• Database: ${StorageMaintenanceManager.formatBytes(storageBreakdown.databaseSizeBytes)} (${storageBreakdown.totalBooksCount} books, ${storageBreakdown.totalChaptersCount} chapters)", style = MaterialTheme.typography.bodySmall, fontSize = 14.sp)
+                Text("• Book Covers: ${StorageMaintenanceManager.formatBytes(storageBreakdown.coversSizeBytes)}", style = MaterialTheme.typography.bodySmall, fontSize = 14.sp)
+                Text("• Compiled Exports & Temp Cache: ${StorageMaintenanceManager.formatBytes(storageBreakdown.tempExportsSizeBytes + storageBreakdown.otherCacheSizeBytes)}", style = MaterialTheme.typography.bodySmall, fontSize = 14.sp)
                 if (storageBreakdown.localBackupsSizeBytes > 0) {
-                    Text("• Local Backups: ${StorageMaintenanceManager.formatBytes(storageBreakdown.localBackupsSizeBytes)}", style = MaterialTheme.typography.bodySmall, fontSize = 13.sp)
+                    Text("• Local Backups: ${StorageMaintenanceManager.formatBytes(storageBreakdown.localBackupsSizeBytes)}", style = MaterialTheme.typography.bodySmall, fontSize = 14.sp)
                 }
             } else {
-                Text("Calculating storage...", style = MaterialTheme.typography.bodySmall, fontSize = 13.sp)
+                Text("Calculating storage...", style = MaterialTheme.typography.bodySmall, fontSize = 14.sp)
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -665,7 +664,7 @@ internal fun SettingsDataAndStorageSection(
                 } else {
                     Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Prune Read Content (Keep Last ${settingsManager.keepLastReadChaptersCount})", fontSize = 13.sp)
+                    Text("Prune Read Content (Keep Last ${settingsManager.keepLastReadChaptersCount})", fontSize = 14.sp)
                 }
             }
 
@@ -677,13 +676,13 @@ internal fun SettingsDataAndStorageSection(
                     } else {
                         Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Clean Cache", fontSize = 13.sp, softWrap = false)
+                        Text("Clean Cache", fontSize = 14.sp, softWrap = false)
                     }
                 }
                 OutlinedButton(onClick = onOptimizeDb, enabled = !isCleaningStorage, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Optimize DB", fontSize = 13.sp, softWrap = false)
+                    Text("Optimize DB", fontSize = 14.sp, softWrap = false)
                 }
             }
         }
@@ -718,7 +717,7 @@ internal fun SettingsAboutAndDiagnosticsSection(
     Text(
         "This app makes no network calls except the ones you ask for.",
         style = MaterialTheme.typography.bodySmall,
-        fontSize = 13.sp,
+        fontSize = 14.sp,
         color = MaterialTheme.colorScheme.primary
     )
     Spacer(modifier = Modifier.height(8.dp))
@@ -726,7 +725,7 @@ internal fun SettingsAboutAndDiagnosticsSection(
     Text(
         "Jetpack Compose, Room, WorkManager, Kotlin Coroutines, Jsoup, Moshi, Coil, ML Kit Translate.",
         style = MaterialTheme.typography.bodySmall,
-        fontSize = 13.sp,
+        fontSize = 14.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
 
@@ -828,7 +827,7 @@ internal fun LocalSnapshotsDialog(
                                         Text(
                                             "${StorageMaintenanceManager.formatBytes(file.length())} • ${sdf.format(java.util.Date(file.lastModified()))}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            fontSize = 13.sp,
+                                            fontSize = 14.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }

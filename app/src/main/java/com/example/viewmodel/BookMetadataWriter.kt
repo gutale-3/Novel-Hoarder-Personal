@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.util.Log
 import com.example.data.local.BookEntity
 import java.io.File
 
@@ -54,7 +55,7 @@ internal object BookMetadataWriter {
                 } else {
                     addLog("Error downloading book cover: ${e.message}")
                 }
-                e.printStackTrace()
+                Log.e("BookMetadataWriter", "Couldn't download the cover", e)
             }
         }
 
@@ -76,7 +77,7 @@ internal object BookMetadataWriter {
             addLog("Saved metadata info.json for book: ${updatedBook.title}")
         } catch (e: Exception) {
             addLog("Error saving info.json: ${e.message}")
-            e.printStackTrace()
+            Log.e("BookMetadataWriter", "Couldn't save info.json", e)
         }
 
         return updatedBook

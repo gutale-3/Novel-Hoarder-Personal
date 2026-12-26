@@ -17,6 +17,7 @@
  */
 package com.example.util
 
+import android.util.Log
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -31,11 +32,9 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.InputStream
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
-import java.util.Locale
 import java.util.zip.ZipInputStream
 
 data class ImportResult(
@@ -82,7 +81,7 @@ object EpubImporter {
                 }
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("EpubImporter", "Couldn't read the file's name", e)
         }
         if (filename.isEmpty()) {
             filename = uri.lastPathSegment.orEmpty()
@@ -156,7 +155,7 @@ object EpubImporter {
 
             book.copy(coverLocalPath = coverFile.absolutePath)
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("EpubImporter", "Couldn't save the cover", e)
             book
         }
     }
@@ -244,7 +243,7 @@ object EpubImporter {
                         }
                     }
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    Log.e("EpubImporter", "Couldn't read the file's name", e)
                 }
 
                 val htmlFiles = tempDir.walk()
@@ -558,7 +557,7 @@ object EpubImporter {
                 warnings = warnings
             )
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("EpubImporter", "Import failed", e)
             null
         } finally {
             tempDir.deleteRecursively()

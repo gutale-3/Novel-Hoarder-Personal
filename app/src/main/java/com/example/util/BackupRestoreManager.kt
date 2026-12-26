@@ -1,5 +1,6 @@
 package com.example.util
 
+import android.util.Log
 import android.content.Context
 import android.net.Uri
 import com.example.data.local.*
@@ -207,7 +208,7 @@ object BackupRestoreManager {
             writeArchive(context, repository, out)
             Result.success(repository.getAllBooks().size)
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("BackupRestoreManager", "Full backup failed", e)
             Result.failure(e)
         }
     }
@@ -370,7 +371,7 @@ object BackupRestoreManager {
             }
             Result.success(importJsonString(repository, jsonString, context = context))
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("BackupRestoreManager", "Restoring the full backup failed", e)
             Result.failure(e)
         }
     }
@@ -905,7 +906,7 @@ object BackupRestoreManager {
             backupFile.outputStream().use { writeArchive(context, repository, it) }
             Result.success(backupFile)
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("BackupRestoreManager", "Local snapshot failed", e)
             Result.failure(e)
         }
     }
@@ -939,7 +940,7 @@ object BackupRestoreManager {
                 ?: return@withContext Result.failure(IllegalArgumentException("No readable data in backup file"))
             Result.success(books)
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("BackupRestoreManager", "Restoring the snapshot failed", e)
             Result.failure(e)
         }
     }
