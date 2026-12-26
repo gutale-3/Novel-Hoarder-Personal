@@ -276,8 +276,10 @@ fun WebInspectorDialog(
                             var target = urlInput.trim()
                             if (!target.startsWith("http://") && !target.startsWith("https://")) {
                                 target = "https://$target"
-                                urlInput = target
+                            } else {
+                                target = com.example.util.SecureUrls.toFetchUrl(target)
                             }
+                            urlInput = target
                             isLoadingPage = true
                             webViewInstance?.loadUrl(target)
                         }
@@ -318,7 +320,7 @@ fun WebInspectorDialog(
                                         }
                                     }
                                     webViewInstance = this
-                                    loadUrl(urlInput)
+                                    loadUrl(com.example.util.SecureUrls.toFetchUrl(urlInput))
                                 }
                             },
                             update = { /* dynamic */ },

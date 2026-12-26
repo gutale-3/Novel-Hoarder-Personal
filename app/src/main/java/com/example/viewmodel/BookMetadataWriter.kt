@@ -21,9 +21,10 @@ internal object BookMetadataWriter {
         val coverUrl = book.coverUrl
         if (!coverUrl.isNullOrEmpty()) {
             try {
-                addLog("Downloading book cover from $coverUrl...")
+                val fetchUrl = com.example.util.SecureUrls.toFetchUrl(coverUrl)
+                addLog("Downloading book cover from $fetchUrl...")
                 val coverFile = File(outputFolder, "cover.jpg")
-                val url = java.net.URL(coverUrl)
+                val url = java.net.URL(fetchUrl)
                 val conn = url.openConnection() as java.net.HttpURLConnection
                 conn.requestMethod = "GET"
                 conn.setRequestProperty("User-Agent", userAgent)
@@ -46,7 +47,11 @@ internal object BookMetadataWriter {
                     addLog("Failed to download book cover (HTTP $responseCode)")
                 }
             } catch (e: Exception) {
-                addLog("Error downloading book cover: ${e.message}")
+                if (com.example.util.SecureUrls.isLegacyRemoteHttp(coverUrl)) {
+                    addLog("Cover download failed: ${com.example.util.SecureUrls.HTTPS_ONLY_EXPLANATION}")
+                } else {
+                    addLog("Error downloading book cover: ${e.message}")
+                }
                 e.printStackTrace()
             }
         }

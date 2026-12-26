@@ -483,7 +483,7 @@ class ScrapingManager(
 
                         if (chapterUrls.isEmpty()) {
                             withContext(Dispatchers.Main) {
-                                webView.loadUrl(bookUrl)
+                                webView.loadUrl(com.example.util.SecureUrls.toFetchUrl(bookUrl))
                             }
                             delay(5000)
                             chapterUrls = withTimeoutOrNull(tocTimeoutMs(scraper)) {
@@ -506,10 +506,17 @@ class ScrapingManager(
                 }
 
                 if (chapterUrls.isEmpty()) {
-                    addLog("ERROR: Could not fetch Table of Contents.")
+                    val isHttp = com.example.util.SecureUrls.isLegacyRemoteHttp(url) ||
+                        com.example.util.SecureUrls.isLegacyRemoteHttp(bookUrl)
+                    val failureMsg = if (isHttp) {
+                        "Could not load Table of Contents. ${com.example.util.SecureUrls.HTTPS_ONLY_EXPLANATION}"
+                    } else {
+                        "Could not load Table of Contents."
+                    }
+                    addLog("ERROR: $failureMsg")
                     withContext(Dispatchers.Main) {
                         isSearchingMissing = false
-                        missingChaptersSummary = "Could not load Table of Contents."
+                        missingChaptersSummary = failureMsg
                     }
                     return@launch
                 }
@@ -619,7 +626,7 @@ class ScrapingManager(
                             } ?: emptyList()
                             if (chapterUrls.isEmpty()) {
                                 withContext(Dispatchers.Main) {
-                                    webView.loadUrl(bookUrl)
+                                    webView.loadUrl(com.example.util.SecureUrls.toFetchUrl(bookUrl))
                                 }
                                 delay(5000)
                                 chapterUrls = withTimeoutOrNull(tocTimeoutMs(scraper)) {
@@ -860,11 +867,10 @@ class ScrapingManager(
         bookName: String,
         specificChapters: List<MissingChapter>? = null
     ) {
-        val secureUrl = if (url.trim().startsWith("http://", ignoreCase = true)) {
-            addLog("Unencrypted http:// links are blocked for security — automatically switching to https://.")
-            "https://" + url.trim().substring(7)
-        } else {
-            url.trim()
+        val wasLegacyHttp = com.example.util.SecureUrls.isLegacyRemoteHttp(url)
+        val secureUrl = com.example.util.SecureUrls.toFetchUrl(url)
+        if (wasLegacyHttp) {
+            addLog("Unencrypted http:// links are blocked for security — connecting over https:// instead.")
         }
         val scraper = SourceManager.getSourceForUrl(secureUrl, pluginManager)
         addLog("Using source: ${scraper.sourceName}")
@@ -911,8 +917,13 @@ class ScrapingManager(
             }
 
             if (bookEntity == null) {
-                addLog("ABORTED: Cannot load book metadata or bypass Cloudflare.")
-                scrapingStatus = "● Blocked"
+                if (wasLegacyHttp) {
+                    addLog("ABORTED: ${com.example.util.SecureUrls.HTTPS_ONLY_EXPLANATION}")
+                    scrapingStatus = "● HTTPS required"
+                } else {
+                    addLog("ABORTED: Cannot load book metadata or bypass Cloudflare.")
+                    scrapingStatus = "● Blocked"
+                }
                 return
             }
 

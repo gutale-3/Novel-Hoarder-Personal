@@ -77,6 +77,14 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 recordChaptersArchived(chapterIds, isArchived)
             }
 
+            override fun onChaptersDeleted(chapterIds: Collection<String>) {
+                recordChaptersDeleted(chapterIds)
+            }
+
+            override fun onChaptersRestored(chapterIds: Collection<String>, onlyIfDeleted: Boolean) {
+                recordChaptersRestored(chapterIds, onlyIfDeleted)
+            }
+
             override fun onGlossariesUpserted(glossaries: Collection<com.example.data.local.GlossaryEntity>) {
                 recordGlossariesUpdate(glossaries.map { it.bookId to it.originalText })
             }
@@ -524,6 +532,73 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     else putString(KEY_ARCHIVE_VISIBLE_AT, visible.toString())
                 }.apply()
             }
+            // Any manual archive/unarchive clears local-only auto-archive tag for those chapters.
+            val localAuto = readLocalAutoArchivedLocked()
+            if (localAuto.removeAll(chapterIds.toSet())) {
+                syncPrefs.edit().putStringSet(KEY_LOCAL_AUTO_ARCHIVED, localAuto).apply()
+            }
+        }
+    }
+
+    /** Marks chapters as auto-archived on THIS phone only (never synced to other devices). */
+    fun recordLocalAutoArchived(chapterIds: Collection<String>) {
+        if (chapterIds.isEmpty()) return
+        synchronized(prefsLock) {
+            val set = readLocalAutoArchivedLocked()
+            if (set.addAll(chapterIds)) {
+                syncPrefs.edit().putStringSet(KEY_LOCAL_AUTO_ARCHIVED, set).apply()
+            }
+        }
+    }
+
+    fun chapterArchiveVisibleAt(chapterId: String): Long =
+        readMap(KEY_ARCHIVE_VISIBLE_AT).optLong(chapterId, 0L)
+
+    private fun readLocalAutoArchivedLocked(): MutableSet<String> =
+        syncPrefs.getStringSet(KEY_LOCAL_AUTO_ARCHIVED, emptySet()).orEmpty().toMutableSet()
+
+    private fun localAutoArchivedSet(): Set<String> = synchronized(prefsLock) { readLocalAutoArchivedLocked() }
+
+    /** Batch O(N) chapter deletion recorder so deleted chapters stay deleted across phones. */
+    fun recordChaptersDeleted(chapterIds: Collection<String>) {
+        if (chapterIds.isEmpty()) return
+        synchronized(prefsLock) {
+            val del = readMapLocked(KEY_DELETED_CHAPTERS)
+            val res = readMapLocked(KEY_RESTORED_CHAPTERS)
+            val now = System.currentTimeMillis()
+            var changed = false
+            for (cid in chapterIds) {
+                if (cid.isBlank()) continue
+                val prev = maxOf(del.optLong(cid, 0L), res.optLong(cid, 0L))
+                del.put(cid, maxOf(now, prev + 1L))
+                changed = true
+            }
+            if (changed) {
+                syncPrefs.edit().putString(KEY_DELETED_CHAPTERS, del.toString()).apply()
+            }
+        }
+    }
+
+    /** Batch O(N) chapter restoration recorder so restored/re-added chapters survive sync. */
+    fun recordChaptersRestored(chapterIds: Collection<String>, onlyIfDeleted: Boolean = false) {
+        if (chapterIds.isEmpty()) return
+        synchronized(prefsLock) {
+            val del = readMapLocked(KEY_DELETED_CHAPTERS)
+            if (onlyIfDeleted && del.length() == 0) return
+            val res = readMapLocked(KEY_RESTORED_CHAPTERS)
+            val now = System.currentTimeMillis()
+            var changed = false
+            for (cid in chapterIds) {
+                if (cid.isBlank()) continue
+                val delAt = del.optLong(cid, 0L)
+                if (onlyIfDeleted && delAt <= 0L) continue
+                val prev = maxOf(delAt, res.optLong(cid, 0L))
+                res.put(cid, maxOf(now, prev + 1L))
+                changed = true
+            }
+            if (changed) {
+                syncPrefs.edit().putString(KEY_RESTORED_CHAPTERS, res.toString()).apply()
+            }
         }
     }
 
@@ -596,6 +671,8 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     private fun readMarks(): JSONObject = readMap(KEY_READ_MARKS)
     private fun archiveHiddenMarks(): JSONObject = readMap(KEY_ARCHIVE_HIDDEN_AT)
     private fun archiveVisibleMarks(): JSONObject = readMap(KEY_ARCHIVE_VISIBLE_AT)
+    private fun deletedChapters(): JSONObject = readMap(KEY_DELETED_CHAPTERS)
+    private fun restoredChapters(): JSONObject = readMap(KEY_RESTORED_CHAPTERS)
 
     /** Pull the other devices' changes, merge them in, then publish what changed here. */
     suspend fun syncNow(): Result<Summary> = withContext(Dispatchers.IO) {
@@ -651,6 +728,8 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                         .put("readMarks", manifest.optJSONObject("readMarks") ?: JSONObject())
                         .put("archiveHiddenAt", manifest.optJSONObject("archiveHiddenAt") ?: JSONObject())
                         .put("archiveVisibleAt", manifest.optJSONObject("archiveVisibleAt") ?: JSONObject())
+                        .put("deletedChapters", manifest.optJSONObject("deletedChapters") ?: JSONObject())
+                        .put("restoredChapters", manifest.optJSONObject("restoredChapters") ?: JSONObject())
                         .put("deletedPronunciation", manifest.optJSONObject("deletedPronunciation") ?: JSONObject())
                         .put("globalPronunciation", manifest.optJSONArray("globalPronunciation") ?: JSONArray())
                         .put("textRules", manifest.optJSONArray("textRules") ?: JSONArray())
@@ -691,6 +770,8 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     .put("readMarks", readMarks())
                     .put("archiveHiddenAt", archiveHiddenMarks())
                     .put("archiveVisibleAt", archiveVisibleMarks())
+                    .put("deletedChapters", deletedChapters())
+                    .put("restoredChapters", restoredChapters())
                     .put("deletedPronunciation", com.example.util.PronunciationRules.deletedMap(context))
                     .put("globalPronunciation", pronunciationJson(null))
                     .put("textRules", textRulesJson())
@@ -771,6 +852,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
     private suspend fun bookJson(b: BookEntity): JSONObject {
         val rows = repository.getChapterSyncRows(b.id) // no text: fast even for big novels
+        val localAutoArchived = localAutoArchivedSet()
         val chapters = JSONArray()
         for (c in rows) {
             chapters.put(
@@ -778,7 +860,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     .put("id", c.id).put("chapterId", c.chapterId).put("n", c.chapterNumber)
                     .put("title", c.title).put("url", c.url)
                     .put("read", c.isRead).put("readAt", c.readAt ?: 0L)
-                    .put("hidden", c.isArchived)
+                    .put("hidden", c.isArchived && c.id !in localAutoArchived)
             )
         }
         val glossaryArr = JSONArray()
@@ -955,9 +1037,13 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                             if (local.isDeleted) continue
                             val content = o.getString("c")
                             val at = o.optLong("at")
+                            val remoteHash = o.optString("hash")
+                            val exactLen = content.codePointCount(0, content.length)
                             if (local.content.isBlank() || (at > local.downloadedAt && local.content != content)) {
-                                repository.setChapterText(local.id, content, o.optString("hash"), at)
+                                repository.setChapterText(local.id, content, remoteHash, at)
                                 filled++
+                            } else if (local.content == content && (local.contentLength != exactLen || (remoteHash.isNotEmpty() && local.hash != remoteHash))) {
+                                repository.setChapterText(local.id, content, remoteHash.ifEmpty { local.hash }, maxOf(local.downloadedAt, at))
                             }
                         }
                         pulledRec = withBundle(pulledRec, rn, i, want)
@@ -1031,6 +1117,8 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             .put("readMarks", readMarks())
             .put("archiveHiddenAt", archiveHiddenMarks())
             .put("archiveVisibleAt", archiveVisibleMarks())
+            .put("deletedChapters", deletedChapters())
+            .put("restoredChapters", restoredChapters())
             .put("deletedPronunciation", com.example.util.PronunciationRules.deletedMap(context))
             .put("globalPronunciation", pronunciationJson(null))
             .put("textRules", textRulesJson())
@@ -1058,6 +1146,8 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         mergeMapAtomic(KEY_READ_MARKS, remote.optJSONObject("readMarks"))
         mergeMapAtomic(KEY_ARCHIVE_HIDDEN_AT, remote.optJSONObject("archiveHiddenAt"))
         mergeMapAtomic(KEY_ARCHIVE_VISIBLE_AT, remote.optJSONObject("archiveVisibleAt"))
+        mergeMapAtomic(KEY_DELETED_CHAPTERS, remote.optJSONObject("deletedChapters"))
+        mergeMapAtomic(KEY_RESTORED_CHAPTERS, remote.optJSONObject("restoredChapters"))
         val mergedRemovals = mergeMapAtomic(KEY_REMOVED, remote.optJSONObject("removed"))
         val mergedRestores = mergeMapAtomic(KEY_RESTORED, remote.optJSONObject("restored"))
 
@@ -1170,21 +1260,35 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 if (winningFields.length() > 0) mergeMapAtomic(KEY_BOOK_FIELD_AT, winningFields)
             }
 
-            // Chapters: add missing chapters, reconcile read/unread AND hidden/visible status by timestamp.
+            // Chapters: add missing (non-deleted) chapters, reconcile read/unread, manual hide/unhide, and chapter deletions.
             val localChapters = repository.getAllChaptersIncludingHidden(id).associateBy { it.id }
             val liveUnread = readMap(KEY_UNREAD_MARKS)
             val liveReadMarks = readMap(KEY_READ_MARKS)
             val liveArchHidden = readMap(KEY_ARCHIVE_HIDDEN_AT)
             val liveArchVisible = readMap(KEY_ARCHIVE_VISIBLE_AT)
+            val liveDelCh = readMap(KEY_DELETED_CHAPTERS)
+            val liveResCh = readMap(KEY_RESTORED_CHAPTERS)
             val newOnes = ArrayList<ChapterEntity>()
             val toMarkUnread = ArrayList<String>()
             val toHide = ArrayList<String>()
             val toUnhide = ArrayList<String>()
+            val toSoftDelete = ArrayList<String>()
+            val toRestoreCh = ArrayList<String>()
 
             for (j in 0 until remoteChapters.length()) {
                 val rc = remoteChapters.getJSONObject(j)
                 val cid = rc.getString("id")
+                val chDelAt = liveDelCh.optLong(cid, 0L)
+                val chResAt = liveResCh.optLong(cid, 0L)
+                val isTombstoned = chDelAt > 0L && chDelAt >= chResAt
                 val lc = localChapters[cid]
+                if (isTombstoned) {
+                    if (lc != null && !lc.isDeleted) toSoftDelete += cid
+                    continue
+                }
+                if (lc != null && lc.isDeleted && chResAt > chDelAt) {
+                    toRestoreCh += cid
+                }
                 val remoteRead = rc.optBoolean("read")
                 val remoteReadAt = rc.optLong("readAt", 0L)
                 val unreadAt = liveUnread.optLong(cid, 0L)
@@ -1222,13 +1326,10 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                         marked++
                     }
 
-                    // Reconcile hidden / unhidden (isArchived)
-                    if (hiddenAt > 0L || visibleAt > 0L) {
-                        if (hiddenAt > visibleAt && !lc.isArchived) toHide += cid
-                        else if (visibleAt > hiddenAt && lc.isArchived) toUnhide += cid
-                    } else if (remoteHidden && !lc.isArchived) {
-                        toHide += cid
-                    }
+                    // Reconcile ONLY explicit manual hide / unhide timestamps on existing chapters
+                    // (never propagate another phone's local auto-archive setting).
+                    if (hiddenAt > visibleAt && !lc.isArchived) toHide += cid
+                    else if (visibleAt > hiddenAt && lc.isArchived) toUnhide += cid
                 }
             }
             if (newOnes.isNotEmpty()) {
@@ -1238,6 +1339,8 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             if (toMarkUnread.isNotEmpty()) repository.updateChaptersReadStatus(toMarkUnread, false, null)
             if (toHide.isNotEmpty()) repository.updateChaptersArchiveStatus(toHide, true)
             if (toUnhide.isNotEmpty()) repository.updateChaptersArchiveStatus(toUnhide, false)
+            if (toSoftDelete.isNotEmpty()) repository.softDeleteChapters(toSoftDelete)
+            if (toRestoreCh.isNotEmpty()) repository.restoreChapters(toRestoreCh)
 
             // Reading position: whichever device read most recently wins.
             val remoteAt = rb.optLong("progressAt")
@@ -1396,6 +1499,33 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             }
             if (batchHide.isNotEmpty()) repository.updateChaptersArchiveStatus(batchHide, true)
             if (batchUnhide.isNotEmpty()) repository.updateChaptersArchiveStatus(batchUnhide, false)
+            if (batchHide.isNotEmpty() || batchUnhide.isNotEmpty()) {
+                synchronized(prefsLock) {
+                    val localAuto = readLocalAutoArchivedLocked()
+                    if (localAuto.removeAll(batchHide.toSet()) || localAuto.removeAll(batchUnhide.toSet())) {
+                        syncPrefs.edit().putStringSet(KEY_LOCAL_AUTO_ARCHIVED, localAuto).apply()
+                    }
+                }
+            }
+        }
+        val finalDelCh = readMap(KEY_DELETED_CHAPTERS)
+        val finalResCh = readMap(KEY_RESTORED_CHAPTERS)
+        if (finalDelCh.length() > 0 || finalResCh.length() > 0) {
+            val allChLifecycle = HashSet<String>().apply {
+                for (k in finalDelCh.keys()) add(k)
+                for (k in finalResCh.keys()) add(k)
+            }
+            val batchDel = ArrayList<String>()
+            val batchRes = ArrayList<String>()
+            for (cid in allChLifecycle) {
+                val dAt = finalDelCh.optLong(cid, 0L)
+                val rAt = finalResCh.optLong(cid, 0L)
+                val ch = repository.getChapter(cid) ?: continue
+                if (dAt > rAt && !ch.isDeleted) batchDel += cid
+                else if (rAt > dAt && ch.isDeleted) batchRes += cid
+            }
+            if (batchDel.isNotEmpty()) repository.softDeleteChapters(batchDel)
+            if (batchRes.isNotEmpty()) repository.restoreChapters(batchRes)
         }
 
         // Global Spoken Pronunciation Dictionary & tombstone sweep across all local books (atomic!)
@@ -1587,6 +1717,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         private const val KEY_READ_MARKS = "chapter_read_at"
         private const val KEY_ARCHIVE_HIDDEN_AT = "chapter_archive_hidden_at"
         private const val KEY_ARCHIVE_VISIBLE_AT = "chapter_archive_visible_at"
+        private const val KEY_LOCAL_AUTO_ARCHIVED = "local_auto_archived_ids"
+        private const val KEY_DELETED_CHAPTERS = "deleted_chapters"
+        private const val KEY_RESTORED_CHAPTERS = "restored_chapters"
         private const val KEY_BOOK_META_AT = "book_meta_at"
         private const val KEY_BOOK_FIELD_AT = "book_field_at"
     }

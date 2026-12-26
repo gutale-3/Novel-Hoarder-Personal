@@ -279,6 +279,14 @@ fun ScrapeScreen(
                             ),
                             modifier = Modifier.padding(start = 4.dp, top = 2.dp)
                         )
+                        if (com.example.util.SecureUrls.isLegacyRemoteHttp(viewModel.scrapeUrl)) {
+                            Text(
+                                text = "Will connect over https:// for security. Sites that only support http:// cannot be loaded.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+                            )
+                        }
                     }
 
                     // Book Name Entry

@@ -206,6 +206,9 @@ interface BookDao {
     @Query("UPDATE chapters SET content = '', contentLength = 0 WHERE id IN (:chapterIds)")
     suspend fun clearChapterContents(chapterIds: List<String>): Int
 
+    @Query("UPDATE chapters SET contentLength = length(content) WHERE contentLength != length(content)")
+    suspend fun fixMismatchedContentLengths(): Int
+
     // Soft Delete / Restore Chapters
     @Query("UPDATE chapters SET isDeleted = 1 WHERE id = :id")
     suspend fun softDeleteChapterById(id: String)

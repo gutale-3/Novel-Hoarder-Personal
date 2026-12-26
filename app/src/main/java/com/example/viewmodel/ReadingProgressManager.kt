@@ -20,7 +20,10 @@ class ReadingProgressManager(
     private val application: Application,
     private val repository: NovelRepository,
     private val tts: TtsPlaybackManager,
-    private val coroutineScope: CoroutineScope
+    private val coroutineScope: CoroutineScope,
+    private val cloudSyncProvider: () -> com.example.data.sync.CloudSync? = {
+        runCatching { com.example.NovelHoarderApp.getContainer(application).cloudSync }.getOrNull()
+    }
 ) {
     private val prefs = application.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
 
@@ -94,26 +97,37 @@ class ReadingProgressManager(
 
     fun checkAndAutoArchiveChapters() {
         coroutineScope.launch(Dispatchers.IO) {
-            try {
-                val books = repository.getAllBooks()
-                books.forEach { book ->
-                    val hours = book.autoArchiveHours
-                    if (hours > 0) {
-                        val chapters = repository.getChapters(book.id)
-                        val now = System.currentTimeMillis()
-                        val chaptersToArchive = chapters.filter { ch ->
-                            ch.isRead && !ch.isArchived && ch.readAt != null && (now - ch.readAt) >= (hours.toLong() * 60 * 60 * 1000)
-                        }
-                        if (chaptersToArchive.isNotEmpty()) {
-                            val ids = chaptersToArchive.map { it.id }
+            runAutoArchiveCheck()
+        }
+    }
+
+    internal suspend fun runAutoArchiveCheck() {
+        try {
+            val sync = cloudSyncProvider()
+            val books = repository.getAllBooks()
+            books.forEach { book ->
+                val hours = book.autoArchiveHours
+                if (hours > 0) {
+                    val chapters = repository.getChapters(book.id)
+                    val now = System.currentTimeMillis()
+                    val chaptersToArchive = chapters.filter { ch ->
+                        ch.isRead && !ch.isArchived && ch.readAt != null &&
+                            (now - ch.readAt) >= (hours.toLong() * 60 * 60 * 1000) &&
+                            (sync == null || sync.chapterArchiveVisibleAt(ch.id) == 0L)
+                    }
+                    if (chaptersToArchive.isNotEmpty()) {
+                        val ids = chaptersToArchive.map { it.id }
+                        // Auto-archive is a per-device setting: never push automatic hides to other phones.
+                        withContext(NovelRepository.SuppressSyncTracking) {
                             repository.updateChaptersArchiveStatus(ids, true)
-                            addLog("Auto-archived ${ids.size} read chapters for book: ${book.title}")
                         }
+                        sync?.recordLocalAutoArchived(ids)
+                        addLog("Auto-archived ${ids.size} read chapters for book: ${book.title}")
                     }
                 }
-            } catch (e: Exception) {
-                addLog("Error in auto-archiving: ${e.message}")
             }
+        } catch (e: Exception) {
+            addLog("Error in auto-archiving: ${e.message}")
         }
     }
 

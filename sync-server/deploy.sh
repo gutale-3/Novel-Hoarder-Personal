@@ -15,7 +15,7 @@
 #   MAX_SPACE_BYTES       - Override max total bytes per space (default 262144000 = 250 MB)
 set -euo pipefail
 cd "$(dirname "$0")"
-API=https://api.cloudflare.com/client/v4
+API="${CLOUDFLARE_API_BASE:-https://api.cloudflare.com/client/v4}"
 AUTH="Authorization: Bearer ${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
 KV_ID=65ac7c9b8b8e4bf48b26293a63a152bf   # the "inkvault-sync" KV namespace
 
@@ -43,7 +43,7 @@ if [ "$FINAL_ALLOWED" = "none" ]; then
   FINAL_ALLOWED=""
 fi
 
-METADATA=$(python3 -c '
+METADATA=$(KV_ID="$KV_ID" FINAL_ALLOWED="$FINAL_ALLOWED" python3 -c '
 import json, os
 bindings = [{"type": "kv_namespace", "name": "SYNC", "namespace_id": os.environ["KV_ID"]}]
 for name, val in [
@@ -59,7 +59,7 @@ print(json.dumps({
     "compatibility_date": "2024-11-01",
     "bindings": bindings,
 }))
-' KV_ID="$KV_ID" FINAL_ALLOWED="$FINAL_ALLOWED")
+')
 
 curl -fsS -X PUT "$API/accounts/$ACCOUNT/workers/scripts/inkvault-sync" -H "$AUTH" \
   -F "metadata=${METADATA};type=application/json" \

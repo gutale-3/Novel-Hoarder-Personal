@@ -1410,7 +1410,7 @@ fun LibraryScreen(
                         val coverModel = if (editCoverLocalPath.isNotEmpty()) {
                             File(editCoverLocalPath)
                         } else if (editCoverUrl.isNotEmpty()) {
-                            editCoverUrl
+                            com.example.util.SecureUrls.toCoverModel(editCoverUrl)
                         } else {
                             null
                         }

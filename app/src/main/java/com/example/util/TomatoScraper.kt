@@ -163,7 +163,7 @@ object TomatoScraper : NovelSource {
             } catch (e: Exception) {
                 // ignore
             }
-            webView.loadUrl(url)
+            webView.loadUrl(SecureUrls.toFetchUrl(url))
             val challengeWatch = CloudflareDetector.ChallengeWatch("TomatoMTL")
             var attempts = 0
             val totalAttempts = maxWaitSeconds * 2 // check every 500ms

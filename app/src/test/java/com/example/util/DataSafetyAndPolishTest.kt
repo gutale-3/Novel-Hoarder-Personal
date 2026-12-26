@@ -26,6 +26,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -1025,5 +1026,207 @@ class DataSafetyAndPolishTest {
         stats = repoA.getAllBookStats().first { it.bookId == "b1" }
         assertEquals(21L, stats.downloadedUnreadChars)
     }
+
+    @Test
+    fun emojiAndRareCjkChaptersDoNotLoopUploadsAcrossTenSyncRounds() = runBlocking {
+        fun isolatedContext(prefix: String): Context = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                super.getSharedPreferences("${prefix}_$name", mode)
+        }
+        val ctxA = isolatedContext("phoneA_emoji")
+        val ctxB = isolatedContext("phoneB_emoji")
+        ctxA.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+        ctxB.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+        ctxA.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        ctxB.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+
+        val storeMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val putCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            when (ex.requestMethod) {
+                "GET" -> {
+                    val v = storeMap[path]
+                    if (v == null) {
+                        ex.sendResponseHeaders(404, -1)
+                    } else {
+                        val b = v.toByteArray()
+                        ex.sendResponseHeaders(200, b.size.toLong())
+                        ex.responseBody.use { it.write(b) }
+                    }
+                }
+                "PUT" -> {
+                    putCount.incrementAndGet()
+                    storeMap[path] = ex.requestBody.bufferedReader().use { it.readText() }
+                    ex.sendResponseHeaders(204, -1)
+                }
+                else -> ex.sendResponseHeaders(405, -1)
+            }
+        }
+        server.start()
+        try {
+            val emojiBody = "Hero smiles 😀🔥🎉 and wins!"
+            val cjkBody = "Ancient rune: 𠀀𠀁𪚥"
+            val book = BookEntity("b1", "https://site/b1", "Emoji Novel 😀", "Author", "", null, null, null, 2)
+            repoA.insertBookAndChapters(
+                book,
+                listOf(
+                    ChapterEntity(id = "b1_1", bookId = "b1", chapterId = "1", chapterNumber = 1, title = "Ch 1 😀", url = "https://site/b1/1", content = emojiBody, hash = "h1", downloadedAt = 1000L),
+                    ChapterEntity(id = "b1_2", bookId = "b1", chapterId = "2", chapterNumber = 2, title = "Ch 2 𠀀", url = "https://site/b1/2", content = cjkBody, hash = "h2", downloadedAt = 1000L)
+                )
+            )
+            // Verify Kotlin codePointCount matches SQLite length() exactly
+            assertEquals(emojiBody.codePointCount(0, emojiBody.length), repoA.getChapter("b1_1")!!.contentLength)
+            assertEquals(cjkBody.codePointCount(0, cjkBody.length), repoA.getChapter("b1_2")!!.contentLength)
+            assertEquals(0, repoA.fixMismatchedContentLengths())
+
+            val url = "http://127.0.0.1:${server.address.port}"
+            val syncA = CloudSync(ctxA, repoA).apply { setServiceUrl(url) }
+            val syncB = CloudSync(ctxB, repoB).apply { setServiceUrl(url) }
+
+            // Initial sync both ways
+            syncA.setPassword("emoji-zero-loop-pass").getOrThrow()
+            syncA.syncText().getOrThrow()
+            syncB.setPassword("emoji-zero-loop-pass").getOrThrow()
+            assertEquals(2, syncB.syncText().getOrThrow())
+            // One settle round so both phones share final stamps
+            syncA.syncNow().getOrThrow()
+            syncA.syncText().getOrThrow()
+            syncB.syncNow().getOrThrow()
+            syncB.syncText().getOrThrow()
+
+            assertEquals(emojiBody, repoB.getChapter("b1_1")!!.content)
+            assertEquals(cjkBody, repoB.getChapter("b1_2")!!.content)
+            assertEquals(repoA.getChapter("b1_1")!!.contentLength, repoB.getChapter("b1_1")!!.contentLength)
+            assertEquals(repoA.getChapter("b1_2")!!.contentLength, repoB.getChapter("b1_2")!!.contentLength)
+
+            // 10 full alternating sync rounds with nobody touching either phone MUST produce 0 uploads!
+            val baselinePuts = putCount.get()
+            repeat(10) {
+                syncA.syncNow().getOrThrow()
+                syncA.syncText().getOrThrow()
+                syncB.syncNow().getOrThrow()
+                syncB.syncText().getOrThrow()
+            }
+            assertEquals(
+                "Emoji/CJK chapters must produce 0 extra uploads across 10 idle sync rounds",
+                0,
+                putCount.get() - baselinePuts
+            )
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun localAutoArchiveDoesNotHideChaptersOnOtherPhoneOrOverrideManualUnhide() = runBlocking {
+        fun isolatedContext(prefix: String): Context = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                super.getSharedPreferences("${prefix}_$name", mode)
+        }
+        val ctxA = isolatedContext("phoneA_autoarch")
+        val ctxB = isolatedContext("phoneB_autoarch")
+        val ctxC = isolatedContext("phoneC_autoarch")
+        listOf(ctxA, ctxB, ctxC).forEach {
+            it.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+        }
+
+        val oldReadAt = System.currentTimeMillis() - 48L * 60 * 60 * 1000L
+        val bookA = BookEntity("b1", "https://site/b1", "Novel One", "Author", "", null, null, null, 2, autoArchiveHours = 24)
+        val bookB = bookA.copy(autoArchiveHours = 0)
+        val chapters = listOf(
+            ChapterEntity(id = "b1_1", bookId = "b1", chapterId = "1", chapterNumber = 1, title = "Ch 1", url = "https://site/b1/1", content = "A", hash = "h1", isRead = true, readAt = oldReadAt),
+            ChapterEntity(id = "b1_2", bookId = "b1", chapterId = "2", chapterNumber = 2, title = "Ch 2", url = "https://site/b1/2", content = "B", hash = "h2", isRead = false, readAt = null)
+        )
+        repoA.insertBookAndChapters(bookA, chapters)
+        repoB.insertBookAndChapters(bookB, chapters)
+        val syncA = CloudSync(ctxA, repoA)
+        val syncB = CloudSync(ctxB, repoB)
+
+        val dbC = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
+        val repoC = NovelRepository(dbC.bookDao())
+        val syncC = CloudSync(ctxC, repoC)
+
+        val container = com.example.NovelHoarderApp.getContainer(app)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val progressA = ReadingProgressManager(app, repoA, container.tts, scope) { syncA }
+            progressA.runAutoArchiveCheck()
+
+            // Auto-archived locally on Phone A
+            assertTrue("Phone A should auto-archive chapter 1 locally", repoA.getChapter("b1_1")!!.isArchived)
+
+            // Sync Phone A -> existing Phone B (auto-archive OFF) AND fresh Phone C
+            val snapA = syncA.snapshot()
+            syncB.merge(snapA)
+            syncC.merge(snapA)
+            assertFalse("Phone B must NOT hide chapter 1 due to Phone A's auto-archive", repoB.getChapter("b1_1")!!.isArchived)
+            assertFalse("Fresh Phone C must NOT hide chapter 1 due to Phone A's auto-archive", repoC.getChapter("b1_1")!!.isArchived)
+
+            // If user manually unhides chapter 1 on Phone B, Phone A honors it and does NOT re-hide it!
+            repoB.updateChapterArchiveStatus("b1_1", true)
+            delay(5)
+            repoB.updateChapterArchiveStatus("b1_1", false)
+            syncA.merge(syncB.snapshot())
+            assertFalse("Phone A should honor Phone B's manual unhide", repoA.getChapter("b1_1")!!.isArchived)
+
+            progressA.runAutoArchiveCheck()
+            assertFalse("Phone A must NOT auto-archive a manually unhidden chapter again", repoA.getChapter("b1_1")!!.isArchived)
+        } finally {
+            scope.cancel()
+            dbC.close()
+        }
+    }
+
+    @Test
+    fun deletedChapterStaysDeletedAcrossTwoPhonesAndCanBeRestored() = runBlocking {
+        fun isolatedContext(prefix: String): Context = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                super.getSharedPreferences("${prefix}_$name", mode)
+        }
+        val ctxA = isolatedContext("phoneA_delch")
+        val ctxB = isolatedContext("phoneB_delch")
+        ctxA.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+        ctxB.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+
+        val book = BookEntity("b1", "https://site/b1", "Novel One", "Author", "", null, null, null, 3)
+        val chapters = (1..3).map { n ->
+            ChapterEntity(id = "b1_$n", bookId = "b1", chapterId = "$n", chapterNumber = n, title = "Ch $n", url = "https://site/b1/$n", content = "Body $n", hash = "h$n")
+        }
+        repoA.insertBookAndChapters(book, chapters)
+        repoB.insertBookAndChapters(book, chapters)
+        val syncA = CloudSync(ctxA, repoA)
+        val syncB = CloudSync(ctxB, repoB)
+
+        // 1. Phone A permanently deletes chapter 2; Phone B still has it and merges first!
+        repoA.deleteChapter("b1_2")
+        assertNull(repoA.getChapter("b1_2"))
+
+        // Even when Phone A receives Phone B's older snapshot containing ch 2, ch 2 stays deleted!
+        syncA.merge(syncB.snapshot())
+        assertNull("Permanently deleted chapter must NOT come back on Phone A", repoA.getChapter("b1_2"))
+
+        // When Phone B receives Phone A's snapshot, ch 2 is removed from Phone B's live list too!
+        syncB.merge(syncA.snapshot())
+        assertEquals(listOf("b1_1", "b1_3"), repoB.getChapters("b1").map { it.id })
+        assertTrue(repoB.getChapter("b1_2")!!.isDeleted)
+
+        // Round-trip again: ch 2 never resurrects on either phone!
+        syncA.merge(syncB.snapshot())
+        assertNull(repoA.getChapter("b1_2"))
+        assertEquals(listOf("b1_1", "b1_3"), repoB.getChapters("b1").map { it.id })
+
+        // 2. Soft-delete chapter 3 on Phone A -> syncs to Phone B -> restore on Phone A -> restores on Phone B!
+        repoA.softDeleteChapter("b1_3")
+        syncB.merge(syncA.snapshot())
+        assertTrue("Soft-deleted chapter 3 should be trashed on Phone B", repoB.getChapter("b1_3")!!.isDeleted)
+
+        delay(10)
+        repoA.restoreChapter("b1_3")
+        syncB.merge(syncA.snapshot())
+        assertFalse("Restored chapter 3 should be live again on Phone B", repoB.getChapter("b1_3")!!.isDeleted)
+    }
 }
+
 

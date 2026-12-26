@@ -319,7 +319,7 @@ class PluginManager(private val context: Context) {
     }
 
     private fun httpGet(url: String): String {
-        val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        val conn = java.net.URL(com.example.util.SecureUrls.toFetchUrl(url)).openConnection() as java.net.HttpURLConnection
         try {
             conn.connectTimeout = 15_000
             conn.readTimeout = 15_000

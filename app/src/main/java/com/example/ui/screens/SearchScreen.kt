@@ -161,7 +161,7 @@ fun SearchScreen(
                                         Modifier.width(110.dp).clickable { pick(item) }
                                     ) {
                                         AsyncImage(
-                                            model = item.cover.ifBlank { null },
+                                            model = com.example.util.SecureUrls.toCoverModel(item.cover),
                                             contentDescription = null,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier

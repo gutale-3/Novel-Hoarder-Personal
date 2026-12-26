@@ -25,6 +25,12 @@ object SecureUrls {
         return "https://" + trimmed.substring(7)
     }
 
+    const val HTTPS_ONLY_EXPLANATION =
+        "This site only supports unencrypted http://, which Inkvault blocks to protect your logins and reading data. Sites without HTTPS cannot be loaded."
+
+    const val SSL_ERROR_EXPLANATION =
+        "Blocked an untrusted or expired HTTPS certificate to protect your privacy."
+
     /** Nullable convenience for cover URLs passed to Coil AsyncImage. */
     fun toCoverModel(coverUrl: String?): String? =
         coverUrl?.takeIf { it.isNotBlank() }?.let { toFetchUrl(it) }

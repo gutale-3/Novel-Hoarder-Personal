@@ -853,7 +853,7 @@ private fun LiveTesterTab(
             if (testBookCover != null) {
                 Spacer(modifier = Modifier.weight(1f))
                 AsyncImage(
-                    model = testBookCover,
+                    model = com.example.util.SecureUrls.toCoverModel(testBookCover),
                     contentDescription = "Cover preview",
                     modifier = Modifier
                         .size(width = 44.dp, height = 58.dp)

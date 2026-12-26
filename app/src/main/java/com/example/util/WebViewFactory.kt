@@ -29,8 +29,13 @@ object WebViewFactory {
     open class SafeWebViewClient(
         private val onPageFinishedCallback: ((WebView?, String?) -> Unit)? = null,
         private val onPageStartedCallback: ((WebView?, String?, Bitmap?) -> Unit)? = null,
-        private val onUrlChanged: ((String) -> Unit)? = null
+        private val onUrlChanged: ((String) -> Unit)? = null,
+        private val onBlockedInsecureSite: ((String) -> Unit)? = null
     ) : WebViewClient() {
+
+        // Tracks the last URL auto-upgraded from http:// -> https:// to avoid an infinite redirect
+        // loop if a server strictly bounces https:// back to unencrypted http://.
+        private var lastUpgradedFromHttp: String? = null
 
         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
             val crashed = detail?.didCrash() == true
@@ -59,6 +64,21 @@ object WebViewFactory {
                 val uri = Uri.parse(url)
                 val scheme = uri.scheme?.lowercase() ?: return false
 
+                // Upgrade remote http:// links to https:// non-destructively. If the server bounces
+                // right back to http://, stop looping and explain that HTTPS is required.
+                if (SecureUrls.isLegacyRemoteHttp(url)) {
+                    val upgraded = SecureUrls.toFetchUrl(url)
+                    if (upgraded != lastUpgradedFromHttp) {
+                        lastUpgradedFromHttp = upgraded
+                        onUrlChanged?.invoke(upgraded)
+                        view?.loadUrl(upgraded)
+                        return true
+                    }
+                    Log.w(TAG, "Blocked http-only redirect loop for $url")
+                    onBlockedInsecureSite?.invoke(SecureUrls.HTTPS_ONLY_EXPLANATION)
+                    return true
+                }
+
                 // Standard web schemes are loaded inside the WebView
                 if (scheme == "http" || scheme == "https" || scheme == "about" || scheme == "data" || scheme == "blob") {
                     onUrlChanged?.invoke(url)
@@ -75,10 +95,28 @@ object WebViewFactory {
             }
         }
 
+        override fun onReceivedError(
+            view: WebView?,
+            request: WebResourceRequest?,
+            error: WebResourceError?
+        ) {
+            super.onReceivedError(view, request, error)
+            if (request?.isForMainFrame == true) {
+                val failingUrl = request.url?.toString()
+                val desc = error?.description?.toString().orEmpty()
+                if (desc.contains("CLEARTEXT", ignoreCase = true) ||
+                    (failingUrl != null && failingUrl == lastUpgradedFromHttp)
+                ) {
+                    onBlockedInsecureSite?.invoke(SecureUrls.HTTPS_ONLY_EXPLANATION)
+                }
+            }
+        }
+
         override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
             // Reject invalid or untrusted TLS certificates so credentials and cookies are never
             // exposed to MITM attacks on untrusted Wi-Fi networks.
             Log.w(TAG, "Rejecting invalid SSL certificate for ${error?.url ?: view?.url}: primaryError=${error?.primaryError}")
+            onBlockedInsecureSite?.invoke(SecureUrls.SSL_ERROR_EXPLANATION)
             try {
                 handler?.cancel()
             } catch (_: Throwable) {}
@@ -92,6 +130,9 @@ object WebViewFactory {
 
         override fun onPageFinished(view: WebView?, url: String?) {
             super.onPageFinished(view, url)
+            if (url != null && url != lastUpgradedFromHttp) {
+                lastUpgradedFromHttp = null
+            }
             if (url != null) onUrlChanged?.invoke(url)
             onPageFinishedCallback?.invoke(view, url)
         }
@@ -132,7 +173,7 @@ object WebViewFactory {
                     view.requestFocusNodeHref(hrefMsg)
                     val targetUrl = hrefMsg.data?.getString("url")
                     if (!targetUrl.isNullOrBlank()) {
-                        view.loadUrl(targetUrl)
+                        view.loadUrl(SecureUrls.toFetchUrl(targetUrl))
                         return true
                     }
                 }

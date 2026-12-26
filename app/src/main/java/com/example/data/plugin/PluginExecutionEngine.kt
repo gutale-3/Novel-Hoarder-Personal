@@ -495,7 +495,7 @@ class PluginExecutionEngine(val config: PluginConfig) : NovelSource {
                         return true
                     }
                 }
-                webView.loadUrl(url)
+                webView.loadUrl(com.example.util.SecureUrls.toFetchUrl(url))
             }
         }
     }

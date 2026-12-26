@@ -5,10 +5,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.text.format.DateUtils
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -44,6 +47,7 @@ fun PhoneSyncCard() {
     var working by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var serviceUrl by remember { mutableStateOf(sync.serviceUrl()) }
+    var showServerLockId by remember { mutableStateOf(false) }
 
     fun report(r: Result<com.example.data.sync.CloudSync.Summary>) {
         message = r.fold(
@@ -65,10 +69,8 @@ fun PhoneSyncCard() {
                 if (on) Text("On", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
             }
             Text(
-                "Your library, chapter lists, downloaded chapters, read/hidden marks, bookmarks, exact reading & " +
-                    "listening spot, shelves, glossaries, text replacement rules, TTS pronunciation rules, per-novel " +
-                    "voice/speed presets, and Up Next queue stay in step on every phone using the same sync " +
-                    "password. Everything is end-to-end encrypted with your password before leaving the phone.",
+                "Keep your library, chapters, and reading spot in sync across phones with one password. " +
+                    "Everything is end-to-end encrypted before it leaves your phone.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -112,8 +114,7 @@ fun PhoneSyncCard() {
                     )
                 }
                 Text(
-                    "Use the same password on your other phone. Pick a long, unique passphrase only you know: " +
-                        "anyone who guesses it could access your library. It can't be recovered, so keep it somewhere safe.",
+                    "Use the same long, unique passphrase on your other phone. It can't be recovered, so save it somewhere safe.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -135,43 +136,65 @@ fun PhoneSyncCard() {
                 Text(
                     when {
                         error != null -> "Last sync failed: $error"
-                        last > 0 -> "Last synced ${DateUtils.getRelativeTimeSpanString(last)} · syncs by itself when you open or leave the app and every few minutes while you read"
+                        last > 0 -> "Last synced ${DateUtils.getRelativeTimeSpanString(last)} · syncs automatically in the background"
                         else -> "Not synced yet"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (!spaceId.isNullOrBlank()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showServerLockId = !showServerLockId }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Text(
+                            "Advanced: Server lock ID",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = if (showServerLockId) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (showServerLockId) "Hide server lock ID" else "Show server lock ID",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    if (showServerLockId) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "Sync Space ID (for private server lock)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    spaceId,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    cm?.setPrimaryClip(ClipData.newPlainText("Inkvault Sync Space ID", spaceId))
-                                    Toast.makeText(context, "Sync Space ID copied", Toast.LENGTH_SHORT).show()
-                                }
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy Sync Space ID", modifier = Modifier.size(18.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Pass to deploy.sh as ALLOWED_SPACES",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        spaceId,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Inkvault Sync Space ID", spaceId))
+                                        Toast.makeText(context, "Sync Space ID copied", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy Sync Space ID", modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }

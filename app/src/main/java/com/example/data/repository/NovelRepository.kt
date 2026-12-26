@@ -26,6 +26,8 @@ class NovelRepository(private val bookDao: BookDao) {
         fun onBookRestored(bookId: String, onlyIfRemoved: Boolean = false)
         fun onChaptersReadChanged(chapterIds: Collection<String>, isRead: Boolean)
         fun onChaptersArchivedChanged(chapterIds: Collection<String>, isArchived: Boolean)
+        fun onChaptersDeleted(chapterIds: Collection<String>)
+        fun onChaptersRestored(chapterIds: Collection<String>, onlyIfDeleted: Boolean = false)
         fun onGlossariesUpserted(glossaries: Collection<GlossaryEntity>)
         fun onGlossariesDeleted(glossaries: Collection<GlossaryEntity>)
         fun onBookmarkDeleted(bookmarkId: String)
@@ -41,8 +43,10 @@ class NovelRepository(private val bookDao: BookDao) {
     private suspend inline fun activeTracker(): SyncChangeTracker? =
         if (coroutineContext[SuppressSyncTracking.Key] != null) null else syncTracker
 
-    private fun ChapterEntity.withExactLength(): ChapterEntity =
-        if (contentLength == content.length) this else copy(contentLength = content.length)
+    private fun ChapterEntity.withExactLength(): ChapterEntity {
+        val exact = content.codePointCount(0, content.length)
+        return if (contentLength == exact) this else copy(contentLength = exact)
+    }
 
     private fun diffBookFields(old: BookEntity, new: BookEntity): Set<String> {
         val changed = LinkedHashSet<String>()
@@ -91,6 +95,8 @@ class NovelRepository(private val bookDao: BookDao) {
                 if (changed.isNotEmpty()) tracker.onBooksFieldsChanged(listOf(book.id), changed)
                 if (old.isDeleted && !book.isDeleted) tracker.onBookRestored(book.id, onlyIfRemoved = false)
             }
+            val liveChapterIds = chapters.filter { !it.isDeleted }.map { it.id }
+            if (liveChapterIds.isNotEmpty()) tracker.onChaptersRestored(liveChapterIds, onlyIfDeleted = true)
         }
     }
 
@@ -147,6 +153,7 @@ class NovelRepository(private val bookDao: BookDao) {
     suspend fun insertChapterAt(chapter: ChapterEntity) {
         bookDao.shiftChaptersFrom(chapter.bookId, chapter.chapterNumber)
         bookDao.insertChapter(chapter.withExactLength())
+        if (!chapter.isDeleted) activeTracker()?.onChaptersRestored(listOf(chapter.id), onlyIfDeleted = true)
     }
 
     fun getArchivedChaptersFlow(bookId: String): Flow<List<ChapterEntity>> = bookDao.getArchivedChaptersForBookFlow(bookId)
@@ -161,14 +168,22 @@ class NovelRepository(private val bookDao: BookDao) {
     fun getChapterOutlineFlow(bookId: String): Flow<List<ChapterEntity>> = bookDao.getChapterOutlineFlow(bookId)
     fun getArchivedChapterOutlineFlow(bookId: String): Flow<List<ChapterEntity>> = bookDao.getArchivedChapterOutlineFlow(bookId)
 
-    suspend fun insertChapter(chapter: ChapterEntity) = bookDao.insertChapter(chapter.withExactLength())
+    suspend fun insertChapter(chapter: ChapterEntity) {
+        bookDao.insertChapter(chapter.withExactLength())
+        if (!chapter.isDeleted) activeTracker()?.onChaptersRestored(listOf(chapter.id), onlyIfDeleted = true)
+    }
 
     suspend fun updateChapterTitle(id: String, title: String) = bookDao.updateChapterTitle(id, title)
 
     suspend fun updateChapterNumber(id: String, number: Int) = bookDao.updateChapterNumber(id, number)
 
-    suspend fun insertChapters(chapters: List<ChapterEntity>) =
+    suspend fun insertChapters(chapters: List<ChapterEntity>) {
         bookDao.insertChapters(chapters.map { it.withExactLength() })
+        val liveIds = chapters.filter { !it.isDeleted }.map { it.id }
+        if (liveIds.isNotEmpty()) activeTracker()?.onChaptersRestored(liveIds, onlyIfDeleted = true)
+    }
+
+    suspend fun fixMismatchedContentLengths(): Int = bookDao.fixMismatchedContentLengths()
 
     // Move Chapter Up / Down (Reordering)
     suspend fun moveChapterUp(bookId: String, chapterId: String) {
@@ -286,34 +301,51 @@ class NovelRepository(private val bookDao: BookDao) {
     }
 
     // Soft delete / restore chapters
-    suspend fun softDeleteChapter(id: String) = bookDao.softDeleteChapterById(id)
-
-    suspend fun softDeleteChapters(ids: List<String>) {
-        for (chunk in ids.chunked(500)) bookDao.softDeleteChaptersByIds(chunk)
+    suspend fun softDeleteChapter(id: String) {
+        bookDao.softDeleteChapterById(id)
+        activeTracker()?.onChaptersDeleted(listOf(id))
     }
 
-    suspend fun restoreChapter(id: String) = bookDao.restoreChapterById(id)
+    suspend fun softDeleteChapters(ids: List<String>) {
+        if (ids.isEmpty()) return
+        for (chunk in ids.chunked(500)) bookDao.softDeleteChaptersByIds(chunk)
+        activeTracker()?.onChaptersDeleted(ids)
+    }
+
+    suspend fun restoreChapter(id: String) {
+        bookDao.restoreChapterById(id)
+        activeTracker()?.onChaptersRestored(listOf(id), onlyIfDeleted = false)
+    }
 
     suspend fun restoreChapters(ids: List<String>) {
+        if (ids.isEmpty()) return
         for (chunk in ids.chunked(500)) bookDao.restoreChaptersByIds(chunk)
+        activeTracker()?.onChaptersRestored(ids, onlyIfDeleted = false)
     }
 
     // Permanently delete chapters
-    suspend fun deleteChapter(id: String) = bookDao.deleteChapterById(id)
+    suspend fun deleteChapter(id: String) {
+        bookDao.deleteChapterById(id)
+        activeTracker()?.onChaptersDeleted(listOf(id))
+    }
 
     suspend fun deleteChapters(ids: List<String>) {
+        if (ids.isEmpty()) return
         for (chunk in ids.chunked(500)) bookDao.deleteChaptersByIds(chunk)
+        activeTracker()?.onChaptersDeleted(ids)
     }
 
     // Trash management
     /** Also removes trashed novels' bookmarks, recaps, glossaries and polished copies. */
     suspend fun emptyTrash() {
         val tracker = activeTracker()
+        val deletedChIds = if (tracker != null) bookDao.getDeletedChapters().map { it.id } else emptyList()
         for (book in bookDao.getDeletedBooks()) {
             bookDao.deleteBookFully(book.id)
             tracker?.onBookSoftDeleted(book.id)
         }
         bookDao.permanentlyDeleteAllDeletedChapters()
+        if (tracker != null && deletedChIds.isNotEmpty()) tracker.onChaptersDeleted(deletedChIds)
     }
 
     suspend fun getChapterCount(bookId: String): Int = bookDao.getChapterCountForBook(bookId)

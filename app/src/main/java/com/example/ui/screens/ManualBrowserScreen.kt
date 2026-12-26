@@ -181,6 +181,13 @@ fun ManualBrowserScreen(viewModel: MainViewModel) {
                                                 targetUrl = if (targetUrl.contains('.') && !targetUrl.contains(' ')) "https://$targetUrl"
                                                 else "https://www.google.com/search?q=" + java.net.URLEncoder.encode(targetUrl, "UTF-8")
                                             }
+                                            if (com.example.util.SecureUrls.isLegacyRemoteHttp(targetUrl)) {
+                                                targetUrl = com.example.util.SecureUrls.toFetchUrl(targetUrl)
+                                                currentWebUrl = targetUrl
+                                                coroutineScope.launch {
+                                                    snackbarHostState.showSnackbar("Switched to https:// — unencrypted http:// is blocked for security.")
+                                                }
+                                            }
                                             webViewInstance?.loadUrl(targetUrl)
                                         }
                                     }
@@ -353,6 +360,12 @@ fun ManualBrowserScreen(viewModel: MainViewModel) {
                                             onPageUrl(url)
                                             canGoBack = this@apply.canGoBack()
                                             canGoForward = this@apply.canGoForward()
+                                        },
+                                        onBlockedInsecureSite = { msg ->
+                                            isWebLoading = false
+                                            coroutineScope.launch {
+                                                snackbarHostState.showSnackbar(msg)
+                                            }
                                         }
                                     ) {}
                                     webChromeClient = object : WebViewFactory.SafeWebChromeClient(
@@ -362,7 +375,7 @@ fun ManualBrowserScreen(viewModel: MainViewModel) {
                                         }
                                     ) {}
                                     webViewInstance = this
-                                    loadUrl(viewModel.manualBrowserUrl)
+                                    loadUrl(com.example.util.SecureUrls.toFetchUrl(viewModel.manualBrowserUrl))
                                 }
                             },
                             update = { view ->

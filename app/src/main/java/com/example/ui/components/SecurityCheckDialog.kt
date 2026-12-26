@@ -92,7 +92,7 @@ fun SecurityCheckDialog(
                                 onPageFinishedCallback = { _, _ -> CookieManager.getInstance().flush() }
                             )
                             webChromeClient = WebViewFactory.SafeWebChromeClient()
-                            loadUrl(url)
+                            loadUrl(com.example.util.SecureUrls.toFetchUrl(url))
                             webView = this
                         }
                     },

@@ -37,5 +37,5 @@ data class ChapterEntity(
     val isArchived: Boolean = false,
     val readAt: Long? = null,
     val isDeleted: Boolean = false,
-    val contentLength: Int = content.length
+    val contentLength: Int = content.codePointCount(0, content.length)
 )

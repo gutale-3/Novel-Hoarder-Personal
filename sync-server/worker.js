@@ -6,7 +6,8 @@
  * service only ever sees random-looking ids and encrypted bytes.
  *
  *   GET    /v1/<space>/<name>   -> the blob, or 404
- *   PUT    /v1/<space>/<name>   -> stores the blob (1 KV write only — no hot-key quota writes!)
+ *   PUT    /v1/<space>/<name>   -> stores the blob (1 KV write only — no hot-key quota writes,
+ *                                  and ZERO KV list() calls on manifest or existing book updates!)
  *   DELETE /v1/<space>          -> paginated delete (<=40 keys/req to stay under CF's 50-subrequest
  *                                  Free-plan cap). Deletes all data blobs FIRST, then __auth LAST.
  *                                  Returns 200 {"complete":false,"deleted":N} while more remain,
@@ -30,11 +31,24 @@ const DEFAULT_MAX_SPACE_BYTES = 250 * 1024 * 1024;
 const DEFAULT_MAX_DELETES_PER_REQUEST = 40;
 const MAX_REQUESTS_PER_MINUTE = 240;
 const RATE_WINDOW_MS = 60_000;
+const QUOTA_CACHE_TTL_MS = 5 * 60_000;
 const ITEM_PATH = /^\/v1\/([0-9a-f]{32})\/([A-Za-z0-9._-]{1,100})$/;
 const SPACE_PATH = /^\/v1\/([0-9a-f]{32})$/;
 
 // Best-effort in-isolate per-IP sliding window limiter (zero KV writes).
 const ipHits = new Map();
+// Per-isolate space usage cache keyed by (SYNC binding -> Map<space, { textKeys, metaKeys, totalBytes, keys: Map<name, bytes>, checkedAt }>)
+// Avoids burning Cloudflare KV's 1,000 list()/day Free-plan limit on large libraries!
+const quotaCaches = new WeakMap();
+
+function getSpaceCache(env) {
+  let cache = quotaCaches.get(env.SYNC);
+  if (!cache) {
+    cache = new Map();
+    quotaCaches.set(env.SYNC, cache);
+  }
+  return cache;
+}
 
 function checkRateLimit(request, now = Date.now()) {
   const ip = request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "unknown";
@@ -65,59 +79,88 @@ async function sha256Hex(text) {
 }
 
 /**
- * Checks per-space key and total-byte limits using KV list + key metadata (read quota only,
- * zero extra KV writes, no 1-write/sec hot key).
- *
- * Rules:
- *  - manifest.json is ALWAYS allowed so reading progress never stops syncing.
- *  - Overwriting an existing non-text key (e.g. book_*.json) is ALWAYS allowed so novel progress
- *    updates continue even if chapter text storage is full.
- *  - New non-text keys are capped at [maxMetaKeys] (default 1000).
- *  - Chapter text bundles (text_*) are capped at [maxTextKeys] (default 2500) AND [maxSpaceBytes]
- *    (default 250 MB total across the space).
+ * Loads or returns cached space usage summary.
+ * Uses KV get() (100,000/day free quota) first to short-circuit reading-progress updates with
+ * ZERO KV list() calls (which have only a 1,000/day free quota on Cloudflare KV!).
  */
-async function checkSpaceQuota(env, space, name, bodyLength, maxTextKeys, maxMetaKeys, maxSpaceBytes) {
-  if (name === "manifest.json") return null;
-  if (typeof env.SYNC.list !== "function") return null;
+async function loadSpaceUsage(env, space, now = Date.now()) {
+  const cache = getSpaceCache(env);
+  const hit = cache.get(space);
+  if (hit && now - hit.checkedAt < QUOTA_CACHE_TTL_MS) {
+    return hit;
+  }
 
-  const targetKey = `${space}/${name}`;
-  const isText = name.startsWith("text_");
-  let exists = false;
-  let existingBytes = 0;
   let textKeys = 0;
   let metaKeys = 0;
   let totalBytes = 0;
-
+  const keys = new Map();
   let cursor;
   do {
     const page = await env.SYNC.list({ prefix: `${space}/`, cursor });
     for (const k of page.keys) {
       if (k.name === `${space}/__auth`) continue;
       const bytes = Number(k.metadata && k.metadata.bytes) || 0;
-      totalBytes += bytes;
       const itemName = k.name.slice(space.length + 1);
+      keys.set(itemName, bytes);
+      totalBytes += bytes;
       if (itemName.startsWith("text_")) textKeys += 1;
       else metaKeys += 1;
-      if (k.name === targetKey) {
-        exists = true;
-        existingBytes = bytes;
-      }
     }
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
 
-  if (isText) {
-    const nextTextKeys = textKeys + (exists ? 0 : 1);
-    const nextTotalBytes = totalBytes - existingBytes + bodyLength;
-    if (nextTextKeys > maxTextKeys) return "chapter text storage key limit reached";
-    if (nextTotalBytes > maxSpaceBytes) return "space storage byte limit reached";
+  const entry = { textKeys, metaKeys, totalBytes, keys, checkedAt: now };
+  if (cache.size > 200) cache.clear();
+  cache.set(space, entry);
+  return entry;
+}
+
+function updateCachedUsageAfterPut(env, space, name, bodyLength) {
+  const cache = getSpaceCache(env);
+  const entry = cache.get(space);
+  if (!entry) return;
+  const hadKey = entry.keys.has(name);
+  const prevBytes = hadKey ? entry.keys.get(name) : 0;
+  entry.keys.set(name, bodyLength);
+  entry.totalBytes = Math.max(0, entry.totalBytes - prevBytes + bodyLength);
+  if (!hadKey) {
+    if (name.startsWith("text_")) entry.textKeys += 1;
+    else entry.metaKeys += 1;
+  }
+}
+
+/**
+ * Checks per-space key and total-byte limits with:
+ *  - ZERO KV writes
+ *  - ZERO KV list() calls for manifest.json or updates to existing book_*.json files
+ *  - Cached KV list() for new keys / chapter text bundles so bulk uploads don't hit 1,000 lists/day.
+ */
+async function checkSpaceQuota(env, space, name, bodyLength, maxTextKeys, maxMetaKeys, maxSpaceBytes) {
+  if (name === "manifest.json") return null;
+  if (typeof env.SYNC.list !== "function") return null;
+
+  const isText = name.startsWith("text_");
+
+  // Fast path for reading-progress / novel-metadata updates: a single KV get() (100k/day quota)
+  // confirms the book_*.json key already exists, so ZERO KV list() calls are consumed!
+  if (!isText) {
+    const existing = await env.SYNC.get(`${space}/${name}`);
+    if (existing !== null) return null;
+    const usage = await loadSpaceUsage(env, space);
+    if (!usage.keys.has(name) && usage.metaKeys >= maxMetaKeys) {
+      return "novel metadata key limit reached";
+    }
     return null;
   }
 
-  // Non-text metadata file (e.g. book_*.json): overwrites always succeed; cap only brand-new keys.
-  if (!exists && metaKeys >= maxMetaKeys) {
-    return "novel metadata key limit reached";
-  }
+  // Chapter text bundle (text_*): check cached usage (1 list scan per isolate TTL, not per bundle).
+  const usage = await loadSpaceUsage(env, space);
+  const exists = usage.keys.has(name);
+  const existingBytes = exists ? usage.keys.get(name) : 0;
+  const nextTextKeys = usage.textKeys + (exists ? 0 : 1);
+  const nextTotalBytes = usage.totalBytes - existingBytes + bodyLength;
+  if (nextTextKeys > maxTextKeys) return "chapter text storage key limit reached";
+  if (nextTotalBytes > maxSpaceBytes) return "space storage byte limit reached";
   return null;
 }
 
@@ -146,6 +189,8 @@ export default {
       const stored = await env.SYNC.get(authKey);
       if (!stored) return new Response(null, { status: 204 });
       if (stored !== tokenHash) return new Response("wrong password", { status: 403 });
+
+      getSpaceCache(env).delete(space);
 
       if (typeof env.SYNC.list === "function" && typeof env.SYNC.delete === "function") {
         const maxDeletes = Number(env.MAX_DELETES_PER_REQUEST) || DEFAULT_MAX_DELETES_PER_REQUEST;
@@ -217,6 +262,7 @@ export default {
 
       if (!stored) await env.SYNC.put(authKey, tokenHash);
       await env.SYNC.put(`${space}/${name}`, body, { metadata: { bytes: body.length } });
+      updateCachedUsageAfterPut(env, space, name, body.length);
       return new Response(null, { status: 204 });
     }
 

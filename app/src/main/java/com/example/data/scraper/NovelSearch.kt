@@ -83,7 +83,7 @@ class NovelSearch(private val context: Context, private val pluginManager: Plugi
 
     suspend fun searchOne(source: SearchSource, query: String): SourceResults {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-        val url = source.urlTemplate.replace("{query}", encoded)
+        val url = com.example.util.SecureUrls.toFetchUrl(source.urlTemplate.replace("{query}", encoded))
 
         // Fast HTTP-first search: avoids spinning up WebViews for plain-HTML sites (including POST forms like WuxiaBox).
         val postBody = source.postBody.takeIf { it.isNotBlank() }?.replace("{query}", encoded)

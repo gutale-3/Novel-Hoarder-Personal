@@ -73,6 +73,10 @@ class LibraryManager(
                 runCatching { removeJunkFromAllChapters(null) }
                 prefs.edit().putBoolean("chapter_nav_junk_removed_v1", true).apply()
             }
+            if (!prefs.getBoolean("content_length_codepoints_v1", false)) {
+                val ok = runCatching { repository.fixMismatchedContentLengths() }.isSuccess
+                if (ok) prefs.edit().putBoolean("content_length_codepoints_v1", true).apply()
+            }
         }
     }
 
