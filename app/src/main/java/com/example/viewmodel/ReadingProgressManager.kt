@@ -104,6 +104,7 @@ class ReadingProgressManager(
     internal suspend fun runAutoArchiveCheck() {
         try {
             val sync = cloudSyncProvider()
+            val manuallyUnhidden = sync?.chapterArchiveVisibleIds().orEmpty()
             val books = repository.getAllBooks()
             books.forEach { book ->
                 val hours = book.autoArchiveHours
@@ -113,7 +114,7 @@ class ReadingProgressManager(
                     val chaptersToArchive = chapters.filter { ch ->
                         ch.isRead && !ch.isArchived && ch.readAt != null &&
                             (now - ch.readAt) >= (hours.toLong() * 60 * 60 * 1000) &&
-                            (sync == null || sync.chapterArchiveVisibleAt(ch.id) == 0L)
+                            ch.id !in manuallyUnhidden
                     }
                     if (chaptersToArchive.isNotEmpty()) {
                         val ids = chaptersToArchive.map { it.id }

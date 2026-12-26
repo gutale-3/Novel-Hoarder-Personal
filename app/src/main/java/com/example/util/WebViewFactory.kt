@@ -104,10 +104,15 @@ object WebViewFactory {
             if (request?.isForMainFrame == true) {
                 val failingUrl = request.url?.toString()
                 val desc = error?.description?.toString().orEmpty()
-                if (desc.contains("CLEARTEXT", ignoreCase = true) ||
-                    (failingUrl != null && failingUrl == lastUpgradedFromHttp)
-                ) {
-                    onBlockedInsecureSite?.invoke(SecureUrls.HTTPS_ONLY_EXPLANATION)
+                val code = error?.errorCode
+                when {
+                    desc.contains("CLEARTEXT", ignoreCase = true) ->
+                        onBlockedInsecureSite?.invoke(SecureUrls.HTTPS_ONLY_EXPLANATION)
+                    code == ERROR_FAILED_SSL_HANDSHAKE ->
+                        onBlockedInsecureSite?.invoke(SecureUrls.SSL_ERROR_EXPLANATION)
+                    failingUrl != null && failingUrl == lastUpgradedFromHttp &&
+                        code != ERROR_HOST_LOOKUP && code != ERROR_TIMEOUT ->
+                        onBlockedInsecureSite?.invoke(SecureUrls.LEGACY_HTTP_FAILURE_HINT)
                 }
             }
         }

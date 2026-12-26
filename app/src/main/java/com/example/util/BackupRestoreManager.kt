@@ -63,7 +63,11 @@ object BackupRestoreManager {
      * Merges incoming backup chapters with local chapters without ever erasing newer or non-blank
      * chapter text already downloaded on this device.
      */
-    private suspend fun mergeAndInsertChapters(repository: NovelRepository, incoming: List<ChapterEntity>) {
+    private suspend fun mergeAndInsertChapters(
+        repository: NovelRepository,
+        incoming: List<ChapterEntity>,
+        sync: com.example.data.sync.CloudSync? = null
+    ) {
         if (incoming.isEmpty()) return
         val byBook = incoming.groupBy { it.bookId }
         val merged = ArrayList<ChapterEntity>(incoming.size)
@@ -94,6 +98,12 @@ object BackupRestoreManager {
             }
         }
         repository.insertChapters(merged)
+        if (sync != null) {
+            val liveIds = merged.filter { !it.isDeleted }.map { it.id }
+            if (liveIds.isNotEmpty()) sync.recordChaptersRestored(liveIds, onlyIfDeleted = true)
+            val restoredTextIds = merged.filter { !it.isDeleted && it.content.isNotBlank() }.map { it.id }
+            if (restoredTextIds.isNotEmpty()) sync.clearLocalSpaceSaved(restoredTextIds)
+        }
     }
 
     /**
@@ -165,15 +175,20 @@ object BackupRestoreManager {
             }
             val json = jsonString ?: return null
             val books = importJsonString(repository, json, context = context)
-            staging.listFiles()?.sortedBy { it.nameWithoutExtension.toIntOrNull() ?: 0 }?.forEach { file ->
-                val batch = ArrayList<ChapterEntity>(300)
-                file.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                    lines.filter { it.isNotBlank() }.forEachIndexed { i, line ->
-                        batch += chapterFromJson(JSONObject(line), i)
-                        if (batch.size >= 300) { mergeAndInsertChapters(repository, batch.toList()); batch.clear() }
+            val prevTracker = repository.syncTracker
+            val sync = com.example.data.sync.CloudSync(context, repository)
+            repository.syncTracker = prevTracker
+            withContext(NovelRepository.SuppressSyncTracking) {
+                staging.listFiles()?.sortedBy { it.nameWithoutExtension.toIntOrNull() ?: 0 }?.forEach { file ->
+                    val batch = ArrayList<ChapterEntity>(300)
+                    file.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                        lines.filter { it.isNotBlank() }.forEachIndexed { i, line ->
+                            batch += chapterFromJson(JSONObject(line), i)
+                            if (batch.size >= 300) { mergeAndInsertChapters(repository, batch.toList(), sync); batch.clear() }
+                        }
                     }
+                    if (batch.isNotEmpty()) mergeAndInsertChapters(repository, batch, sync)
                 }
-                if (batch.isNotEmpty()) mergeAndInsertChapters(repository, batch)
             }
             return books
         } finally {
@@ -572,7 +587,7 @@ object BackupRestoreManager {
                     )
                 }
             }
-            if (chaptersList.isNotEmpty()) mergeAndInsertChapters(repository, chaptersList)
+            if (chaptersList.isNotEmpty()) mergeAndInsertChapters(repository, chaptersList, sync)
 
             // Rows that point at a novel that isn't in this library would fail the whole restore.
             val known = HashMap<String, Boolean>()

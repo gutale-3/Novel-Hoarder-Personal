@@ -296,8 +296,11 @@ interface BookDao {
     suspend fun deleteChapterRecap(chapterId: String)
 
     // --- Bulk Updates / Find-and-Replace ---
-    @Query("UPDATE chapters SET content = :content, contentLength = length(:content) WHERE id = :id")
-    suspend fun updateChapterContent(id: String, content: String)
+    @Query("SELECT downloadedAt FROM chapters WHERE id = :id")
+    suspend fun getChapterDownloadedAt(id: String): Long?
+
+    @Query("UPDATE chapters SET content = :content, contentLength = length(:content), hash = :hash, downloadedAt = :downloadedAt WHERE id = :id")
+    suspend fun updateChapterContent(id: String, content: String, hash: String, downloadedAt: Long)
 
     @Query("UPDATE chapters SET title = :title WHERE id = :id")
     suspend fun updateChapterTitle(id: String, title: String)

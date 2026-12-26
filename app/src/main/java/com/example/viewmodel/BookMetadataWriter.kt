@@ -47,8 +47,10 @@ internal object BookMetadataWriter {
                     addLog("Failed to download book cover (HTTP $responseCode)")
                 }
             } catch (e: Exception) {
-                if (com.example.util.SecureUrls.isLegacyRemoteHttp(coverUrl)) {
-                    addLog("Cover download failed: ${com.example.util.SecureUrls.HTTPS_ONLY_EXPLANATION}")
+                if (e is javax.net.ssl.SSLException) {
+                    addLog("Cover download failed: ${com.example.util.SecureUrls.SSL_ERROR_EXPLANATION}")
+                } else if (com.example.util.SecureUrls.isLegacyRemoteHttp(coverUrl)) {
+                    addLog("Cover download failed (${e.message}): ${com.example.util.SecureUrls.LEGACY_HTTP_FAILURE_HINT}")
                 } else {
                     addLog("Error downloading book cover: ${e.message}")
                 }

@@ -1227,6 +1227,262 @@ class DataSafetyAndPolishTest {
         syncB.merge(syncA.snapshot())
         assertFalse("Restored chapter 3 should be live again on Phone B", repoB.getChapter("b1_3")!!.isDeleted)
     }
+
+    @Test
+    fun backupRestoreBringsBackDeletedChaptersAndSurvivesSync() = runBlocking {
+        fun isolatedContext(prefix: String): Context = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                super.getSharedPreferences("${prefix}_$name", mode)
+        }
+        val ctxA = isolatedContext("phoneA_bak_ch")
+        val ctxB = isolatedContext("phoneB_bak_ch")
+        ctxA.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+        ctxB.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+
+        val book = BookEntity("b1", "https://site/b1", "Backup Novel", "Author", "", null, null, null, 3)
+        val chapters = (1..3).map { n ->
+            ChapterEntity(id = "b1_$n", bookId = "b1", chapterId = "$n", chapterNumber = n, title = "Ch $n", url = "https://site/b1/$n", content = "Chapter body $n", hash = "h$n")
+        }
+        repoA.insertBookAndChapters(book, chapters)
+        repoB.insertBookAndChapters(book, chapters)
+        val syncA = CloudSync(ctxA, repoA)
+        val syncB = CloudSync(ctxB, repoB)
+
+        // Take a full ZIP backup BEFORE deleting chapters 2 and 3
+        val backupFile = BackupRestoreManager.createLocalAutoBackup(ctxA, repoA).getOrThrow()
+
+        // Delete chapters 2 (permanently) and 3 (soft-delete), and sync those deletions to Phone B
+        repoA.deleteChapter("b1_2")
+        repoA.softDeleteChapter("b1_3")
+        syncB.merge(syncA.snapshot())
+        assertEquals(listOf("b1_1"), repoA.getChapters("b1").map { it.id })
+        assertEquals(listOf("b1_1"), repoB.getChapters("b1").map { it.id })
+
+        // Restore the backup on Phone A -> chapters 2 and 3 MUST return AND survive the next sync on BOTH phones!
+        delay(10)
+        BackupRestoreManager.restoreFullBackupZip(ctxA, repoA, Uri.fromFile(backupFile)).getOrThrow()
+        assertEquals(listOf("b1_1", "b1_2", "b1_3"), repoA.getChapters("b1").map { it.id })
+
+        // Sync with Phone B (which still held the old deletion tombstones)
+        syncA.merge(syncB.snapshot())
+        assertEquals("Restored chapters must survive sync on Phone A", listOf("b1_1", "b1_2", "b1_3"), repoA.getChapters("b1").map { it.id })
+        syncB.merge(syncA.snapshot())
+        assertEquals("Restored chapters must also revive on Phone B", listOf("b1_1", "b1_2", "b1_3"), repoB.getChapters("b1").map { it.id })
+    }
+
+    @Test
+    fun editedChapterTextFindAndReplaceAndRenamedChaptersSyncWithZeroUploadLoop() = runBlocking {
+        fun isolatedContext(prefix: String): Context = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                super.getSharedPreferences("${prefix}_$name", mode)
+        }
+        val ctxA = isolatedContext("phoneA_edit")
+        val ctxB = isolatedContext("phoneB_edit")
+        listOf(ctxA, ctxB).forEach {
+            it.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+            it.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        }
+
+        val storeMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val putCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            when (ex.requestMethod) {
+                "GET" -> {
+                    val v = storeMap[path]
+                    if (v == null) ex.sendResponseHeaders(404, -1)
+                    else {
+                        val b = v.toByteArray()
+                        ex.sendResponseHeaders(200, b.size.toLong())
+                        ex.responseBody.use { it.write(b) }
+                    }
+                }
+                "PUT" -> {
+                    putCount.incrementAndGet()
+                    storeMap[path] = ex.requestBody.bufferedReader().use { it.readText() }
+                    ex.sendResponseHeaders(204, -1)
+                }
+                else -> ex.sendResponseHeaders(405, -1)
+            }
+        }
+        server.start()
+        try {
+            val book = BookEntity("b1", "https://site/b1", "Edit Novel", "Author", "", null, null, null, 2)
+            repoA.insertBookAndChapters(
+                book,
+                listOf(
+                    ChapterEntity(id = "b1_1", bookId = "b1", chapterId = "1", chapterNumber = 1, title = "Ch 1", url = "https://site/b1/1", content = "Old cat prose.", hash = ContentHash.of("Old cat prose."), downloadedAt = 1000L),
+                    ChapterEntity(id = "b1_2", bookId = "b1", chapterId = "2", chapterNumber = 2, title = "Ch 2", url = "https://site/b1/2", content = "Second chapter.", hash = ContentHash.of("Second chapter."), downloadedAt = 1000L)
+                )
+            )
+            val url = "http://127.0.0.1:${server.address.port}"
+            val syncA = CloudSync(ctxA, repoA).apply { setServiceUrl(url) }
+            val syncB = CloudSync(ctxB, repoB).apply { setServiceUrl(url) }
+
+            // Initial two-phone sync
+            syncA.setPassword("edit-sync-test-pass").getOrThrow()
+            syncA.syncText().getOrThrow()
+            syncB.setPassword("edit-sync-test-pass").getOrThrow()
+            syncB.syncText().getOrThrow()
+            assertEquals("Old cat prose.", repoB.getChapter("b1_1")!!.content)
+
+            // 1. Edit chapter 1 text (same-length edit too, like Find & Replace "cat" -> "dog") AND rename chapter 2 on Phone A
+            repoA.updateChapterContent("b1_1", "Old dog prose.")
+            repoA.updateChapterTitle("b1_2", "Chapter 2: The Awakening")
+
+            // Sync A -> B
+            syncA.syncNow().getOrThrow()
+            syncA.syncText().getOrThrow()
+            syncB.syncNow().getOrThrow()
+            syncB.syncText().getOrThrow()
+
+            // Phone B MUST have both the edited text AND the renamed title!
+            assertEquals("Edited chapter text must sync to Phone B", "Old dog prose.", repoB.getChapter("b1_1")!!.content)
+            assertEquals("Renamed chapter title must sync to Phone B", "Chapter 2: The Awakening", repoB.getChapter("b1_2")!!.title)
+
+            // 10 idle alternating sync rounds MUST produce 0 uploads!
+            val baselinePuts = putCount.get()
+            repeat(10) {
+                syncA.syncNow().getOrThrow()
+                syncA.syncText().getOrThrow()
+                syncB.syncNow().getOrThrow()
+                syncB.syncText().getOrThrow()
+            }
+            assertEquals("Edited/renamed chapters must produce 0 uploads across 10 idle rounds", 0, putCount.get() - baselinePuts)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun spaceSaverOnOnePhoneProducesZeroUploadLoopsAndPreservesOtherPhonesChapters() = runBlocking {
+        fun isolatedContext(prefix: String): Context = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                super.getSharedPreferences("${prefix}_$name", mode)
+        }
+        val ctxA = isolatedContext("phoneA_ss")
+        val ctxB = isolatedContext("phoneB_ss")
+        listOf(ctxA, ctxB).forEach {
+            it.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+            it.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        }
+
+        val storeMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val putCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            when (ex.requestMethod) {
+                "GET" -> {
+                    val v = storeMap[path]
+                    if (v == null) ex.sendResponseHeaders(404, -1)
+                    else {
+                        val b = v.toByteArray()
+                        ex.sendResponseHeaders(200, b.size.toLong())
+                        ex.responseBody.use { it.write(b) }
+                    }
+                }
+                "PUT" -> {
+                    putCount.incrementAndGet()
+                    storeMap[path] = ex.requestBody.bufferedReader().use { it.readText() }
+                    ex.sendResponseHeaders(204, -1)
+                }
+                else -> ex.sendResponseHeaders(405, -1)
+            }
+        }
+        server.start()
+        try {
+            val book = BookEntity("b1", "https://site/b1", "Space Saver Novel", "Author", "", null, null, null, 2)
+            repoA.insertBookAndChapters(
+                book,
+                listOf(
+                    ChapterEntity(id = "b1_1", bookId = "b1", chapterId = "1", chapterNumber = 1, title = "Ch 1", url = "https://site/b1/1", content = "Chapter 1 text", hash = ContentHash.of("Chapter 1 text"), isRead = true, readAt = 1000L, downloadedAt = 1000L),
+                    ChapterEntity(id = "b1_2", bookId = "b1", chapterId = "2", chapterNumber = 2, title = "Ch 2", url = "https://site/b1/2", content = "Chapter 2 text", hash = ContentHash.of("Chapter 2 text"), isRead = false, downloadedAt = 1000L)
+                )
+            )
+            val url = "http://127.0.0.1:${server.address.port}"
+            val syncA = CloudSync(ctxA, repoA).apply { setServiceUrl(url) }
+            val syncB = CloudSync(ctxB, repoB).apply { setServiceUrl(url) }
+
+            // Initial two-phone sync
+            syncA.setPassword("space-saver-zero-loop").getOrThrow()
+            syncA.syncText().getOrThrow()
+            syncB.setPassword("space-saver-zero-loop").getOrThrow()
+            syncB.syncText().getOrThrow()
+            syncA.syncNow().getOrThrow(); syncA.syncText().getOrThrow()
+            syncB.syncNow().getOrThrow(); syncB.syncText().getOrThrow()
+
+            // Space Saver runs on Phone A ONLY (clears read chapter 1 on Phone A)
+            assertEquals(1, repoA.pruneOldReadChapters(0))
+            assertEquals("", repoA.getChapter("b1_1")!!.content)
+
+            // 10 alternating sync rounds MUST produce 0 uploads AND keep Space Saver respected on A + text intact on B!
+            val baselinePuts = putCount.get()
+            repeat(10) {
+                syncA.syncNow().getOrThrow()
+                syncA.syncText().getOrThrow()
+                syncB.syncNow().getOrThrow()
+                syncB.syncText().getOrThrow()
+            }
+            assertEquals("Space Saver on one phone must produce 0 uploads across 10 rounds", 0, putCount.get() - baselinePuts)
+            assertEquals("Phone A should keep chapter 1 cleared", "", repoA.getChapter("b1_1")!!.content)
+            assertEquals("Phone B must keep chapter 1 intact", "Chapter 1 text", repoB.getChapter("b1_1")!!.content)
+
+            // Even if Phone A later downloads a new chapter 3 in the same bucket, it merges without dropping ch 1!
+            repoA.insertChapter(
+                ChapterEntity(id = "b1_3", bookId = "b1", chapterId = "3", chapterNumber = 3, title = "Ch 3", url = "https://site/b1/3", content = "Chapter 3 text", hash = ContentHash.of("Chapter 3 text"), downloadedAt = 2000L)
+            )
+            syncA.syncNow().getOrThrow()
+            syncA.syncText().getOrThrow()
+            syncB.syncNow().getOrThrow()
+            syncB.syncText().getOrThrow()
+            assertEquals("Chapter 3 text", repoB.getChapter("b1_3")!!.content)
+            assertEquals("Chapter 1 text", repoB.getChapter("b1_1")!!.content)
+
+            val afterNewChPuts = putCount.get()
+            repeat(5) {
+                syncA.syncNow().getOrThrow(); syncA.syncText().getOrThrow()
+                syncB.syncNow().getOrThrow(); syncB.syncText().getOrThrow()
+            }
+            assertEquals("After downloading ch 3 on Space-Saved phone, 5 idle rounds must produce 0 uploads", 0, putCount.get() - afterNewChPuts)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun autoArchiveCheckWith2000UnhiddenChaptersIsFastLinearTime() = runBlocking {
+        val ctxA = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                super.getSharedPreferences("phoneA_fastarch_$name", mode)
+        }
+        ctxA.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().clear().commit()
+
+        val oldReadAt = System.currentTimeMillis() - 48L * 60 * 60 * 1000L
+        val book = BookEntity("b1", "https://site/b1", "Mega Novel", "Author", "", null, null, null, 2000, autoArchiveHours = 24)
+        val chapters = (1..2000).map { n ->
+            ChapterEntity(id = "b1_$n", bookId = "b1", chapterId = "$n", chapterNumber = n, title = "Ch $n", url = "https://site/b1/$n", content = "x", hash = "h$n", isRead = true, readAt = oldReadAt)
+        }
+        repoA.insertBookAndChapters(book, chapters)
+        val syncA = CloudSync(ctxA, repoA)
+        // Manually un-hide all 2,000 chapters
+        repoA.updateChaptersArchiveStatus(chapters.map { it.id }, false)
+
+        val container = com.example.NovelHoarderApp.getContainer(app)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val progressA = ReadingProgressManager(app, repoA, container.tts, scope) { syncA }
+            val startMs = System.currentTimeMillis()
+            progressA.runAutoArchiveCheck()
+            val elapsedMs = System.currentTimeMillis() - startMs
+            assertTrue("Auto-archive check over 2,000 unhidden chapters must be fast O(N), took ${elapsedMs}ms", elapsedMs < 500L)
+            assertEquals("None of the 2,000 manually unhidden chapters should be re-archived", 0, repoA.getChapters("b1").count { it.isArchived })
+        } finally {
+            scope.cancel()
+        }
+    }
 }
+
 
 

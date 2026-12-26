@@ -28,6 +28,9 @@ object SecureUrls {
     const val HTTPS_ONLY_EXPLANATION =
         "This site only supports unencrypted http://, which Inkvault blocks to protect your logins and reading data. Sites without HTTPS cannot be loaded."
 
+    const val LEGACY_HTTP_FAILURE_HINT =
+        "Could not connect over https://. Check your internet connection — or, if this site only works over unencrypted http://, Inkvault blocks it for your security."
+
     const val SSL_ERROR_EXPLANATION =
         "Blocked an untrusted or expired HTTPS certificate to protect your privacy."
 

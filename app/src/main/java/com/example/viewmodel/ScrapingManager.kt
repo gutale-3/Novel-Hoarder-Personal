@@ -509,7 +509,7 @@ class ScrapingManager(
                     val isHttp = com.example.util.SecureUrls.isLegacyRemoteHttp(url) ||
                         com.example.util.SecureUrls.isLegacyRemoteHttp(bookUrl)
                     val failureMsg = if (isHttp) {
-                        "Could not load Table of Contents. ${com.example.util.SecureUrls.HTTPS_ONLY_EXPLANATION}"
+                        "Could not load Table of Contents. ${com.example.util.SecureUrls.LEGACY_HTTP_FAILURE_HINT}"
                     } else {
                         "Could not load Table of Contents."
                     }
@@ -918,8 +918,8 @@ class ScrapingManager(
 
             if (bookEntity == null) {
                 if (wasLegacyHttp) {
-                    addLog("ABORTED: ${com.example.util.SecureUrls.HTTPS_ONLY_EXPLANATION}")
-                    scrapingStatus = "● HTTPS required"
+                    addLog("ABORTED: ${com.example.util.SecureUrls.LEGACY_HTTP_FAILURE_HINT}")
+                    scrapingStatus = "● Connection failed"
                 } else {
                     addLog("ABORTED: Cannot load book metadata or bypass Cloudflare.")
                     scrapingStatus = "● Blocked"

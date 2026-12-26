@@ -22,25 +22,41 @@ KV_ID=65ac7c9b8b8e4bf48b26293a63a152bf   # the "inkvault-sync" KV namespace
 ACCOUNT=$(curl -fsS "$API/accounts" -H "$AUTH" | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"][0]["id"])')
 
 # Preserve existing ALLOWED_SPACES binding unless explicitly passed in the environment.
+# Fail closed if settings cannot be read (so a transient API/network error NEVER unlocks the server!).
 EXISTING_ALLOWED=""
 if [ -z "${ALLOWED_SPACES+x}" ]; then
-  EXISTING_ALLOWED=$(curl -sS "$API/accounts/$ACCOUNT/workers/scripts/inkvault-sync/settings" -H "$AUTH" \
-    | python3 -c '
+  SETTINGS_RESP=$(curl -sS -w '\n%{http_code}' "$API/accounts/$ACCOUNT/workers/scripts/inkvault-sync/settings" -H "$AUTH")
+  SETTINGS_CODE=$(printf '%s' "$SETTINGS_RESP" | tail -n 1)
+  SETTINGS_BODY=$(printf '%s' "$SETTINGS_RESP" | sed '$d')
+  if [ "$SETTINGS_CODE" = "200" ]; then
+    EXISTING_ALLOWED=$(printf '%s' "$SETTINGS_BODY" | python3 -c '
 import json, sys
-try:
-    data = json.load(sys.stdin)
-    for b in (data.get("result") or {}).get("bindings") or []:
-        if b.get("name") == "ALLOWED_SPACES" and b.get("text"):
-            print(b["text"])
-            break
-except Exception:
-    pass
-' || true)
+data = json.load(sys.stdin)
+if not data.get("success"):
+    sys.stderr.write("ERROR: Cloudflare settings response had success=false.\n")
+    sys.exit(1)
+for b in (data.get("result") or {}).get("bindings") or []:
+    if b.get("name") == "ALLOWED_SPACES" and b.get("text"):
+        print(b["text"])
+        break
+')
+  elif [ "$SETTINGS_CODE" = "404" ]; then
+    EXISTING_ALLOWED=""
+  else
+    echo "ERROR: Could not read existing Worker settings (HTTP $SETTINGS_CODE). Aborting to avoid accidentally removing ALLOWED_SPACES." >&2
+    exit 1
+  fi
 fi
 
 FINAL_ALLOWED="${ALLOWED_SPACES:-$EXISTING_ALLOWED}"
 if [ "$FINAL_ALLOWED" = "none" ]; then
   FINAL_ALLOWED=""
+elif [ -z "$FINAL_ALLOWED" ]; then
+  echo "ERROR: Refusing to deploy without ALLOWED_SPACES (that would leave your sync server open to strangers)." >&2
+  echo "Copy your Sync Space ID from Settings -> Sync between phones -> Advanced: Server lock ID and run:" >&2
+  echo "  ALLOWED_SPACES=<your-32-hex-space-id> ./sync-server/deploy.sh" >&2
+  echo "Or pass ALLOWED_SPACES=none if you intentionally want public access." >&2
+  exit 1
 fi
 
 METADATA=$(KV_ID="$KV_ID" FINAL_ALLOWED="$FINAL_ALLOWED" python3 -c '

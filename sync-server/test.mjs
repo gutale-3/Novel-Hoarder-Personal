@@ -251,6 +251,8 @@ const call = (env, method, path, token, body, ip = `10.0.0.${(ipCounter++ % 200)
 // 7. End-to-end test of sync-server/deploy.sh against a real mock Cloudflare API HTTP server!
 {
   let savedBindings = [];
+  let failSettingsWith500 = false;
+  let putCalls = 0;
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const c of req) chunks.push(c);
@@ -259,8 +261,14 @@ const call = (env, method, path, token, body, ip = `10.0.0.${(ipCounter++ % 200)
     if (req.method === "GET" && req.url === "/accounts") {
       res.end(JSON.stringify({ success: true, result: [{ id: "acct-123" }] }));
     } else if (req.method === "GET" && req.url === "/accounts/acct-123/workers/scripts/inkvault-sync/settings") {
-      res.end(JSON.stringify({ success: true, result: { bindings: savedBindings } }));
+      if (failSettingsWith500) {
+        res.statusCode = 500;
+        res.end(JSON.stringify({ success: false, errors: [{ message: "simulated outage" }] }));
+      } else {
+        res.end(JSON.stringify({ success: true, result: { bindings: savedBindings } }));
+      }
     } else if (req.method === "PUT" && req.url === "/accounts/acct-123/workers/scripts/inkvault-sync") {
+      putCalls++;
       const m = body.match(/name="metadata"[\s\S]*?\r\n\r\n(\{[\s\S]*?\})\r\n--/);
       assert.ok(m, "deploy.sh must upload JSON metadata multipart field");
       const meta = JSON.parse(m[1]);
@@ -289,18 +297,30 @@ const call = (env, method, path, token, body, ip = `10.0.0.${(ipCounter++ % 200)
     const deployScript = join(__dirname, "deploy.sh");
     const mySpace = "1234567890abcdef1234567890abcdef";
 
-    // (a) Deploy with ALLOWED_SPACES set
+    // (a) Deploying without ALLOWED_SPACES when no existing lock exists MUST abort (fail closed!)
+    await assert.rejects(() => execFileAsync("bash", [deployScript], { env: baseEnv }));
+    assert.equal(putCalls, 0, "must NOT upload when refusing unlocked deploy");
+
+    // (b) Deploy with ALLOWED_SPACES set
     const r1 = await execFileAsync("bash", [deployScript], { env: { ...baseEnv, ALLOWED_SPACES: mySpace } });
     assert.ok(r1.stdout.includes("https://inkvault-sync.testowner.workers.dev"));
     assert.ok(r1.stdout.includes(`ALLOWED_SPACES=${mySpace}`));
     assert.equal(savedBindings.find((b) => b.name === "ALLOWED_SPACES")?.text, mySpace);
 
-    // (b) Re-deploy WITHOUT ALLOWED_SPACES -> MUST preserve existing binding automatically!
+    // (c) Re-deploy WITHOUT ALLOWED_SPACES when settings endpoint returns 500 -> MUST abort & NOT overwrite!
+    const putsBeforeError = putCalls;
+    failSettingsWith500 = true;
+    await assert.rejects(() => execFileAsync("bash", [deployScript], { env: baseEnv }));
+    assert.equal(putCalls, putsBeforeError, "must NOT overwrite Worker when settings check fails");
+    assert.equal(savedBindings.find((b) => b.name === "ALLOWED_SPACES")?.text, mySpace);
+    failSettingsWith500 = false;
+
+    // (d) Re-deploy WITHOUT ALLOWED_SPACES when settings succeeds -> preserves existing binding automatically!
     const r2 = await execFileAsync("bash", [deployScript], { env: baseEnv });
     assert.ok(r2.stdout.includes(`ALLOWED_SPACES=${mySpace}`));
     assert.equal(savedBindings.find((b) => b.name === "ALLOWED_SPACES")?.text, mySpace);
 
-    // (c) Deploy with ALLOWED_SPACES=none -> explicitly clears lock
+    // (e) Deploy with ALLOWED_SPACES=none -> explicitly clears lock
     const r3 = await execFileAsync("bash", [deployScript], { env: { ...baseEnv, ALLOWED_SPACES: "none" } });
     assert.ok(r3.stdout.includes("WARNING: ALLOWED_SPACES is not set"));
     assert.equal(savedBindings.find((b) => b.name === "ALLOWED_SPACES"), undefined);

@@ -28,6 +28,9 @@ class NovelRepository(private val bookDao: BookDao) {
         fun onChaptersArchivedChanged(chapterIds: Collection<String>, isArchived: Boolean)
         fun onChaptersDeleted(chapterIds: Collection<String>)
         fun onChaptersRestored(chapterIds: Collection<String>, onlyIfDeleted: Boolean = false)
+        fun onChapterTitleChanged(chapterId: String)
+        fun onChaptersTextUpdated(chapterIds: Collection<String>)
+        fun onChaptersSpaceSaved(bookId: String, chapters: Collection<ChapterEntity>)
         fun onGlossariesUpserted(glossaries: Collection<GlossaryEntity>)
         fun onGlossariesDeleted(glossaries: Collection<GlossaryEntity>)
         fun onBookmarkDeleted(bookmarkId: String)
@@ -97,6 +100,8 @@ class NovelRepository(private val bookDao: BookDao) {
             }
             val liveChapterIds = chapters.filter { !it.isDeleted }.map { it.id }
             if (liveChapterIds.isNotEmpty()) tracker.onChaptersRestored(liveChapterIds, onlyIfDeleted = true)
+            val withTextIds = chapters.filter { !it.isDeleted && it.content.isNotBlank() }.map { it.id }
+            if (withTextIds.isNotEmpty()) tracker.onChaptersTextUpdated(withTextIds)
         }
     }
 
@@ -138,8 +143,10 @@ class NovelRepository(private val bookDao: BookDao) {
     suspend fun getChapters(bookId: String): List<ChapterEntity> = bookDao.getChaptersForBook(bookId)
 
     suspend fun getChapterSyncRows(bookId: String): List<ChapterEntity> = bookDao.getChapterSyncRows(bookId)
-    suspend fun setChapterText(id: String, content: String, hash: String, downloadedAt: Long) =
+    suspend fun setChapterText(id: String, content: String, hash: String, downloadedAt: Long) {
         bookDao.setChapterText(id, content, hash, downloadedAt)
+        if (content.isNotBlank()) activeTracker()?.onChaptersTextUpdated(listOf(id))
+    }
 
     /** Hidden and trashed chapters too. */
     suspend fun getAllChaptersIncludingHidden(bookId: String): List<ChapterEntity> =
@@ -153,7 +160,11 @@ class NovelRepository(private val bookDao: BookDao) {
     suspend fun insertChapterAt(chapter: ChapterEntity) {
         bookDao.shiftChaptersFrom(chapter.bookId, chapter.chapterNumber)
         bookDao.insertChapter(chapter.withExactLength())
-        if (!chapter.isDeleted) activeTracker()?.onChaptersRestored(listOf(chapter.id), onlyIfDeleted = true)
+        val tracker = activeTracker()
+        if (tracker != null && !chapter.isDeleted) {
+            tracker.onChaptersRestored(listOf(chapter.id), onlyIfDeleted = true)
+            if (chapter.content.isNotBlank()) tracker.onChaptersTextUpdated(listOf(chapter.id))
+        }
     }
 
     fun getArchivedChaptersFlow(bookId: String): Flow<List<ChapterEntity>> = bookDao.getArchivedChaptersForBookFlow(bookId)
@@ -170,17 +181,27 @@ class NovelRepository(private val bookDao: BookDao) {
 
     suspend fun insertChapter(chapter: ChapterEntity) {
         bookDao.insertChapter(chapter.withExactLength())
-        if (!chapter.isDeleted) activeTracker()?.onChaptersRestored(listOf(chapter.id), onlyIfDeleted = true)
+        val tracker = activeTracker()
+        if (tracker != null && !chapter.isDeleted) {
+            tracker.onChaptersRestored(listOf(chapter.id), onlyIfDeleted = true)
+            if (chapter.content.isNotBlank()) tracker.onChaptersTextUpdated(listOf(chapter.id))
+        }
     }
 
-    suspend fun updateChapterTitle(id: String, title: String) = bookDao.updateChapterTitle(id, title)
+    suspend fun updateChapterTitle(id: String, title: String) {
+        bookDao.updateChapterTitle(id, title)
+        activeTracker()?.onChapterTitleChanged(id)
+    }
 
     suspend fun updateChapterNumber(id: String, number: Int) = bookDao.updateChapterNumber(id, number)
 
     suspend fun insertChapters(chapters: List<ChapterEntity>) {
         bookDao.insertChapters(chapters.map { it.withExactLength() })
+        val tracker = activeTracker() ?: return
         val liveIds = chapters.filter { !it.isDeleted }.map { it.id }
-        if (liveIds.isNotEmpty()) activeTracker()?.onChaptersRestored(liveIds, onlyIfDeleted = true)
+        if (liveIds.isNotEmpty()) tracker.onChaptersRestored(liveIds, onlyIfDeleted = true)
+        val withTextIds = chapters.filter { !it.isDeleted && it.content.isNotBlank() }.map { it.id }
+        if (withTextIds.isNotEmpty()) tracker.onChaptersTextUpdated(withTextIds)
     }
 
     suspend fun fixMismatchedContentLengths(): Int = bookDao.fixMismatchedContentLengths()
@@ -403,7 +424,13 @@ class NovelRepository(private val bookDao: BookDao) {
     suspend fun deleteChapterRecap(chapterId: String) = bookDao.deleteChapterRecap(chapterId)
 
     // --- Bulk Updates / Find-and-Replace ---
-    suspend fun updateChapterContent(id: String, content: String) = bookDao.updateChapterContent(id, content)
+    suspend fun updateChapterContent(id: String, content: String) {
+        val prevAt = bookDao.getChapterDownloadedAt(id) ?: 0L
+        val newHash = com.example.util.ContentHash.of(content)
+        val newAt = maxOf(System.currentTimeMillis(), prevAt + 1L)
+        bookDao.updateChapterContent(id, content, newHash, newAt)
+        if (content.isNotBlank()) activeTracker()?.onChaptersTextUpdated(listOf(id))
+    }
 
     // --- Bookmarks ---
     fun getBookmarksFlow(bookId: String): Flow<List<BookmarkEntity>> = bookDao.getBookmarksForBookFlow(bookId)
@@ -533,8 +560,38 @@ class NovelRepository(private val bookDao: BookDao) {
     suspend fun searchAllChapters(query: String, limit: Int = 100): List<ChapterEntity> = bookDao.searchAllChapters(query, limit)
 
     // --- Storage Space Reclamation ---
-    suspend fun clearReadChaptersContent(bookId: String): Int = bookDao.clearReadChaptersContent(bookId)
-    suspend fun clearAllReadChaptersContent(): Int = bookDao.clearAllReadChaptersContent()
+    suspend fun clearReadChaptersContent(bookId: String): Int {
+        val tracker = activeTracker()
+        val book = if (tracker != null) bookDao.getBookById(bookId) else null
+        val cleared = if (tracker != null && book != null && book.url.isNotBlank() && !book.url.startsWith("local://", ignoreCase = true)) {
+            bookDao.getChapterSyncRows(bookId).filter {
+                it.isRead && it.contentLength > 0 && it.url.isNotBlank() && !it.url.startsWith("local://", ignoreCase = true)
+            }
+        } else emptyList()
+        val count = bookDao.clearReadChaptersContent(bookId)
+        if (tracker != null && cleared.isNotEmpty()) tracker.onChaptersSpaceSaved(bookId, cleared)
+        return count
+    }
+
+    suspend fun clearAllReadChaptersContent(): Int {
+        val tracker = activeTracker()
+        val clearedByBook = if (tracker != null) {
+            getAllBooks()
+                .filter { it.url.isNotBlank() && !it.url.startsWith("local://", ignoreCase = true) }
+                .associate { b ->
+                    b.id to bookDao.getChapterSyncRows(b.id).filter {
+                        it.isRead && it.contentLength > 0 && it.url.isNotBlank() && !it.url.startsWith("local://", ignoreCase = true)
+                    }
+                }
+        } else emptyMap()
+        val count = bookDao.clearAllReadChaptersContent()
+        if (tracker != null) {
+            for ((bid, rows) in clearedByBook) {
+                if (rows.isNotEmpty()) tracker.onChaptersSpaceSaved(bid, rows)
+            }
+        }
+        return count
+    }
     suspend fun getTotalDownloadedChapterCount(): Int = bookDao.getTotalDownloadedChapterCount()
     fun getTotalDownloadedChapterCountFlow(): Flow<Int> = bookDao.getTotalDownloadedChapterCountFlow()
     suspend fun deleteOtherAutoSaveBookmarks(bookId: String, keepId: String) = bookDao.deleteOtherAutoSaveBookmarks(bookId, keepId)
@@ -580,15 +637,16 @@ class NovelRepository(private val bookDao: BookDao) {
      * Returns the total count of chapters whose text was cleared to free device storage.
      */
     suspend fun pruneOldReadChapters(keepLastCount: Int): Int = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val tracker = activeTracker()
         val books = getAllBooks()
         var totalPruned = 0
         for (book in books) {
             if (book.url.startsWith("local://", ignoreCase = true) || book.url.isBlank()) continue
-            val chapters = getChapters(book.id)
+            val chapters = bookDao.getChapterSyncRows(book.id)
             val readWithContent = chapters
                 .filter {
                     it.isRead &&
-                        it.content.isNotBlank() &&
+                        it.contentLength > 0 &&
                         it.url.isNotBlank() &&
                         !it.url.startsWith("local://", ignoreCase = true)
                 }
@@ -600,6 +658,7 @@ class NovelRepository(private val bookDao: BookDao) {
                 for (chunk in ids.chunked(500)) {
                     totalPruned += bookDao.clearChapterContents(chunk)
                 }
+                tracker?.onChaptersSpaceSaved(book.id, toPrune)
             }
         }
         totalPruned
@@ -636,7 +695,7 @@ class NovelRepository(private val bookDao: BookDao) {
             )
         )
 
-        bookDao.updateChapterContent(chapterId, targetSnapshot.content)
+        updateChapterContent(chapterId, targetSnapshot.content)
         bookDao.deleteChapterHistory(targetSnapshot.id)
         return true
     }
@@ -658,7 +717,7 @@ class NovelRepository(private val bookDao: BookDao) {
             )
         )
 
-        bookDao.updateChapterContent(chapterId, targetSnapshot.content)
+        updateChapterContent(chapterId, targetSnapshot.content)
         bookDao.deleteChapterHistory(targetSnapshot.id)
         return true
     }
@@ -691,7 +750,7 @@ class NovelRepository(private val bookDao: BookDao) {
             )
         )
 
-        bookDao.updateChapterContent(chapterId, snap.content)
+        updateChapterContent(chapterId, snap.content)
         return true
     }
 
