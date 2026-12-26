@@ -90,7 +90,7 @@ fun ManualBrowserScreen(viewModel: MainViewModel) {
                 try {
                     WebViewFactory.destroySafely(webViewInstance)
                     webViewInstance = null
-                } catch (e: Throwable) { android.util.Log.w("ManualBrowserScreen", "ManualBrowserScreen error", e) }
+                } catch (e: Throwable) { android.util.Log.w("ManualBrowserScreen", "Failed to destroy manual browser WebView", e) }
             }
         }
 
@@ -210,7 +210,7 @@ fun ManualBrowserScreen(viewModel: MainViewModel) {
                                     )
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.MenuBook,
+                                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
                                         contentDescription = null,
                                         modifier = Modifier.size(14.dp)
                                     )

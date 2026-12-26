@@ -34,13 +34,13 @@ class TtsPlaybackService : Service() {
                     context,
                     Intent(context, TtsPlaybackService::class.java)
                 )
-            } catch (e: Exception) { android.util.Log.w("TtsPlaybackService", "TtsPlaybackService error", e) }
+            } catch (e: Exception) { android.util.Log.w("TtsPlaybackService", "Failed to start foreground TTS service", e) }
         }
 
         fun stop(context: Context) {
             try {
                 context.stopService(Intent(context, TtsPlaybackService::class.java))
-            } catch (e: Exception) { android.util.Log.w("TtsPlaybackService", "TtsPlaybackService error", e) }
+            } catch (e: Exception) { android.util.Log.w("TtsPlaybackService", "Failed to stop TTS service", e) }
         }
 
         fun updateWakeLock(isPlaying: Boolean) {
@@ -77,7 +77,7 @@ class TtsPlaybackService : Service() {
             if (it.isHeld) {
                 try {
                     it.release()
-                } catch (e: Exception) { android.util.Log.w("TtsPlaybackService", "TtsPlaybackService error", e) }
+                } catch (e: Exception) { android.util.Log.w("TtsPlaybackService", "Failed to release TTS wake lock", e) }
             }
         }
     }

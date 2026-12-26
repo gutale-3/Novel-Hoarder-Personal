@@ -10,15 +10,21 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.NovelHoarderApp
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LibraryPrefs
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.PluginManagementScreen
 import com.example.ui.screens.ReaderScreen
+import com.example.ui.screens.ScrapeScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.UpdatesScreen
 import com.example.ui.theme.NovelHoarderTheme
 import com.example.viewmodel.MainViewModel
 import kotlinx.coroutines.runBlocking
@@ -59,6 +65,64 @@ class ScreensTest {
     private fun openReader() {
         ui.setContent { NovelHoarderTheme { ReaderScreen("bk", viewModel, initialChapterId = "bk_2", onBack = {}) } }
         waitFor("Middle line.")
+    }
+
+    @Test fun home_showsContinueReadingAndLibrarySummary() {
+        app.getSharedPreferences("novel_hoarder_prefs", android.content.Context.MODE_PRIVATE)
+            .edit().putLong("progress_at_bk", System.currentTimeMillis()).commit()
+        var openedBookId: String? = null
+        ui.setContent {
+            NovelHoarderTheme {
+                HomeScreen(
+                    viewModel = viewModel,
+                    onNavigateToScrape = {},
+                    onNavigateToLibrary = {},
+                    onOpenBook = { openedBookId = it }
+                )
+            }
+        }
+        waitFor("Continue reading")
+        ui.onNodeWithText("Continue reading").assertIsDisplayed()
+        ui.onAllNodesWithText("Lantern Road")[0].performClick()
+        assertEquals("bk", openedBookId)
+    }
+
+    @Test fun updates_showsSingleCheckControlsWithoutDuplicateHeader() {
+        ui.setContent {
+            NovelHoarderTheme {
+                UpdatesScreen(viewModel = viewModel, onOpenBook = {})
+            }
+        }
+        waitFor("Check now")
+        assertCount(0, "Updates")
+        ui.onNodeWithText("Check now").assertIsDisplayed()
+    }
+
+    @Test fun addScreen_putsUrlAndDownloadFirst_andExpandsMoreOptions() {
+        ui.setContent {
+            NovelHoarderTheme {
+                ScrapeScreen(viewModel = viewModel)
+            }
+        }
+        waitFor("Download from a Link")
+        ui.onNodeWithTag("scrape_url_input").assertIsDisplayed()
+        ui.onNodeWithTag("scrape_start_btn").assertIsDisplayed()
+        assertCount(0, "Novel Title (Optional)")
+        ui.onNodeWithText("More options", substring = true).performClick()
+        waitFor("Novel Title (Optional)")
+        ui.onNodeWithTag("scrape_name_input").assertIsDisplayed()
+    }
+
+    @Test fun settings_showsUnifiedReaderThemePresets() {
+        ui.setContent {
+            NovelHoarderTheme {
+                SettingsScreen(viewModel = viewModel, onBack = {}, onNavigateToPlugins = {})
+            }
+        }
+        ui.onNodeWithTag("settings_list").performScrollToNode(hasText("Reader Theme"))
+        ui.onNodeWithText("Reader Theme").assertIsDisplayed()
+        ui.onNodeWithText("Charcoal").assertExists()
+        ui.onNodeWithText("E-Ink").assertExists()
     }
 
     @Test fun library_menuNamesEveryAction_andSelectingCanBeCancelled() {

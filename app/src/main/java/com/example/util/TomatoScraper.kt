@@ -160,7 +160,7 @@ object TomatoScraper : NovelSource {
         return withContext(Dispatchers.Main) {
             try {
                 webView.evaluateJs("window.__oldPage = true;")
-            } catch (e: Exception) { android.util.Log.w("TomatoScraper", "TomatoScraper error", e) }
+            } catch (e: Exception) { android.util.Log.w("TomatoScraper", "Failed to mark old page before navigation", e) }
             webView.loadUrl(SecureUrls.toFetchUrl(url))
             val challengeWatch = CloudflareDetector.ChallengeWatch("TomatoMTL")
             var attempts = 0

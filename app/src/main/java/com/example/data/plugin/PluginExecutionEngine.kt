@@ -172,14 +172,14 @@ class PluginExecutionEngine(val config: PluginConfig) : NovelSource {
                 try {
                     val filterRe = Regex(config.chapterLinkFilterRegex, RegexOption.IGNORE_CASE)
                     urls = urls.filter { filterRe.containsMatchIn(it) }
-                } catch (e: Exception) { android.util.Log.w("PluginExecutionEngine", "PluginExecutionEngine error", e) }
+                } catch (e: Exception) { android.util.Log.w("PluginExecutionEngine", "Invalid chapterLinkFilterRegex in plugin ${config.id}", e) }
             }
 
             if (config.chapterLinkExcludeRegex.isNotBlank()) {
                 try {
                     val excludeRe = Regex(config.chapterLinkExcludeRegex, RegexOption.IGNORE_CASE)
                     urls = urls.filterNot { excludeRe.containsMatchIn(it) }
-                } catch (e: Exception) { android.util.Log.w("PluginExecutionEngine", "PluginExecutionEngine error", e) }
+                } catch (e: Exception) { android.util.Log.w("PluginExecutionEngine", "Invalid chapterLinkExcludeRegex in plugin ${config.id}", e) }
             }
 
             if (config.reverseOrder) {

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -259,6 +260,7 @@ class MainActivity : ComponentActivity() {
                                         text = when (currentRoute) {
                                             "home" -> "Inkvault"
                                             "scrape" -> "Add a Novel"
+                                            "updates" -> "Updates"
                                             else -> "Inkvault"
                                         },
                                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
@@ -318,7 +320,7 @@ class MainActivity : ComponentActivity() {
                                 NavigationBarItem(
                                     selected = currentRoute == "library",
                                     onClick = { goToTab("library") },
-                                    icon = { Icon(Icons.Default.LibraryBooks, contentDescription = "Library") },
+                                    icon = { Icon(Icons.AutoMirrored.Filled.LibraryBooks, contentDescription = "Library") },
                                     label = { Text("Library") },
                                     modifier = Modifier.testTag("nav_library_tab")
                                 )

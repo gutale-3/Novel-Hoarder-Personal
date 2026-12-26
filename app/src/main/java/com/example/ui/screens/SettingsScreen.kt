@@ -9,6 +9,7 @@ import android.webkit.WebStorage
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -158,7 +160,7 @@ fun SettingsScreen(
         }
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
+            modifier = Modifier.fillMaxSize().padding(padding).testTag("settings_list"),
             contentPadding = screenContentPadding()
         ) {
             item {
@@ -211,12 +213,23 @@ fun SettingsScreen(
             item {
                 SettingsSectionHeader("Library")
                 Text("Default Sort", style = MaterialTheme.typography.labelMedium)
-                Row(modifier = Modifier.padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("recently_read", "title", "author", "progress").forEach { sort ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        "recently_read" to "Recent",
+                        "title" to "Title",
+                        "author" to "Author",
+                        "progress" to "Progress"
+                    ).forEach { (sortKey, sortLabel) ->
                         FilterChip(
-                            selected = settingsManager.librarySort == sort,
-                            onClick = { settingsManager.updateLibrarySort(sort) },
-                            label = { Text(sort.replace("_", " "), softWrap = false) }
+                            selected = settingsManager.librarySort == sortKey,
+                            onClick = { settingsManager.updateLibrarySort(sortKey) },
+                            label = { Text(sortLabel, softWrap = false) }
                         )
                     }
                 }
@@ -275,8 +288,8 @@ fun SettingsScreen(
                             StorageMaintenanceManager.vacuumDatabase(context)
                             refreshStorage()
                             isPruningStorage = false
-                            val msg = if (count > 0) "Pruned text from $count read chapters. Storage reclaimed!"
-                            else "Read chapters are already within the ${settingsManager.keepLastReadChaptersCount} chapter threshold."
+                            val msg = if (count > 0) "Cleaned text from $count read chapters. Storage reclaimed!"
+                            else "Read chapters are already within your keep-last-${settingsManager.keepLastReadChaptersCount} limit."
                             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                         }
                     },

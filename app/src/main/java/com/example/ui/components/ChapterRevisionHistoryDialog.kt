@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -130,7 +131,7 @@ fun ChapterRevisionHistoryDialog(
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                 shape = RoundedCornerShape(8.dp)
                             ) {
-                                Icon(Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Undo", fontWeight = FontWeight.Bold)
                             }
@@ -155,7 +156,7 @@ fun ChapterRevisionHistoryDialog(
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                 shape = RoundedCornerShape(8.dp)
                             ) {
-                                Icon(Icons.Default.Redo, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Redo", fontWeight = FontWeight.Bold)
                             }
@@ -231,7 +232,7 @@ fun ChapterRevisionHistoryDialog(
                                         ) {
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 Icon(
-                                                    imageVector = if (item.isRedo) Icons.Default.Redo else Icons.Default.Restore,
+                                                    imageVector = if (item.isRedo) Icons.AutoMirrored.Filled.Redo else Icons.Default.Restore,
                                                     contentDescription = null,
                                                     modifier = Modifier.size(16.dp),
                                                     tint = if (item.isRedo) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary

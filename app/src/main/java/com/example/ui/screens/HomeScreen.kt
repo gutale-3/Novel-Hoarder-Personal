@@ -11,6 +11,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -178,7 +180,14 @@ fun HomeScreen(
                                 modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
                             )
                         }
-                        FilledIconButton(onClick = { onOpenBook(last.id) }, modifier = Modifier.size(48.dp)) {
+                        FilledIconButton(
+                            onClick = { onOpenBook(last.id) },
+                            modifier = Modifier.size(48.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = "Continue reading ${last.title}")
                         }
                     }
@@ -189,15 +198,37 @@ fun HomeScreen(
         // Library at a glance
         item {
             val chapterSummary = if (totalChaptersCount > totalDownloadedChaptersCount) {
-                "$totalDownloadedChaptersCount chapters downloaded ($totalChaptersCount listed)"
+                "$totalDownloadedChaptersCount downloaded · $totalChaptersCount listed"
             } else {
-                "$totalDownloadedChaptersCount chapters downloaded"
+                "$totalDownloadedChaptersCount chapters saved offline"
             }
-            Text(
-                "$totalBooksCount novels · $chapterSummary",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = com.example.ui.theme.DesignTokens.ShapeMd,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        "$totalBooksCount novels · $chapterSummary",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
 
         // Quick Actions Row
@@ -209,9 +240,10 @@ fun HomeScreen(
                 Button(
                     onClick = onNavigateToScrape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = com.example.ui.theme.DesignTokens.ShapeMd,
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
@@ -225,20 +257,16 @@ fun HomeScreen(
                     Text("Add Novel", fontWeight = FontWeight.Bold)
                 }
 
-                Button(
+                FilledTonalButton(
                     onClick = onNavigateToLibrary,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = com.example.ui.theme.DesignTokens.ShapeMd,
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
                         .testTag("home_to_library_btn")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.LibraryBooks,
+                        imageVector = Icons.AutoMirrored.Filled.LibraryBooks,
                         contentDescription = "Library"
                     )
                     Spacer(modifier = Modifier.width(8.dp))

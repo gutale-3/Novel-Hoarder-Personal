@@ -37,7 +37,7 @@ class ScrapeService : Service() {
                     putExtra(EXTRA_TOTAL_CHAPTERS, totalChapters)
                 }
                 ContextCompat.startForegroundService(context, intent)
-            } catch (e: Exception) { android.util.Log.w("ScrapeService", "ScrapeService error", e) }
+            } catch (e: Exception) { android.util.Log.w("ScrapeService", "Failed to start foreground download service", e) }
         }
 
         fun update(context: Context, currentChapter: Int, status: String) {
@@ -47,7 +47,7 @@ class ScrapeService : Service() {
                 putExtra(EXTRA_STATUS, status)
             }
             // Throws when the app is in the background and the service isn't running.
-            try { context.startService(intent) } catch (e: Exception) { android.util.Log.w("ScrapeService", "ScrapeService error", e) }
+            try { context.startService(intent) } catch (e: Exception) { android.util.Log.w("ScrapeService", "Failed to update download service status", e) }
         }
 
         fun stop(context: Context) {
@@ -104,7 +104,7 @@ class ScrapeService : Service() {
                     } else {
                         startForeground(NOTIFICATION_ID, notification)
                     }
-                } catch (e: Exception) { android.util.Log.w("ScrapeService", "ScrapeService error", e) }
+                } catch (e: Exception) { android.util.Log.w("ScrapeService", "Failed to promote download service to foreground", e) }
             }
             ACTION_UPDATE -> {
                 val currentChapter = intent.getIntExtra(EXTRA_CURRENT_CHAPTER, 0)

@@ -72,20 +72,27 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
     }
 
     /**
-     * Deleting one (non-existent) file is answered with 204 by servers that also know the legacy-only
-     * cleanup, and with 405 by every older one. Harmless on both.
+     * Deletes a single blob from this cloud space.
+     * Returns true if deleted (HTTP 204), false if the server is older than Build 119 (HTTP 404/405).
      */
-    private fun supportsSingleFileDelete(): Boolean {
-        val c = open("text_capability_check.json", "DELETE")
+    fun deleteFile(name: String): Boolean {
+        val c = open(name, "DELETE")
         return try {
             when (c.responseCode) {
                 204 -> true
                 403 -> throw forbiddenException(c)
                 429 -> throw rateLimitException(c)
+                404, 405 -> false
                 else -> false
             }
         } finally { c.disconnect() }
     }
+
+    /**
+     * Deleting one (non-existent) file is answered with 204 by servers that also know the legacy-only
+     * cleanup, and with 405 by every older one. Harmless on both.
+     */
+    private fun supportsSingleFileDelete(): Boolean = deleteFile("text_capability_check.json")
 
     /**
      * Deletes orphaned pre-118 chapter bundles (`text_<hash16>_<n>_<i>.json`) from the cloud space

@@ -1,0 +1,601 @@
+package com.example.viewmodel
+import android.util.Log
+import android.app.Application
+import android.webkit.CookieManager
+import android.webkit.WebView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.example.data.local.BookEntity
+import com.example.data.local.ChapterEntity
+import com.example.data.repository.NovelRepository
+import com.example.data.scraper.SourceManager
+import com.example.util.TomatoScraper
+import com.example.util.CloudflareException
+import com.example.util.NovelCompiler
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.io.IOException
+import kotlin.coroutines.resume
+import com.example.service.ScrapeService
+
+internal fun ScrapingManager.startScrapingNewChaptersImpl() {
+    val book = checkedBookEntity ?: return
+    if (newChaptersList.isEmpty()) return
+    scrapeUrl = book.url
+    scrapeBookName = book.title
+    missingChaptersToScrape = newChaptersList
+    startScrapingMissing()
+    showNewChaptersDialog = false
+}
+
+internal fun ScrapingManager.startScrapingMissingImpl() {
+    if (isScraping) return
+    val url = scrapeUrl.trim()
+    val bookName = scrapeBookName.trim()
+
+    if (url.isEmpty()) {
+        addLog("ERROR: Please enter a Novel or Chapter URL!")
+        return
+    }
+
+    if (missingChaptersToScrape.isEmpty()) {
+        addLog("ERROR: No missing chapters found to scrape. Run search first!")
+        return
+    }
+
+    isScraping = true
+    isScrapePaused = false
+    shouldSkipCurrentChapter = false
+    clearLogs()
+    notifyProgressMade()
+    startWatchdog()
+    addLog("Initiating Scrape Session for ${missingChaptersToScrape.size} Missing Chapters.")
+    scrapingStatus = "● Starting..."
+    ScrapeService.start(
+        application.applicationContext,
+        if (bookName.isNotEmpty()) bookName else "Novel",
+        missingChaptersToScrape.size
+    )
+
+    markSessionActive(url, bookName)
+    scrapeJob = coroutineScope.launch(Dispatchers.IO) {
+        try {
+            runScraperLoop(url, bookName, missingChaptersToScrape)
+        } catch (e: CancellationException) {
+            scrapingStatus = "● Cancelled"
+            addLog("Scraping session cancelled by user.")
+        } catch (e: Exception) {
+            scrapingStatus = "● Error: ${e.message}"
+            addLog("CRITICAL ERROR: ${e.message}")
+            Log.e("ScrapingManager", "Download of missing chapters failed", e)
+        } finally {
+            markSessionEnded()
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                isScraping = false
+                isScrapePaused = false
+                shouldSkipCurrentChapter = false
+                scrapeProgress = 0f
+                ScrapeService.stop(application.applicationContext)
+            }
+        }
+    }
+}
+
+internal fun ScrapingManager.continueScrapingImpl() {
+    if (isScraping) return
+    val url = scrapeUrl.trim()
+    if (url.isEmpty()) {
+        addLog("ERROR: Please enter a Novel or Chapter URL!")
+        return
+    }
+    val scraper = SourceManager.getSourceForUrl(url, pluginManager)
+    val bookId = scraper.parseBookId(url)
+    if (bookId == null) {
+        addLog("ERROR: Could not determine Novel ID from URL.")
+        return
+    }
+
+    isScraping = true
+    isScrapePaused = false
+    shouldSkipCurrentChapter = false
+    clearLogs()
+    notifyProgressMade()
+    startWatchdog()
+    addLog("Finding last downloaded chapter to continue...")
+    scrapingStatus = "● Initializing..."
+    ScrapeService.start(
+        application.applicationContext,
+        if (scrapeBookName.trim().isNotEmpty()) scrapeBookName.trim() else "Novel",
+        0
+    )
+
+    markSessionActive(url, scrapeBookName.trim())
+    scrapeJob = coroutineScope.launch(Dispatchers.IO) {
+        try {
+            // Empty placeholders (from a table-of-contents refresh or update check) don't count.
+            val existingChapters = repository.getChapters(bookId).filter { it.content.isNotBlank() }
+            val maxChapterNum = existingChapters.maxOfOrNull { it.chapterNumber } ?: 0
+            addLog("Last downloaded chapter number: $maxChapterNum")
+
+            withContext(Dispatchers.Main) {
+                fromChapterInput = (maxChapterNum + 1).toString()
+                toChapterInput = "" // all remaining
+                addLog("Resuming scrape from Chapter ${maxChapterNum + 1}")
+            }
+
+            runScraperLoop(url, scrapeBookName.trim())
+        } catch (e: CancellationException) {
+            scrapingStatus = "● Cancelled"
+            addLog("Scraping session cancelled by user.")
+        } catch (e: Exception) {
+            scrapingStatus = "● Error: ${e.message}"
+            addLog("CRITICAL ERROR: ${e.message}")
+            Log.e("ScrapingManager", "Download of new chapters failed", e)
+        } finally {
+            markSessionEnded()
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                isScraping = false
+                isScrapePaused = false
+                shouldSkipCurrentChapter = false
+                scrapeProgress = 0f
+                ScrapeService.stop(application.applicationContext)
+            }
+        }
+    }
+}
+
+
+private class ScrapeSessionHolder(var webView: WebView, var cookies: String)
+
+internal suspend fun ScrapingManager.runScraperLoop(
+    url: String,
+    bookName: String,
+    specificChapters: List<MissingChapter>? = null
+) {
+    val wasLegacyHttp = com.example.util.SecureUrls.isLegacyRemoteHttp(url)
+    val secureUrl = com.example.util.SecureUrls.toFetchUrl(url)
+    if (wasLegacyHttp) {
+        addLog("Unencrypted http:// links are blocked for security — connecting over https:// instead.")
+    }
+    val scraper = SourceManager.getSourceForUrl(secureUrl, pluginManager)
+    addLog("Using source: ${scraper.sourceName}")
+    val bookUrl = canonicalBookUrl(secureUrl, scraper)
+
+    addLog("Initializing scraping WebView on Main thread...")
+    val initialCookies = withContext(Dispatchers.Main) {
+        CookieManager.getInstance().getCookie(bookUrl) ?: ""
+    }
+    val session = ScrapeSessionHolder(createFreshWebView(), initialCookies)
+
+    try {
+        var currentBookState = fetchAndSaveBookMetadata(session, scraper, bookUrl, bookName, wasLegacyHttp)
+            ?: return
+
+        val (chapterUrls, chaptersToProcess) = resolveChaptersToProcess(session.webView, scraper, bookUrl, url, specificChapters)
+        totalChaptersToScrape = chaptersToProcess.size
+        addLog("Preparing to scrape $totalChaptersToScrape chapters...")
+        ScrapeService.start(application.applicationContext, currentBookState.title, totalChaptersToScrape)
+
+        var sessionDownloadedCount = 0
+        val knownByUrl = repository.getAllChaptersIncludingHidden(currentBookState.id)
+            .associateBy { com.example.util.ChapterUrls.normalize(it.url) }
+        val deletedUrls = com.example.util.ChapterUrls.deletedFor(application, currentBookState.id)
+        val glossaries = repository.getGlossary(currentBookState.id)
+        val sourceKey = com.example.data.scraper.SourceKeys.keyFor(bookUrl)
+
+        for ((index, item) in chaptersToProcess.withIndex()) {
+            if (!isScraping) break
+
+            val chapterUrl = item.url
+            val absoluteChapterNum = item.chapterNumber
+            shouldSkipCurrentChapter = false
+
+            while (isScrapePaused && isScraping) {
+                scrapingStatus = "● Paused (${index + 1}/$totalChaptersToScrape)"
+                ScrapeService.update(application.applicationContext, index + 1, "Paused")
+                delay(500)
+            }
+            if (!isScraping) break
+
+            currentChapterNum = index + 1
+            scrapeProgress = currentChapterNum.toFloat() / totalChaptersToScrape
+            scrapingStatus = "● Downloading ($currentChapterNum/$totalChaptersToScrape)..."
+            ScrapeService.update(application.applicationContext, currentChapterNum, "Downloading")
+
+            val sameChapter = knownByUrl[com.example.util.ChapterUrls.normalize(chapterUrl)]
+            if (sameChapter?.isDeleted == true || com.example.util.ChapterUrls.normalize(chapterUrl) in deletedUrls) {
+                addLog("Chapter $absoluteChapterNum was deleted by you. Skipping.")
+                continue
+            }
+            val chapId = sameChapter?.chapterId ?: scraper.parseChapterId(chapterUrl) ?: "ch_$absoluteChapterNum"
+            val fullChapId = sameChapter?.id ?: "${currentBookState.id}_$chapId"
+            val slotNumber = sameChapter?.chapterNumber ?: absoluteChapterNum
+
+            val existing = sameChapter ?: repository.getChapter(fullChapId)
+            if (existing != null && existing.content.length > 100) {
+                addLog("Chapter $absoluteChapterNum already downloaded. Skipping.")
+                continue
+            }
+
+            if (!awaitQuota(sourceKey, chapterUrl)) break
+
+            var downloadSuccess = downloadChapterWithRetries(
+                session, scraper, bookUrl, chapterUrl, currentBookState,
+                fullChapId, chapId, slotNumber, absoluteChapterNum, sourceKey, glossaries
+            )
+
+            if (downloadSuccess) {
+                sessionDownloadedCount++
+                if (index == 0 && currentBookState.lastReadChapterId == null) {
+                    val freshBook = repository.getBook(currentBookState.id) ?: currentBookState
+                    if (freshBook.lastReadChapterId == null) {
+                        currentBookState = freshBook.copy(lastReadChapterId = fullChapId)
+                        repository.updateBook(currentBookState)
+                    }
+                }
+            } else if (isScraping && !shouldSkipCurrentChapter && settings.sourceFallbackEnabled) {
+                if (tryBackupChapterFetch(scraper, currentBookState, fullChapId, chapId, slotNumber, absoluteChapterNum, chapterUrl, glossaries)) {
+                    sessionDownloadedCount++
+                    downloadSuccess = true
+                }
+            }
+
+            if (shouldSkipCurrentChapter) {
+                addLog("Skipped Chapter $absoluteChapterNum by user request.")
+                shouldSkipCurrentChapter = false
+                continue
+            }
+
+            if (isScraping && index < chaptersToProcess.size - 1) {
+                paceBetweenChapters(chapterUrl, sourceKey, index)
+            }
+        }
+
+        finalizeAndCompileOutputs(currentBookState, sessionDownloadedCount, chapterUrls.isNotEmpty())
+        scrapingStatus = "● Finished"
+        addLog("Scrape Session completed! Successfully processed all targeted chapters.")
+    } finally {
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+            com.example.util.WebViewFactory.destroySafely(session.webView)
+        }
+    }
+}
+
+private suspend fun ScrapingManager.fetchAndSaveBookMetadata(
+    session: ScrapeSessionHolder,
+    scraper: com.example.data.scraper.NovelSource,
+    bookUrl: String,
+    bookName: String,
+    wasLegacyHttp: Boolean
+): BookEntity? {
+    addLog("Connecting to Book page to extract meta and cover...")
+    var bookEntity: BookEntity? = null
+    var retryCount = 0
+
+    while (bookEntity == null && retryCount < 3) {
+        try {
+            bookEntity = withTimeoutOrNull(35_000L) {
+                scraper.scrapeBookInfo(session.webView, bookUrl)
+            } ?: throw IOException("Book metadata connection timed out")
+        } catch (e: CloudflareException) {
+            addLog("Cloudflare detected on Book page. Opening Captcha bypass...")
+            handleCaptchaChallenge(bookUrl)
+            session.cookies = withContext(Dispatchers.Main) {
+                CookieManager.getInstance().getCookie(bookUrl) ?: ""
+            }
+        } catch (e: Exception) {
+            retryCount++
+            addLog("TOC Connection retry $retryCount/3 due to: ${e.message}")
+            addLog("Auto-recovering: Refreshing background web session...")
+            withContext(Dispatchers.Main) { com.example.util.WebViewFactory.destroySafely(session.webView) }
+            session.webView = createFreshWebView()
+            delay(2000)
+        }
+    }
+
+    if (bookEntity == null) {
+        if (wasLegacyHttp) {
+            addLog("ABORTED: ${com.example.util.SecureUrls.LEGACY_HTTP_FAILURE_HINT}")
+            scrapingStatus = "● Connection failed"
+        } else {
+            addLog("ABORTED: Cannot load book metadata or bypass Cloudflare.")
+            scrapingStatus = "● Blocked"
+        }
+        return null
+    }
+
+    val finalBook = if (bookName.isNotEmpty()) bookEntity.copy(title = bookName) else bookEntity
+    val localizedBook = if (com.example.data.scraper.RawTranslation.isRawSource(bookUrl) &&
+        com.example.data.scraper.RawTranslation.looksUntranslated(finalBook.title + finalBook.synopsis)
+    ) {
+        runCatching {
+            val t = com.example.util.TranslatorEngine.translateText(
+                application, finalBook.title, allowMobileData = !settings.translationRequireWifi
+            )
+            val s = com.example.util.TranslatorEngine.translateText(
+                application, finalBook.synopsis, allowMobileData = !settings.translationRequireWifi
+            )
+            finalBook.copy(title = t.trim(), synopsis = s)
+        }.getOrDefault(finalBook)
+    } else finalBook
+    val scrapedWithCover = BookMetadataWriter.downloadCoverAndSaveMetadata(application, localizedBook, session.cookies, defaultUserAgent, ::addLog)
+    val existingBook = repository.getBook(scrapedWithCover.id)
+    val currentBookState = mergeScrapedBookWithExisting(
+        existing = existingBook,
+        scraped = scrapedWithCover,
+        explicitBookName = bookName
+    )
+    repository.insertBook(currentBookState)
+    if (existingBook == null || existingBook.isDeleted) {
+        runCatching {
+            com.example.NovelHoarderApp.getContainer(application).cloudSync.clearRemoval(currentBookState.id)
+        }
+    }
+    addLog("Successfully saved book info: ${currentBookState.title} by ${currentBookState.author}")
+    return currentBookState
+}
+
+private suspend fun ScrapingManager.resolveChaptersToProcess(
+    webView: WebView,
+    scraper: com.example.data.scraper.NovelSource,
+    bookUrl: String,
+    originalUrl: String,
+    specificChapters: List<MissingChapter>?
+): Pair<List<String>, List<MissingChapter>> {
+    addLog("Extracting Table of Contents...")
+    var chapterUrls = emptyList<String>()
+    try {
+        chapterUrls = withTimeoutOrNull(tocTimeoutMs(scraper)) {
+            scraper.scrapeChapterList(webView, bookUrl)
+        } ?: emptyList()
+    } catch (e: Exception) {
+        addLog("TOC parsing failed, using direct scraping if possible: ${e.message}")
+    }
+
+    if (chapterUrls.isEmpty()) {
+        addLog("No chapter list found. If you pasted a chapter URL directly, we will try standard crawling.")
+    } else {
+        addLog("TOC loaded: ${chapterUrls.size} chapters found.")
+    }
+
+    val chaptersToProcess = specificChapters ?: run {
+        val maxCap = maxChaptersInput.toIntOrNull() ?: 0
+        val fromCap = fromChapterInput.toIntOrNull() ?: 1
+        val toCap = toChapterInput.toIntOrNull() ?: 0
+
+        val startIndex = (fromCap - 1).coerceAtLeast(0)
+        var filteredUrls = if (chapterUrls.isNotEmpty() && startIndex < chapterUrls.size) {
+            chapterUrls.subList(startIndex, chapterUrls.size)
+        } else {
+            listOf(originalUrl)
+        }
+
+        if (toCap > 0 && toCap >= fromCap && toCap - fromCap + 1 <= filteredUrls.size) {
+            filteredUrls = filteredUrls.subList(0, toCap - fromCap + 1)
+        }
+        if (maxCap > 0 && maxCap < filteredUrls.size) {
+            filteredUrls = filteredUrls.subList(0, maxCap)
+        }
+        filteredUrls.mapIndexed { idx, chapUrl -> MissingChapter(chapUrl, idx + fromCap) }
+    }
+    return chapterUrls to chaptersToProcess
+}
+
+private suspend fun ScrapingManager.downloadChapterWithRetries(
+    session: ScrapeSessionHolder,
+    scraper: com.example.data.scraper.NovelSource,
+    bookUrl: String,
+    chapterUrl: String,
+    currentBookState: BookEntity,
+    fullChapId: String,
+    chapId: String,
+    slotNumber: Int,
+    absoluteChapterNum: Int,
+    sourceKey: String,
+    glossaries: List<com.example.data.local.GlossaryEntity>
+): Boolean {
+    var tries = 0
+    while (tries < 3 && isScraping) {
+        if (shouldSkipCurrentChapter) return false
+        try {
+            val limitMs = if (scraper === com.example.util.TomatoScraper) 45_000L
+            else com.example.util.ScrapeTimeouts.chapterMs + 15_000L
+            val rawContent = withTimeoutOrNull(limitMs) {
+                scraper.scrapeChapterContent(session.webView, chapterUrl) { shouldSkipCurrentChapter }
+            } ?: throw IOException("Chapter download timed out (Limbo detected)")
+
+            var title = rawContent.first
+            var cleanedBody = cleanScrapedBody(scraper, rawContent.second, aggressiveClean)
+
+            com.example.data.scraper.RawTranslation.localize(
+                application, currentBookState.id, chapterUrl, title, cleanedBody, glossaries,
+                allowMobileData = !settings.translationRequireWifi
+            ).let { (t, b) -> title = t; cleanedBody = b }
+
+            if (glossaries.isNotEmpty()) {
+                cleanedBody = repository.applyGlossary(cleanedBody, glossaries)
+            }
+
+            val chapterEntity = ChapterEntity(
+                id = fullChapId,
+                bookId = currentBookState.id,
+                chapterId = chapId,
+                chapterNumber = slotNumber,
+                title = com.example.util.ChapterTitleCleaner.clean(title, currentBookState.title, scraper.sourceName, absoluteChapterNum),
+                url = chapterUrl,
+                content = cleanedBody,
+                hash = com.example.util.ContentHash.of(cleanedBody)
+            )
+            repository.insertChapter(chapterEntity)
+            quota.record(sourceKey)
+            addLog("Saved Chapter: $title (${cleanedBody.length} chars)")
+            return true
+        } catch (e: CloudflareException) {
+            com.example.data.scraper.HumanPacing.onChallenge(application, sourceKey)
+            addLog("Security check on chapter $currentChapterNum (${e.message}). Nothing was saved. " +
+                "Solve it in the window that opens; downloads from this site will then go slower.")
+            handleCaptchaChallenge(chapterUrl)
+            delay(4_000L + kotlin.random.Random.nextLong(4_000L))
+            session.cookies = withContext(Dispatchers.Main) {
+                CookieManager.getInstance().getCookie(bookUrl) ?: ""
+            }
+        } catch (e: Exception) {
+            tries++
+            if (shouldSkipCurrentChapter) return false
+            if (tries == 1 && scraper !== com.example.util.TomatoScraper) {
+                val secs = com.example.util.ScrapeTimeouts.chapterSeconds
+                addLog("Chapter $absoluteChapterNum didn't load within ${secs}s (${e.message}). Opening it for you…")
+                handleCaptchaChallenge(
+                    chapterUrl,
+                    "Chapter $absoluteChapterNum didn't load in ${secs}s. Fix whatever the page shows " +
+                        "(security check, button, popup), then tap Resume."
+                )
+                continue
+            }
+            addLog("Stall/Limbo on chapter $currentChapterNum, retry $tries/3: ${e.message}")
+            addLog("Auto-recovering: Refreshing web session & restarting WebView...")
+            withContext(Dispatchers.Main) { com.example.util.WebViewFactory.destroySafely(session.webView) }
+            session.webView = createFreshWebView()
+            delay(2000)
+        }
+    }
+    return false
+}
+
+private suspend fun ScrapingManager.tryBackupChapterFetch(
+    scraper: com.example.data.scraper.NovelSource,
+    currentBookState: BookEntity,
+    fullChapId: String,
+    chapId: String,
+    slotNumber: Int,
+    absoluteChapterNum: Int,
+    chapterUrl: String,
+    glossaries: List<com.example.data.local.GlossaryEntity>
+): Boolean {
+    addLog("Chapter $absoluteChapterNum failed on ${scraper.sourceName}; trying backup sites…")
+    val altWebView = createFreshWebView()
+    return try {
+        val alt = runCatching {
+            sourceFallback.fetchChapter(currentBookState, absoluteChapterNum, altWebView)
+        }.getOrNull()
+        val altBody = alt?.let {
+            runCatching { cleanScrapedBody(com.example.util.GenericScraper, it.second, aggressiveClean) }.getOrNull()
+        }?.takeIf { it.isNotBlank() }
+        if (alt != null && altBody != null) {
+            var body = altBody
+            if (glossaries.isNotEmpty()) body = repository.applyGlossary(body, glossaries)
+            repository.insertChapter(
+                ChapterEntity(
+                    id = fullChapId,
+                    bookId = currentBookState.id,
+                    chapterId = chapId,
+                    chapterNumber = slotNumber,
+                    title = com.example.util.ChapterTitleCleaner.clean(alt.first, currentBookState.title, alt.third, absoluteChapterNum),
+                    url = chapterUrl,
+                    content = body,
+                    hash = com.example.util.ContentHash.of(body)
+                )
+            )
+            addLog("Saved Chapter $absoluteChapterNum from backup site ${alt.third}.")
+            true
+        } else {
+            addLog("No backup site could provide chapter $absoluteChapterNum.")
+            false
+        }
+    } finally {
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+            com.example.util.WebViewFactory.destroySafely(altWebView)
+        }
+    }
+}
+
+private suspend fun ScrapingManager.paceBetweenChapters(
+    chapterUrl: String,
+    sourceKey: String,
+    index: Int
+) {
+    val source = SourceManager.getSourceForUrl(chapterUrl, pluginManager)
+    val pluginCfg = (source as? com.example.data.plugin.PluginExecutionEngine)?.config
+    val siteDelay = pluginCfg?.requestDelayMs ?: 0
+    val base = (if (siteDelay > 0) siteDelay.toLong() else settings.requestDelayMs.toLong()).coerceAtLeast(300L)
+    val isFastStaticSite = com.example.util.FastHttpScraper.isEnabled(application) &&
+        pluginCfg != null &&
+        pluginCfg.customChapterJs.isNullOrBlank() &&
+        pluginCfg.id != "wtrlab" &&
+        com.example.data.scraper.HumanPacing.slowdownFactor(application, sourceKey) <= 1.0f
+    val wait = if (isFastStaticSite) {
+        val fastBase = minOf(base, 750L).coerceAtLeast(350L)
+        fastBase + kotlin.random.Random.nextLong(100L, 400L)
+    } else {
+        com.example.data.scraper.HumanPacing.nextDelayMs(application, sourceKey, base, index + 1)
+    }
+    if (wait > 15_000L) {
+        addLog("Pausing ${wait / 1000}s between chapters to keep the pace human…")
+        scrapingStatus = "● Short pause (${wait / 1000}s)"
+    }
+    var left = wait
+    while (left > 0 && isScraping) {
+        notifyProgressMade()
+        val step = minOf(left, 5_000L)
+        delay(step)
+        left -= step
+    }
+}
+
+private suspend fun ScrapingManager.finalizeAndCompileOutputs(
+    bookState: BookEntity,
+    sessionDownloadedCount: Int,
+    hasChapterUrls: Boolean
+) {
+    if (sessionDownloadedCount > 0) {
+        val report = com.example.util.ChapterQualityChecker.check(repository.getChapters(bookState.id))
+        if (report.issues.isNotEmpty()) {
+            addLog("Quality check: ${report.issues.size} suspicious chapter(s) " +
+                report.issues.take(8).joinToString { "#${it.chapter.chapterNumber} (${it.problem.label})" } +
+                ". Re-download them from the novel's menu → Check Chapter Quality.")
+        }
+    }
+
+    if (sessionDownloadedCount <= 0 && !hasChapterUrls) return
+
+    val allLocalChapters = repository.getChapters(bookState.id)
+    val freshBook = repository.getBook(bookState.id) ?: bookState
+    val updatedBook = freshBook.copy(totalChapters = maxOf(freshBook.totalChapters, allLocalChapters.size))
+    repository.updateBook(updatedBook)
+
+    val context = application.applicationContext
+    val outputFolder = File(context.filesDir, updatedBook.id)
+    if (!outputFolder.exists()) outputFolder.mkdirs()
+
+    if (selectedFormat == "EPUB" || selectedFormat == "Both") {
+        scrapingStatus = "● Packaging EPUB..."
+        ScrapeService.update(application.applicationContext, currentChapterNum, "Packaging EPUB")
+        addLog("Compiling downloaded chapters into EPUB ebook...")
+        val epubFile = File(outputFolder, "${updatedBook.id}.epub")
+        val ok = NovelCompiler.compileEpub(context, updatedBook, allLocalChapters, epubFile)
+        addLog(if (ok) "EPUB Compilation Successful! Path: ${epubFile.name}" else "EPUB compilation failed!")
+    }
+
+    if (selectedFormat == "PDF" || selectedFormat == "Both") {
+        scrapingStatus = "● Packaging PDF..."
+        ScrapeService.update(application.applicationContext, currentChapterNum, "Packaging PDF")
+        addLog("Compiling downloaded chapters into PDF ebook...")
+        val pdfFile = File(outputFolder, "${updatedBook.id}.pdf")
+        val ok = NovelCompiler.compilePdf(context, updatedBook, allLocalChapters, pdfFile)
+        addLog(if (ok) "PDF Compilation Successful! Path: ${pdfFile.name}" else "PDF compilation failed!")
+    }
+}
+

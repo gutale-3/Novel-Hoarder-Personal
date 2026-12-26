@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -75,7 +76,7 @@ class CrashActivity : ComponentActivity() {
                                 .remove("active_reading_chapter_id")
                                 .remove("active_reading_para_index")
                                 .apply()
-                        } catch (e: Exception) { android.util.Log.w("CrashActivity", "CrashActivity error", e) }
+                        } catch (e: Exception) { android.util.Log.w("CrashActivity", "Failed to clear active reading session before restart", e) }
                         val restartIntent = Intent(this, MainActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
                         }
@@ -201,7 +202,7 @@ private fun CrashScreen(
                 onClick = onSend,
                 modifier = Modifier.fillMaxWidth().height(52.dp)
             ) {
-                Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Send Crash Report", fontWeight = FontWeight.Bold)
             }

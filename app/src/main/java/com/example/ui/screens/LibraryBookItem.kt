@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -136,7 +137,7 @@ fun LibraryBookItem(
                                         expandedMenu = false
                                         onListen()
                                     },
-                                    leadingIcon = { Icon(Icons.Default.VolumeUp, contentDescription = null) }
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null) }
                                 )
                                 val ctx = LocalContext.current
                                 val audioQueueIds by com.example.util.AudioQueueManager.queue.collectAsState()
@@ -155,7 +156,7 @@ fun LibraryBookItem(
                                     },
                                     leadingIcon = {
                                         Icon(
-                                            if (inAudioQueue) Icons.Default.PlaylistRemove else Icons.Default.QueueMusic,
+                                            if (inAudioQueue) Icons.Default.PlaylistRemove else Icons.AutoMirrored.Filled.QueueMusic,
                                             contentDescription = null,
                                             tint = if (inAudioQueue) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -169,7 +170,7 @@ fun LibraryBookItem(
                                     },
                                     leadingIcon = { Icon(Icons.Default.FormatListNumbered, contentDescription = null) }
                                 )
-                                Divider()
+                                HorizontalDivider()
                                 // Shelf / Status category selection
                                 Text(
                                     text = "SHELF / STATUS",
@@ -180,7 +181,7 @@ fun LibraryBookItem(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                                 )
                                 val shelfIcons = mapOf(
-                                    "Reading" to Icons.Default.MenuBook,
+                                    "Reading" to Icons.AutoMirrored.Filled.MenuBook,
                                     "Plan to Read" to Icons.Default.BookmarkBorder,
                                     "Waiting" to Icons.Default.HourglassEmpty,
                                     "Completed" to Icons.Default.CheckCircleOutline,
@@ -224,7 +225,7 @@ fun LibraryBookItem(
                                         }
                                     )
                                 }
-                                Divider()
+                                HorizontalDivider()
                                 if (!book.url.startsWith("local://")) {
                                     DropdownMenuItem(
                                         text = {
@@ -258,7 +259,7 @@ fun LibraryBookItem(
                                             expandedMenu = false
                                             onFixStructure()
                                         },
-                                        leadingIcon = { Icon(Icons.Default.ListAlt, contentDescription = null) }
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.ListAlt, contentDescription = null) }
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Download Next 10 Chapters") },
@@ -293,9 +294,9 @@ fun LibraryBookItem(
                                             expandedMenu = false
                                             showQualityCheck = true
                                         },
-                                        leadingIcon = { Icon(Icons.Default.FactCheck, contentDescription = null) }
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.FactCheck, contentDescription = null) }
                                     )
-                                    Divider()
+                                    HorizontalDivider()
                                 }
                                 DropdownMenuItem(
                                     text = { Text("Manage Glossary") },
@@ -347,7 +348,7 @@ fun LibraryBookItem(
                                     },
                                     leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) }
                                 )
-                                Divider()
+                                HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Delete Novel", color = MaterialTheme.colorScheme.error) },
                                     onClick = {
@@ -506,7 +507,7 @@ private fun QueueMenuItem(book: BookEntity, onDone: () -> Unit) {
     val inQueue = book.id in queued
     DropdownMenuItem(
         text = { Text(if (inQueue) "Remove from download queue" else "Add to download queue") },
-        leadingIcon = { Icon(if (inQueue) Icons.Default.RemoveCircleOutline else Icons.Default.PlaylistAdd, contentDescription = null) },
+        leadingIcon = { Icon(if (inQueue) Icons.Default.RemoveCircleOutline else Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null) },
         onClick = {
             onDone()
             if (inQueue) {

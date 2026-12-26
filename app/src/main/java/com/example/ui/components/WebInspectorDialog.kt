@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
@@ -191,7 +192,7 @@ fun WebInspectorDialog(
                         isEnabled = true
                     )
                     autoDetectedConfig = detected
-                } catch (e: Exception) { android.util.Log.w("WebInspectorDialog", "WebInspectorDialog error", e) }
+                } catch (e: Exception) { android.util.Log.w("WebInspectorDialog", "Failed to build auto-detected site config", e) }
             }
         }
     }
@@ -481,7 +482,7 @@ fun WebInspectorDialog(
                                                 onClick = { onCreatePluginFromInspector(cfg) },
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
-                                                Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 Text("Open in Plugin Studio with Detected Selectors")
                                             }

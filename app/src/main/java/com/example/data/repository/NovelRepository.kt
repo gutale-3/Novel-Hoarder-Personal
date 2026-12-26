@@ -647,7 +647,7 @@ class NovelRepository(private val bookDao: BookDao) {
                 } else {
                     cleanText = cleanText.replace(rule.pattern, rule.replacement, ignoreCase = !rule.isCaseSensitive)
                 }
-            } catch (e: Exception) { android.util.Log.w("NovelRepository", "NovelRepository error", e) }
+            } catch (e: Exception) { android.util.Log.w("NovelRepository", "Invalid text replacement rule pattern: ${rule.pattern}", e) }
         }
         return cleanText
     }

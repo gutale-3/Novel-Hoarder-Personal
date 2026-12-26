@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.animation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -80,7 +81,7 @@ fun ReaderTopBar(
             },
             navigationIcon = {
                 IconButton(onClick = onBack) {
-                    Icon(imageVector = Icons.Default.ArrowBack, contentDescription = "Back")
+                    Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
             },
             actions = {
@@ -101,7 +102,7 @@ fun ReaderTopBar(
                             }
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Label,
+                                imageVector = Icons.AutoMirrored.Filled.Label,
                                 contentDescription = "Tag Chapter",
                                 tint = if (activeTags.isNotEmpty()) Color(activeTags.first().colorHex) else barContentColor.copy(alpha = 0.7f)
                             )
@@ -126,7 +127,7 @@ fun ReaderTopBar(
                 }) {
                     val isCurrentChapterPlaying = viewModel.ttsIsPlaying && viewModel.ttsPlayingChapter?.id == activeChapter?.id
                     val icon = if (isCurrentChapterPlaying) {
-                        Icons.Default.VolumeOff
+                        Icons.AutoMirrored.Filled.VolumeOff
                     } else {
                         Icons.Default.RecordVoiceOver
                     }
@@ -264,7 +265,7 @@ fun ReaderTopBar(
 
                         DropdownMenuItem(
                             text = { Text(if (activeTags.isNotEmpty()) "Tag Chapter (${activeTags.size})" else "Tag Chapter") },
-                            leadingIcon = { Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.Label, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) },
                             onClick = {
                                 showMenu = false
                                 onOpenTags()
@@ -335,7 +336,7 @@ fun ReaderTopBar(
                         if (viewModel.settings.enableAutoApplyTextRules) {
                             DropdownMenuItem(
                                 text = { Text("Text Replacement Rules") },
-                                leadingIcon = { Icon(Icons.Default.Rule, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Rule, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                 onClick = {
                                     showMenu = false
                                     onOpenTextRules()

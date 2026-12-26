@@ -243,15 +243,14 @@ fun ReaderScreen(
     ReaderDialogHost(dialogs, reader, context, bookState, chapters, bookmarks, activeChapter, onBack)
 }
 
-/** Background and text colour of a reader theme; "default" follows the app's theme. */
+/** Background and text colour of a reader theme; "auto"/"follow_app" follows the app's theme. */
 @Composable
-private fun readerColors(theme: String): Pair<Color, Color> = when (theme) {
-    "light" -> Pair(Color(0xFFFCFBF9), Color(0xFF1E1E1E))
-    "sepia" -> Pair(Color(0xFFF4ECD8), Color(0xFF5B4636))
-    "charcoal" -> Pair(Color(0xFF2C2C2C), Color(0xFFB0B0B0))
-    "oled" -> Pair(Color(0xFF000000), Color(0xFFE0E0E0))
-    "eink" -> Pair(Color(0xFFFFFFFF), Color(0xFF000000))
-    else -> Pair(MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.onBackground)
+private fun readerColors(theme: String): Pair<Color, Color> {
+    val preset = com.example.ui.theme.ReaderThemePreset.fromPreference(theme)
+    return Pair(
+        preset.background ?: MaterialTheme.colorScheme.background,
+        preset.text ?: MaterialTheme.colorScheme.onBackground
+    )
 }
 
 /** Automatic ambient syncing: picks the reader theme from the phone's light sensor. */

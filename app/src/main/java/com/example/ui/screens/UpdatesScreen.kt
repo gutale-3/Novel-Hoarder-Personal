@@ -72,36 +72,51 @@ fun UpdatesScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            shape = com.example.ui.theme.DesignTokens.ShapeMd,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Updates", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text(
-                    if (lastChecked == null) "Not checked yet"
-                    else "Last checked ${DateUtils.getRelativeTimeSpanString(lastChecked)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            TextButton(onClick = { showLimits = true }) { Text("Limits") }
-            FilledTonalButton(
-                onClick = { ChapterUpdateWorker.checkNow(context) },
-                enabled = !isChecking && !isWaiting
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isWaiting) {
-                    Text("Waiting for network")
-                } else if (isChecking) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Checking…")
-                } else {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Check now")
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (lastChecked == null) "Not checked yet"
+                        else "Checked ${DateUtils.getRelativeTimeSpanString(lastChecked)}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        if (withNew.isEmpty()) "Checks follow your Wi-Fi & quiet-hours rules"
+                        else "${withNew.size} novel(s) have new chapters",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = { showLimits = true }) { Text("Limits") }
+                FilledTonalButton(
+                    onClick = { ChapterUpdateWorker.checkNow(context) },
+                    enabled = !isChecking && !isWaiting
+                ) {
+                    if (isWaiting) {
+                        Text("Waiting")
+                    } else if (isChecking) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Checking…")
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Check now")
+                    }
                 }
             }
         }

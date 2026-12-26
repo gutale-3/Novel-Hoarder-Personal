@@ -360,7 +360,7 @@ fun ReadingStatsDialog(
                             }
                         }
 
-                        Divider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                         val avgWpm = if (stats.totalReadingSeconds >= 60 && stats.totalWordsRead > 50) {
                             ((stats.totalWordsRead * 60) / stats.totalReadingSeconds).toInt().coerceIn(100, 800)

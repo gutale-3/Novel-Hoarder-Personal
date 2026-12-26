@@ -49,7 +49,7 @@ fun ReaderSettingsDialog(
                 NavigationModeChooser(viewModel)
                 ContentsGroupingChooser(viewModel)
 
-                Divider()
+                HorizontalDivider()
 
                 BackgroundThemeChooser(viewModel)
 
@@ -70,7 +70,7 @@ fun ReaderSettingsDialog(
 
                 FontChooser(viewModel, context)
 
-                Divider()
+                HorizontalDivider()
 
                 // 9. Ambient Light Sensor Sync
                 SwitchRow("Ambient Light Sync", "Automatically adapt contrast based on room lighting", viewModel.readerAmbientSyncEnabled) { viewModel.settings.updateAmbientSyncEnabled(it) }
@@ -94,7 +94,7 @@ fun ReaderSettingsDialog(
                     SwitchRow("Reading Focus Guide", "Highlight bar to anchor eye tracking on the page", viewModel.settings.enableReadingGuide) { viewModel.settings.updateEnableReadingGuide(it) }
                 }
 
-                Divider()
+                HorizontalDivider()
 
                 // Extra Dim Night Reading Mode
                 SwitchRow("Extra Dim (Sub-Zero)", "Software black filter for pitch-black night reading", viewModel.settings.readerExtraDimEnabled) { viewModel.settings.updateReaderExtraDimEnabled(it) }
@@ -286,80 +286,47 @@ private fun ContentsGroupingChooser(viewModel: MainViewModel) {
 
 @Composable
 private fun BackgroundThemeChooser(viewModel: MainViewModel) {
-    val isDark = isSystemInDarkTheme()
+    val activePreset = com.example.ui.theme.ReaderThemePreset.fromPreference(viewModel.readerTheme)
+    val rows = com.example.ui.theme.ReaderThemePreset.entries.chunked(3)
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             text = "Background Theme",
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
         )
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    Triple("Auto", "auto", MaterialTheme.colorScheme.background),
-                    Triple("Pristine", "light", Color(0xFFFCFBF9)),
-                    Triple("Sepia", "sepia", Color(0xFFF4ECD8))
-                ).forEach { (name, themeKey, color) ->
-                    val selected = viewModel.readerTheme == themeKey
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(color)
-                            .clickable { viewModel.settings.updateReaderTheme(themeKey) }
-                            .border(
-                                width = if (selected) 2.dp else 1.dp,
-                                color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.3f),
-                                shape = RoundedCornerShape(8.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = name,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = if (themeKey == "light" || themeKey == "sepia" || (themeKey == "auto" && !isDark)) Color.Black else Color.White
+            rows.forEach { rowPresets ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowPresets.forEach { preset ->
+                        val selected = activePreset == preset
+                        val swatchBg = preset.background ?: MaterialTheme.colorScheme.background
+                        val swatchText = preset.text ?: MaterialTheme.colorScheme.onBackground
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .clip(com.example.ui.theme.DesignTokens.ShapeSm)
+                                .background(swatchBg)
+                                .clickable { viewModel.settings.updateReaderTheme(preset.key) }
+                                .border(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = com.example.ui.theme.DesignTokens.ShapeSm
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = preset.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = swatchText
+                                ),
+                                maxLines = 1
                             )
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    Triple("Charcoal", "charcoal", Color(0xFF2C2C2C)),
-                    Triple("OLED", "oled", Color(0xFF000000)),
-                    Triple("E-Ink", "eink", Color(0xFFFFFFFF))
-                ).forEach { (name, themeKey, color) ->
-                    val selected = viewModel.readerTheme == themeKey
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(color)
-                            .clickable { viewModel.settings.updateReaderTheme(themeKey) }
-                            .border(
-                                width = if (selected) 2.dp else 1.dp,
-                                color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.3f),
-                                shape = RoundedCornerShape(8.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = name,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = if (themeKey == "eink") Color.Black else Color.White
-                            )
-                        )
+                        }
                     }
                 }
             }

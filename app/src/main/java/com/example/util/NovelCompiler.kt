@@ -307,7 +307,7 @@ object NovelCompiler {
         } finally {
             try {
                 zipStream?.close()
-            } catch (ignored: IOException) { android.util.Log.w("NovelCompiler", "NovelCompiler error", ignored) }
+            } catch (ignored: IOException) { android.util.Log.w("NovelCompiler", "Failed to close EPUB zip stream", ignored) }
         }
     }
 

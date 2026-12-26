@@ -61,7 +61,7 @@ class SourceFallback(private val context: Context, private val search: NovelSear
                 if (text.length < 200) continue
                 quota.record(key)
                 return Triple(title, text, source.sourceName)
-            } catch (e: Exception) { android.util.Log.w("SourceFallback", "SourceFallback error", e) }
+            } catch (e: Exception) { android.util.Log.w("SourceFallback", "Fallback source fetch failed for ${source.sourceName}", e) }
         }
         return null
     }

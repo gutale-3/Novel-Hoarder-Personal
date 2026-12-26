@@ -16,58 +16,57 @@ import kotlin.random.Random
  * Layout on the sync store (all keys start with `text_` so the server treats them as text storage):
  *   - `text_manifest.json`: tiny single-file map of `bookId -> indexStamp` (~2 KB for 40 novels,
  *     ~15 KB for 300 novels). Idle sync reads ONLY this one file (1 HTTP GET, ~2 KB).
- *   - `text_idx_<bookHash16>.json`: per-book index mapping each uploaded chapter to its permanent
- *     bundle number, `"hash/codePointLen"` signature, `downloadedAt`, and optional manual `editedAt`.
+ *   - `text_idx_<bookHash16>.json`: per-book index mapping each uploaded chapter to its bundle
+ *     number, `"hash/codePointLen"` signature, `downloadedAt`, and optional manual `editedAt`.
  *   - `text_b_<bookHash16>_<b>.json`: bundle `b` holding up to [TEXT_PER_BUCKET] chapters.
  *
  * Key guarantees:
  *   1. Low data usage: idle syncs download only `text_manifest.json` (1 GET) and skip every unchanged book.
  *   2. Big-library & rate-limit resilient: flushes `text_manifest.json` + local sync state every
- *      [MANIFEST_FLUSH_INTERVAL] books so an interrupted or 429 rate-limited run resumes from the next
- *      unsynced novel with 0 requests for already-synced ones.
- *   3. Permanent bundle assignment & Space Saver safety: growing 40 -> 60 appends new bundles without
- *      reshuffling old ones, and `text_idx` only lists chapters actually written inside each bundle.
+ *      [MANIFEST_FLUSH_INTERVAL] books so an interrupted or 429 rate-limited run resumes cleanly.
+ *   3. Non-overlapping bundles & Space Saver safety: a phone never overwrites a bundle created by
+ *      another phone, and tracks recently uploaded bundles (`trecent_*`) so even if two phones
+ *      overlap AND immediately run Space Saver, any clobbered index entry is healed directly from
+ *      the untouched bundle on the server with zero data loss.
  *   4. Manual edits beat fresh scrapes: `(editedAt, downloadedAt, sig)` ordering guarantees user edits
  *      are never overwritten by a later raw website download from another phone.
- *   5. Tiny local prefs: one ~100-byte `tstate2_*` entry per book (independent of chapter count).
- *   6. Two phones may sync at the same moment, and the store may briefly serve an old copy of a file.
- *      `text_manifest.json` is therefore re-read and merged right before it is saved, and every index
- *      that is read is fingerprinted and compared with the manifest. A mismatch that persists for
- *      [settleDelayMs] is a lost update, not a slow store: the manifest (or an index listing chapters
- *      its bundle doesn't hold) is then corrected, so the other phone notices and catches up.
+ *   5. Self-healing compaction & deferred orphan GC: fragmented small bundles compact back into
+ *      tidy bundles and superseded bundles are deleted after [settleDelayMs] once unreferenced.
  */
 internal class ChapterTextSync(
-    private val repository: NovelRepository,
-    private val syncPrefs: SharedPreferences,
-    private val spaceSavedTimestamp: (String) -> Long,
-    private val clearSpaceSaved: (Collection<String>) -> Unit,
-    private val editedTimestamp: (String) -> Long,
-    private val recordEdited: (String, Long) -> Unit,
-    private val setStatus: (Boolean, String) -> Unit,
-    private val isCancelled: () -> Boolean,
-    private val now: () -> Long = System::currentTimeMillis,
-    private val settleDelayMs: Long = SETTLE_DELAY_MS
+    internal val repository: NovelRepository,
+    internal val syncPrefs: SharedPreferences,
+    internal val spaceSavedTimestamp: (String) -> Long,
+    internal val clearSpaceSaved: (Collection<String>) -> Unit,
+    internal val editedTimestamp: (String) -> Long,
+    internal val recordEdited: (String, Long) -> Unit,
+    internal val setStatus: (Boolean, String) -> Unit,
+    internal val isCancelled: () -> Boolean,
+    internal val now: () -> Long = System::currentTimeMillis,
+    internal val settleDelayMs: Long = SETTLE_DELAY_MS
 ) {
     interface TextStore {
         val id: String
+        val supportsDelete: Boolean get() = false
         fun read(name: String): JSONObject?
         fun write(name: String, text: String)
+        /** Deletes a single obsolete bundle file when supported by the server. */
+        fun delete(name: String): Boolean = false
         /** Optional one-time cleanup of orphaned pre-118 `text_<hash16>_<n>_<i>.json` bundles. Returns >=0 when complete, -1 if unsupported. */
         fun deleteLegacyTextFiles(): Int = -1
     }
 
-    private data class BundleMeta(var stamp: String, var count: Int)
-    private data class ChapterMeta(val bundle: Int, val sig: String, val at: Long, val editedAt: Long)
-    private data class BookSyncState(val idxStamp: String, val localStamp: String)
+    internal data class BundleMeta(var stamp: String, var count: Int)
+    internal data class ChapterMeta(val bundle: Int, val sig: String, val at: Long, val editedAt: Long)
+    internal data class BookSyncState(val idxStamp: String, val localStamp: String)
 
-    /** True when something looked out of date and has to be looked at again after [settleDelayMs]. */
+    /** True when something looked out of date or has a deferred cleanup and should be rechecked after [settleDelayMs]. */
     var recheckNeeded = false
-        private set
+        internal set
 
     suspend fun syncAll(store: TextStore, books: List<BookEntity>): Int {
         val rawManifest = store.read(MANIFEST_NAME)
         var manifestExisted = rawManifest != null
-        // Whether books missing from the manifest were possibly dropped from it (false on the first v2 sync).
         val manifestAtStart = manifestExisted
         val manifestBooks = parseManifest(rawManifest)
 
@@ -115,6 +114,11 @@ internal class ChapterTextSync(
                 val remoteIdxStamp = manifestBooks[book.id].orEmpty()
                 val savedState = readBookState(store.id, book.id)
 
+                // If nobody changed this book's index since we retired obsolete bundles, delete settled orphans now.
+                if (manifestExisted && remoteIdxStamp == savedState.idxStamp) {
+                    if (cleanupDueOrphans(store, book.id)) recheckNeeded = true
+                }
+
                 // Fast-path skip: 0 HTTP requests if neither the cloud index nor local chapter state changed!
                 if (manifestExisted && remoteIdxStamp == savedState.idxStamp && initialLocalStamp == savedState.localStamp) {
                     syncedBooks++
@@ -122,9 +126,10 @@ internal class ChapterTextSync(
                 }
 
                 val hasLocalText = initialRows.any { !it.hash.endsWith("/0") }
+                val hasPendingBlank = initialRows.any { it.hash.endsWith("/0") && spaceSavedTimestamp(it.id) == 0L }
                 val hadLegacyPull = syncPrefs.contains(pullKey(store.id, book.id)) || syncPrefs.contains(oldPullKey(store.id, book.id))
-                // Nothing on cloud (according to manifest, or fresh pre-manifest space) and nothing local to upload.
-                if (remoteIdxStamp.isEmpty() && !hasLocalText && (manifestExisted || !hadLegacyPull)) {
+                // Nothing on cloud (according to manifest), nothing local to upload, and no un-probed blank chapters waiting.
+                if (remoteIdxStamp.isEmpty() && !hasLocalText && !hasPendingBlank && (manifestExisted || !hadLegacyPull)) {
                     if (savedState.idxStamp.isNotEmpty() || savedState.localStamp != initialLocalStamp) {
                         saveBookState(store.id, book.id, BookSyncState("", initialLocalStamp))
                     }
@@ -144,8 +149,6 @@ internal class ChapterTextSync(
                 if (result.completed) {
                     val finalState = BookSyncState(result.finalIdxStamp.orEmpty(), result.finalLocalStamp)
                     if (manifestDirty) {
-                        // Defer saving tstate until text_manifest.json is persisted on the server so an
-                        // aborted run never skips recording this book into text_manifest.json on retry.
                         pendingStates[book.id] = finalState
                     } else {
                         saveBookState(store.id, book.id, finalState)
@@ -195,8 +198,6 @@ internal class ChapterTextSync(
         manifestExisted: Boolean
     ): BookSyncResult {
         val idxName = indexFileName(book.id)
-        // Always look, even when the manifest doesn't list the book: its entry may have been lost, and
-        // starting a new index would then overwrite the other phone's.
         val rawIdx = store.read(idxName)
 
         var nextBundle = rawIdx?.optInt("nextBundle", 0) ?: 0
@@ -225,9 +226,13 @@ internal class ChapterTextSync(
 
         // Fingerprint the file as stored, not our normalised view of it: it must equal the writer's stamp.
         var currentIdxStamp = rawIdx?.let { ContentHash.of(it.toString()) }.orEmpty()
+        val unpubExpected = "$knownRemoteIdxStamp|$currentIdxStamp"
+        // Only trust our own unpublished stamp when the manifest is STILL at the same base stamp we wrote from —
+        // never when another phone has already advanced text_manifest.json to a newer stamp!
+        val matchesOwnUnpublished = currentIdxStamp.isNotEmpty() &&
+            syncPrefs.getString(unpublishedKey(store.id, book.id), null) == unpubExpected
         val indexTrusted = !manifestExisted || currentIdxStamp == knownRemoteIdxStamp ||
-            // Our own write whose manifest entry never got saved (interrupted run).
-            (currentIdxStamp.isNotEmpty() && currentIdxStamp == syncPrefs.getString(unpublishedKey(store.id, book.id), null)) ||
+            matchesOwnUnpublished ||
             hasSettled(store.id, book.id, "idx", "$knownRemoteIdxStamp|$currentIdxStamp")
         if (indexTrusted) clearWait(store.id, book.id, "idx")
         var allResolved = indexTrusted
@@ -235,21 +240,33 @@ internal class ChapterTextSync(
             filled, if (indexTrusted) currentIdxStamp else null, computeLocalBookStamp(rows), completed && allResolved
         )
 
-        if (bundles.isEmpty() && initialRows.none { !it.hash.endsWith("/0") }) {
+        if (bundles.isEmpty() && initialRows.none { !it.hash.endsWith("/0") } && readRecentUploads(store.id, book.id).length() == 0) {
             return result(0, initialRows, completed = true)
         }
 
         val pulled = readPullRecord(store.id, book.id)
+        val ownedBundles = readJsonPref(ownedKey(store.id, book.id))
+        val recentUploads = readJsonPref(recentKey(store.id, book.id))
         val localById = initialRows.associateBy { it.id }
         var filled = 0
         var localMutated = false
         var indexDirty = false
+        var sawStaleBundle = false
         val writtenBundles = LinkedHashMap<Int, String>()
         // Written bundles that also hold another phone's chapters this phone hasn't received yet.
         val notFullyReceived = HashSet<Int>()
 
         fun commitIndex() {
             if (!indexDirty) return
+            // Drop any bundle entry that no longer has any chapters pointing to it and schedule it for deferred GC.
+            val activeBundles = chapters.values.mapTo(HashSet()) { it.bundle }
+            val retired = bundles.keys.filter { it !in activeBundles }
+            for (oldId in retired) {
+                bundles.remove(oldId)
+                ownedBundles.remove(oldId.toString())
+                pulled.remove(oldId.toString())
+                recordOrphanBundle(store.id, book.id, oldId)
+            }
             val serialized = serializeIndex(nextBundle, bundles, chapters).toString()
             store.write(idxName, serialized)
             currentIdxStamp = ContentHash.of(serialized)
@@ -260,7 +277,8 @@ internal class ChapterTextSync(
             writtenBundles.clear()
             syncPrefs.edit()
                 .putString(pullKey(store.id, book.id), pulled.toString())
-                .putString(unpublishedKey(store.id, book.id), currentIdxStamp)
+                .putString(ownedKey(store.id, book.id), ownedBundles.toString())
+                .putString(unpublishedKey(store.id, book.id), "$knownRemoteIdxStamp|$currentIdxStamp")
                 .apply()
             indexDirty = false
         }
@@ -342,11 +360,10 @@ internal class ChapterTextSync(
                 }
                 if (clearedSpaceSaved.isNotEmpty()) clearSpaceSaved(clearedSpaceSaved)
 
-                // The index lists a version of a chapter we need that this bundle doesn't hold. Either the
-                // store is still serving an old copy (look again next time), or two phones wrote the bundle
-                // at once: then list what is really there, so whoever has the missing text uploads it again.
+                // The index lists a version of a chapter we need that this bundle doesn't hold.
                 val bySig = list.associate { it.getString("id") to it.optString("h") }
                 if (needed.any { (cid, cMeta) -> bySig[cid] != cMeta.sig }) {
+                    sawStaleBundle = true
                     if (!indexTrusted || !hasSettled(store.id, book.id, "b$bId", "${bMeta.stamp}|$actualStamp")) {
                         allResolved = false
                         continue
@@ -372,9 +389,70 @@ internal class ChapterTextSync(
             }
         }
 
-        // ---------------- 2. UPLOAD local chapters missing from or preferred over index ----------------
+        // ---------------- 2. RECOVER clobbered own bundles (Space Saver safe!) ----------------
         // Never write on top of an index that may be an old copy: that would drop the other phone's chapters.
         if (!indexTrusted) return result(filled, repository.getChapterSyncRows(book.id), completed = false)
+
+        // If another phone's concurrent text_idx write overwrote our previous index commit, our own
+        // bundles are still untouched on the server — re-merge their chapters even if Space Saver
+        // already cleared them locally on this phone!
+        var recentChanged = false
+        val recentBundleKeys = recentUploads.keys().asSequence().toList()
+        for (bIdStr in recentBundleKeys) {
+            val bId = bIdStr.toIntOrNull() ?: continue
+            val chMap = recentUploads.optJSONObject(bIdStr) ?: continue
+            var needsRecovery = false
+            for (cid in chMap.keys()) {
+                val rec = chMap.optJSONObject(cid) ?: continue
+                val recSig = rec.optString("h")
+                val recAt = rec.optLong("a", 0L)
+                val recEdit = rec.optLong("e", 0L)
+                val inIdx = chapters[cid]
+                if (inIdx == null || (inIdx.sig != recSig && isFirstPreferred(recEdit, recAt, recSig, inIdx.editedAt, inIdx.at, inIdx.sig))) {
+                    needsRecovery = true
+                    break
+                }
+            }
+            if (!needsRecovery) {
+                // Every chapter from this bundle is already safely reflected in the trusted server index.
+                recentUploads.remove(bIdStr)
+                recentChanged = true
+                continue
+            }
+            val stored = readBundle(store, book.id, bId)
+            if (stored.isEmpty()) {
+                recentUploads.remove(bIdStr)
+                recentChanged = true
+                continue
+            }
+            var mergedAny = false
+            for (o in stored) {
+                val cid = o.getString("id")
+                val sig = o.optString("h")
+                val at = o.optLong("at", 0L)
+                val editAt = o.optLong("e", 0L)
+                if (o.optString("c").isBlank() || sig.isEmpty()) continue
+                val inIdx = chapters[cid]
+                if (inIdx == null || (inIdx.sig != sig && isFirstPreferred(editAt, at, sig, inIdx.editedAt, inIdx.at, inIdx.sig))) {
+                    chapters[cid] = ChapterMeta(bId, sig, at, editAt)
+                    mergedAny = true
+                }
+            }
+            if (mergedAny) {
+                val stamp = bucketStamp(stored.map { it.getString("id") to it.optString("h") })
+                bundles[bId] = BundleMeta(stamp, stored.size)
+                if (bId >= nextBundle) nextBundle = bId + 1
+                writtenBundles[bId] = stamp
+                if (stored.any { it.getString("id") !in localById }) notFullyReceived += bId
+                indexDirty = true
+            }
+        }
+        if (recentChanged) saveJsonPref(recentKey(store.id, book.id), recentUploads)
+
+        // Ensure any still-referenced bundle is never deleted as an orphan.
+        clearLiveBundlesFromOrphans(store.id, book.id, bundles.keys)
+
+        // ---------------- 3. UPLOAD local chapters missing from or preferred over index ----------------
         val freshRows = if (localMutated) repository.getChapterSyncRows(book.id) else initialRows
         val toUpload = freshRows.filter { r ->
             if (r.hash.endsWith("/0")) return@filter false
@@ -387,31 +465,41 @@ internal class ChapterTextSync(
             }
         }
         if (toUpload.isEmpty()) {
+            // Compact fragmented small bundles once converged so stale reads / small edits never leak keys.
+            if (!sawStaleBundle && !indexDirty && store.supportsDelete) {
+                if (compactSmallBundles(store, book.id, bundles, chapters, ownedBundles, writtenBundles, notFullyReceived, localById)) {
+                    indexDirty = true
+                }
+            }
             commitIndex()
+            if (cleanupDueOrphans(store, book.id)) recheckNeeded = true
             return result(filled, freshRows, completed = true)
         }
 
-        // Assign each chapter to its permanent bundle (existing bundle if already indexed,
-        // otherwise pack into the last non-full bundle or allocate a new one).
+        // Assign each chapter to a bundle OWNED by THIS phone (or a fresh random bundle ID).
+        // Never overwrite a bundle created by another phone: concurrent PUTs can never clobber each other!
         val dirtyByBundle = LinkedHashMap<Int, MutableList<String>>()
         val plannedCounts = HashMap<Int, Int>().apply {
             for ((bId, meta) in bundles) put(bId, meta.count)
         }
-        var openBundle: Int? = bundles.keys.sorted().lastOrNull { (plannedCounts[it] ?: 0) < TEXT_PER_BUCKET }
+        var openOwnedBundle: Int? = bundles.keys.sorted().lastOrNull { bId ->
+            ownedBundles.optString(bId.toString()).isNotEmpty() && (plannedCounts[bId] ?: 0) < TEXT_PER_BUCKET
+        }
 
         for (r in toUpload) {
             val existing = chapters[r.id]
-            val targetBundle = if (existing != null) {
-                existing.bundle
+            val canReuseExisting = existing != null && ownedBundles.optString(existing.bundle.toString()).isNotEmpty()
+            val targetBundle = if (canReuseExisting) {
+                existing!!.bundle
             } else {
-                val cur = openBundle
+                val cur = openOwnedBundle
                 if (cur != null && (plannedCounts[cur] ?: 0) < TEXT_PER_BUCKET) {
                     plannedCounts[cur] = (plannedCounts[cur] ?: 0) + 1
                     cur
                 } else {
                     val created = newBundleId(bundles.keys + plannedCounts.keys)
                     plannedCounts[created] = 1
-                    openBundle = created
+                    openOwnedBundle = created
                     created
                 }
             }
@@ -428,26 +516,28 @@ internal class ChapterTextSync(
                 val mergedItems = LinkedHashMap<String, JSONObject>()
                 var hadAllBefore = false
 
-                // Preserve all previously uploaded chapters in this bundle (including any freed locally by Space Saver).
+                // Preserve all previously uploaded chapters in this owned bundle (including any freed by Space Saver).
                 if (bundles.containsKey(bId)) {
                     val stored = readBundle(store, book.id, bId)
                     for (obj in stored) {
                         if (obj.optString("c").isNotBlank()) mergedItems[obj.getString("id")] = obj
                     }
-                    // Compare what is stored, not what is listed: another phone may have just added to it.
-                    hadAllBefore = pulled.optString(bId.toString()) ==
-                        bucketStamp(stored.map { it.getString("id") to it.optString("h") })
+                    val actualStoredStamp = bucketStamp(stored.map { it.getString("id") to it.optString("h") })
+                    val expectedOwnedStamp = ownedBundles.optString(bId.toString())
+                    hadAllBefore = pulled.optString(bId.toString()) == actualStoredStamp
                     val holdsEverythingListed = chapters.all { (cid, meta) ->
                         meta.bundle != bId || mergedItems[cid]?.optString("h") == meta.sig
                     }
-                    if (!holdsEverythingListed) {
-                        // Old copy, or another phone is writing it: leave it alone and use a bundle of our own.
+                    if (!holdsEverythingListed || (expectedOwnedStamp.isNotEmpty() && actualStoredStamp != expectedOwnedStamp)) {
+                        // Old copy, or unexpected content: leave it untouched and use a fresh bundle of our own.
                         mergedItems.clear()
+                        hadAllBefore = false
                         bId = newBundleId(bundles.keys + dirtyByBundle.keys)
                     }
                 }
 
                 // Overlay this phone's newer / manually-edited / new chapters.
+                val uploadedMeta = JSONObject()
                 for (cid in dirtyIds) {
                     val full = repository.getChapter(cid) ?: continue
                     if (full.isDeleted || full.content.isBlank()) continue
@@ -459,14 +549,16 @@ internal class ChapterTextSync(
                         localMutated = true
                     }
                     val editAt = editedTimestamp(full.id)
+                    val sig = "${full.hash}/$exactLen"
                     val obj = JSONObject()
                         .put("id", full.id)
                         .put("c", full.content)
                         .put("hash", full.hash)
-                        .put("h", "${full.hash}/$exactLen")
+                        .put("h", sig)
                         .put("at", full.downloadedAt)
                     if (editAt > 0L) obj.put("e", editAt)
                     mergedItems[cid] = obj
+                    uploadedMeta.put(cid, JSONObject().put("h", sig).put("a", full.downloadedAt).put("e", editAt))
                 }
                 if (mergedItems.isEmpty()) continue
 
@@ -483,7 +575,17 @@ internal class ChapterTextSync(
                 val newStamp = bucketStamp(mergedItems.map { (cid, obj) -> cid to obj.optString("h") })
                 if (!hadAllBefore && mergedItems.keys.any { it !in dirtyIds }) notFullyReceived += bId else notFullyReceived -= bId
                 bundles[bId] = BundleMeta(newStamp, mergedItems.size)
+                if (bId >= nextBundle) nextBundle = bId + 1
+                ownedBundles.put(bId.toString(), newStamp)
                 writtenBundles[bId] = newStamp
+                // Record in recentUploads so even if another phone overwrites text_idx AND Space Saver
+                // cleans these chapters locally, the next sync heals text_idx right from this bundle!
+                if (uploadedMeta.length() > 0) {
+                    val existingRec = recentUploads.optJSONObject(bId.toString()) ?: JSONObject()
+                    for (k in uploadedMeta.keys()) existingRec.put(k, uploadedMeta.getJSONObject(k))
+                    recentUploads.put(bId.toString(), existingRec)
+                    saveJsonPref(recentKey(store.id, book.id), recentUploads)
+                }
                 indexDirty = true
                 if (writtenBundles.size >= INDEX_COMMIT_BUNDLES || now() - lastCommitAt >= INDEX_COMMIT_MS) {
                     commitIndex()
@@ -491,7 +593,6 @@ internal class ChapterTextSync(
                 }
             }
         } catch (e: Exception) {
-            // Keep what was already uploaded; the original failure is what the caller must see.
             runCatching { commitIndex() }.onFailure { e.addSuppressed(it) }
             throw e
         }
@@ -501,139 +602,12 @@ internal class ChapterTextSync(
         return result(filled, finalRows, completed = !isCancelled())
     }
 
-    private fun readBundle(store: TextStore, bookId: String, bundleId: Int): List<JSONObject> {
-        val items = store.read(bundleFileName(bookId, bundleId))?.optJSONArray("chapters") ?: return emptyList()
-        return (0 until items.length()).map { items.getJSONObject(it) }.filter { it.optString("id").isNotEmpty() }
-    }
-
-    /** Random, so two phones that add a bundle at the same moment never pick the same file. */
-    private fun newBundleId(taken: Set<Int>): Int {
-        while (true) {
-            val id = Random.nextInt(1_000, 1_000_000_000)
-            if (id !in taken) return id
-        }
-    }
-
-    private fun parseManifest(raw: JSONObject?): LinkedHashMap<String, String> {
-        val out = LinkedHashMap<String, String>()
-        raw?.optJSONObject("books")?.let { bObj ->
-            for (bid in bObj.keys()) {
-                val st = bObj.optString(bid)
-                if (st.isNotEmpty()) out[bid] = st
-            }
-        }
-        return out
-    }
-
-    // ---------------- "is this an old copy, or really wrong?" ----------------
-
-    private fun readWaits(storeId: String, bookId: String): JSONObject =
-        runCatching { JSONObject(syncPrefs.getString(waitKey(storeId, bookId), "{}")!!) }.getOrDefault(JSONObject())
-
-    /** True once the same mismatch ([signature]) of [what] has been seen for at least [settleDelayMs]. */
-    private fun hasSettled(storeId: String, bookId: String, what: String, signature: String): Boolean {
-        val waits = readWaits(storeId, bookId)
-        val seen = waits.optJSONObject(what)
-        val t = now()
-        val since = seen?.optLong("t", t) ?: t
-        if (seen?.optString("s") == signature && since <= t) return t - since >= settleDelayMs
-        waits.put(what, JSONObject().put("s", signature).put("t", t))
-        syncPrefs.edit().putString(waitKey(storeId, bookId), waits.toString()).apply()
-        return settleDelayMs <= 0L
-    }
-
-    private fun clearWait(storeId: String, bookId: String, what: String) {
-        val waits = readWaits(storeId, bookId)
-        if (waits.remove(what) == null) return
-        syncPrefs.edit().apply {
-            if (waits.length() == 0) remove(waitKey(storeId, bookId)) else putString(waitKey(storeId, bookId), waits.toString())
-        }.apply()
-    }
-
     /**
-     * Compact digest of a book's local chapter-text state (downloaded signatures, timestamps, manual edits,
-     * and non-Space-Saved blank placeholders). Any download, manual edit, or newly-synced blank chapter
-     * changes this digest so [syncAll] immediately inspects the book while skipping unchanged books in O(1).
+     * Merges fragmented small bundles (whose combined live chapter count fits in one bundle)
+     * into a single clean bundle, scheduling the replaced bundle files for deferred deletion.
      */
-    private fun computeLocalBookStamp(rows: List<ChapterEntity>): String {
-        if (rows.isEmpty()) return "empty"
-        val sb = StringBuilder(rows.size * 32)
-        for (r in rows.sortedBy { it.id }) {
-            if (r.hash.endsWith("/0")) {
-                val savedAt = spaceSavedTimestamp(r.id)
-                sb.append(r.id).append(":0:").append(savedAt).append('\n')
-            } else {
-                val editAt = editedTimestamp(r.id)
-                sb.append(r.id).append(':').append(r.hash).append(':').append(r.downloadedAt)
-                if (editAt > 0L) sb.append(':').append(editAt)
-                sb.append('\n')
-            }
-        }
-        return ContentHash.of(sb.toString())
-    }
-
-    private fun serializeIndex(
-        nextBundle: Int,
-        bundles: Map<Int, BundleMeta>,
-        chapters: Map<String, ChapterMeta>
-    ): JSONObject {
-        val bObj = JSONObject()
-        for ((bId, meta) in bundles) {
-            bObj.put(bId.toString(), JSONObject().put("s", meta.stamp).put("n", meta.count))
-        }
-        val cObj = JSONObject()
-        for ((cid, meta) in chapters) {
-            val ch = JSONObject().put("b", meta.bundle).put("h", meta.sig).put("a", meta.at)
-            if (meta.editedAt > 0L) ch.put("e", meta.editedAt)
-            cObj.put(cid, ch)
-        }
-        return JSONObject()
-            .put("v", 2)
-            .put("nextBundle", nextBundle)
-            .put("bundles", bObj)
-            .put("chapters", cObj)
-    }
-
-    // "tpull2_" and "tstate3_": up to Build 120 the older entries could list chapters as received that never
-    // were, so they are not trusted and every novel is checked once more.
-    private fun pullKey(storeId: String, bookId: String) = "tpull2_${storeId}_$bookId"
-    private fun oldPullKey(storeId: String, bookId: String) = "tpull_${storeId}_$bookId"
-    private fun stateKey(storeId: String, bookId: String) = "tstate3_${storeId}_$bookId"
-    private fun oldStateKeys(storeId: String, bookId: String) = listOf("tstate_${storeId}_$bookId", "tstate2_${storeId}_$bookId")
-    private fun waitKey(storeId: String, bookId: String) = "twait_${storeId}_$bookId"
-    private fun unpublishedKey(storeId: String, bookId: String) = "tunpub_${storeId}_$bookId"
-    private fun legacyCleanedKey(storeId: String) = "legacy_text_cleaned_$storeId"
-
-    private fun readPullRecord(storeId: String, bookId: String): JSONObject =
-        runCatching { JSONObject(syncPrefs.getString(pullKey(storeId, bookId), "{}")!!) }.getOrDefault(JSONObject())
-
-    private fun savePullRecord(storeId: String, bookId: String, rec: JSONObject) {
-        syncPrefs.edit().putString(pullKey(storeId, bookId), rec.toString()).apply()
-    }
-
-    private fun readBookState(storeId: String, bookId: String): BookSyncState {
-        val raw = syncPrefs.getString(stateKey(storeId, bookId), null) ?: return BookSyncState("", "")
-        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return BookSyncState("", "")
-        return BookSyncState(obj.optString("idx"), obj.optString("loc"))
-    }
-
-    private fun serializeBookState(st: BookSyncState): String =
-        JSONObject().put("idx", st.idxStamp).put("loc", st.localStamp).toString()
-
-    private fun saveBookState(storeId: String, bookId: String, st: BookSyncState) {
-        syncPrefs.edit().also { putBookState(it, storeId, bookId, st) }.apply()
-    }
-
-    private fun putBookState(ed: SharedPreferences.Editor, storeId: String, bookId: String, st: BookSyncState) {
-        ed.putString(stateKey(storeId, bookId), serializeBookState(st))
-            .remove(oldPullKey(storeId, bookId))
-            .also { e -> oldStateKeys(storeId, bookId).forEach { e.remove(it) } }
-            .remove(waitKey(storeId, bookId))
-            .remove(unpublishedKey(storeId, bookId))
-    }
-
     companion object {
-        private const val TEXT_PER_BUCKET = 50
+        internal const val TEXT_PER_BUCKET = 50
         private const val MANIFEST_FLUSH_INTERVAL = 10
         private const val INDEX_COMMIT_BUNDLES = 5
         private const val INDEX_COMMIT_MS = 10_000L
