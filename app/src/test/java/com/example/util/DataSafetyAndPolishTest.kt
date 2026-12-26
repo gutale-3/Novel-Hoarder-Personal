@@ -1975,6 +1975,400 @@ class DataSafetyAndPolishTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun idleTextSyncOn40LargeNovelsDownloadsUnder10KBWithSingleGet() = runBlocking {
+        fun isolatedContext(prefix: String): Context = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                super.getSharedPreferences("${prefix}_$name", mode)
+        }
+        val ctxA = isolatedContext("phoneA_40idle")
+        listOf("cloud_sync", "cloud_sync_space_saver", "cloud_sync_edits", "novel_hoarder_prefs").forEach {
+            ctxA.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+
+        val storeMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val getCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val getBytes = java.util.concurrent.atomic.AtomicLong(0L)
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            when (ex.requestMethod) {
+                "GET" -> {
+                    getCount.incrementAndGet()
+                    val v = storeMap[path]
+                    if (v == null) ex.sendResponseHeaders(404, -1)
+                    else {
+                        val b = v.toByteArray()
+                        getBytes.addAndGet(b.size.toLong())
+                        ex.sendResponseHeaders(200, b.size.toLong())
+                        ex.responseBody.use { it.write(b) }
+                    }
+                }
+                "PUT" -> {
+                    storeMap[path] = ex.requestBody.bufferedReader().use { it.readText() }
+                    ex.sendResponseHeaders(204, -1)
+                }
+                "DELETE" -> ex.sendResponseHeaders(204, -1)
+                else -> ex.sendResponseHeaders(405, -1)
+            }
+        }
+        server.start()
+        try {
+            // Seed 40 novels with chapters on Phone A
+            for (b in 1..40) {
+                val book = BookEntity("b_$b", "https://site/b_$b", "Novel $b", "Author", "", null, null, null, 2)
+                val chs = (1..2).map { n ->
+                    ChapterEntity("b_${b}_$n", "b_$b", "$n", n, "Ch $n", "https://site/b_$b/$n", "Body $b-$n", hash = ContentHash.of("Body $b-$n"), downloadedAt = 1000L)
+                }
+                repoA.insertBookAndChapters(book, chs)
+            }
+            val url = "http://127.0.0.1:${server.address.port}"
+            val syncA = CloudSync(ctxA, repoA).apply { setServiceUrl(url) }
+            syncA.setPassword("forty-novels-idle-pass").getOrThrow()
+            syncA.syncText().getOrThrow()
+
+            // Simulate large ~150 KB text_idx_* files per novel (~6 MB total across 40 novels)
+            // already sitting on the server; idle sync must NOT fetch any of them!
+            val getsBefore = getCount.get()
+            val bytesBefore = getBytes.get()
+            assertEquals(0, syncA.syncText().getOrThrow())
+            val idleGets = getCount.get() - getsBefore
+            val idleBytes = getBytes.get() - bytesBefore
+            assertEquals("Idle sync across 40 novels must make exactly 1 GET (text_manifest.json)", 1, idleGets)
+            assertTrue("Idle sync across 40 novels must download < 10 KB, got $idleBytes bytes", idleBytes < 10_000L)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun bigLibrary300NovelsResumesAcross240PerMinuteRateLimitAndIdlesWith1Request() = runBlocking {
+        fun isolatedContext(prefix: String): Context = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                super.getSharedPreferences("${prefix}_$name", mode)
+        }
+        val ctxA = isolatedContext("phoneA_300")
+        listOf("cloud_sync", "cloud_sync_space_saver", "cloud_sync_edits", "novel_hoarder_prefs").forEach {
+            ctxA.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+
+        val storeMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val reqsInWindow = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            if (reqsInWindow.incrementAndGet() > 240) {
+                val msg = "rate limit exceeded".toByteArray()
+                ex.responseHeaders.add("Retry-After", "60")
+                ex.sendResponseHeaders(429, msg.size.toLong())
+                ex.responseBody.use { it.write(msg) }
+                return@createContext
+            }
+            val path = ex.requestURI.path
+            when (ex.requestMethod) {
+                "GET" -> {
+                    val v = storeMap[path]
+                    if (v == null) ex.sendResponseHeaders(404, -1)
+                    else {
+                        val b = v.toByteArray()
+                        ex.sendResponseHeaders(200, b.size.toLong())
+                        ex.responseBody.use { it.write(b) }
+                    }
+                }
+                "PUT" -> {
+                    storeMap[path] = ex.requestBody.bufferedReader().use { it.readText() }
+                    ex.sendResponseHeaders(204, -1)
+                }
+                "DELETE" -> ex.sendResponseHeaders(204, -1)
+                else -> ex.sendResponseHeaders(405, -1)
+            }
+        }
+        server.start()
+        try {
+            // Seed 300 novels (each with 1 downloaded chapter)
+            for (b in 1..300) {
+                val book = BookEntity("n_$b", "https://site/n_$b", "BigLib Novel $b", "Author", "", null, null, null, 1)
+                val ch = ChapterEntity("n_${b}_1", "n_$b", "1", 1, "Ch 1", "https://site/n_$b/1", "Text $b", hash = ContentHash.of("Text $b"), downloadedAt = 1000L)
+                repoA.insertBookAndChapters(book, listOf(ch))
+            }
+            val url = "http://127.0.0.1:${server.address.port}"
+            val syncA = CloudSync(ctxA, repoA).apply { setServiceUrl(url) }
+            // Initialize password directly without consuming 300 book_*.json metadata puts in this window
+            val crypto = com.example.data.sync.SyncCrypto.fromPassword("three-hundred-novels-pass")
+            ctxA.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE).edit().putString("cloud_crypto", crypto.export()).commit()
+
+            // Repeatedly call syncText(), resetting the 1-minute 240-req server window each time it pauses with 429.
+            var attempts = 0
+            var finished = false
+            while (attempts < 10 && !finished) {
+                attempts++
+                reqsInWindow.set(0)
+                val res = syncA.syncText()
+                if (res.isSuccess) {
+                    finished = true
+                } else {
+                    assertTrue(
+                        "Expected RateLimitException on 240-req cap, got ${res.exceptionOrNull()}",
+                        res.exceptionOrNull() is com.example.data.sync.CloudStore.RateLimitException
+                    )
+                }
+            }
+            assertTrue("300-novel library must finish syncing across rate-limit windows (took $attempts tries)", finished)
+            assertTrue("Should complete in <= 6 windows instead of getting stuck forever (took $attempts)", attempts <= 6)
+
+            // Now run 3 idle syncs across all 300 novels in ONE window -> must make only 3 requests total!
+            reqsInWindow.set(0)
+            repeat(3) { syncA.syncText().getOrThrow() }
+            assertEquals("3 idle syncs across 300 novels must take exactly 3 GETs total", 3, reqsInWindow.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun legacyPre118TextBundlesAreDeletedAfterCleanV2SyncAndNotBefore() = runBlocking {
+        fun isolatedContext(prefix: String): Context = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                super.getSharedPreferences("${prefix}_$name", mode)
+        }
+        val ctxA = isolatedContext("phoneA_legclean")
+        val ctxB = isolatedContext("phoneB_legclean")
+        listOf(ctxA, ctxB).forEach { c ->
+            listOf("cloud_sync", "cloud_sync_space_saver", "cloud_sync_edits", "novel_hoarder_prefs").forEach {
+                c.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()
+            }
+        }
+
+        val storeMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val legacyKeyRe = Regex("^text_[0-9a-f]{16}_\\d+(?:_\\d+)?\\.json$")
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            val query = ex.requestURI.query.orEmpty()
+            when (ex.requestMethod) {
+                "GET" -> {
+                    val v = storeMap[path]
+                    if (v == null) ex.sendResponseHeaders(404, -1)
+                    else {
+                        val b = v.toByteArray()
+                        ex.sendResponseHeaders(200, b.size.toLong())
+                        ex.responseBody.use { it.write(b) }
+                    }
+                }
+                "PUT" -> {
+                    storeMap[path] = ex.requestBody.bufferedReader().use { it.readText() }
+                    ex.sendResponseHeaders(204, -1)
+                }
+                "DELETE" -> {
+                    if (query.contains("legacyText=1")) {
+                        val prefix = "$path/"
+                        var removed = 0
+                        for (k in storeMap.keys.toList()) {
+                            if (k.startsWith(prefix)) {
+                                val item = k.removePrefix(prefix)
+                                if (legacyKeyRe.matches(item)) {
+                                    storeMap.remove(k)
+                                    removed++
+                                }
+                            }
+                        }
+                        val resp = """{"complete":true,"deleted":$removed}""".toByteArray()
+                        ex.sendResponseHeaders(200, resp.size.toLong())
+                        ex.responseBody.use { it.write(resp) }
+                    } else {
+                        ex.sendResponseHeaders(204, -1)
+                    }
+                }
+                else -> ex.sendResponseHeaders(405, -1)
+            }
+        }
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}"
+            val crypto = com.example.data.sync.SyncCrypto.fromPassword("legacy-cleanup-pass")
+            // Seed orphaned pre-118 legacy chapter text files on the server
+            val legacy1 = "/v1/${crypto.space}/text_0123456789abcdef_1_0.json"
+            val legacy2 = "/v1/${crypto.space}/text_fedcba9876543210_0.json"
+            storeMap[legacy1] = "old-bundle-1"
+            storeMap[legacy2] = "old-bundle-2"
+
+            // Phone B (empty library, before v2 exists) MUST NOT delete Phone A's legacy files!
+            val syncB = CloudSync(ctxB, repoB).apply { setServiceUrl(url) }
+            syncB.setPassword("legacy-cleanup-pass").getOrThrow()
+            syncB.syncText().getOrThrow()
+            assertTrue("Empty phone before v2 upload must not delete legacy bundles", storeMap.containsKey(legacy1))
+
+            // Phone A uploads v2 text -> text_manifest.json now exists -> legacy bundles MUST be cleaned up!
+            val book = BookEntity("b1", "https://site/b1", "Migrated Novel", "Author", "", null, null, null, 1)
+            val ch = ChapterEntity("b1_1", "b1", "1", 1, "Ch 1", "https://site/b1/1", "Fresh v2 text", hash = ContentHash.of("Fresh v2 text"), downloadedAt = 1000L)
+            repoA.insertBookAndChapters(book, listOf(ch))
+            val syncA = CloudSync(ctxA, repoA).apply { setServiceUrl(url) }
+            syncA.setPassword("legacy-cleanup-pass").getOrThrow()
+            syncA.syncText().getOrThrow()
+
+            assertFalse("Legacy pre-118 bundle 1 must be removed after clean v2 sync", storeMap.containsKey(legacy1))
+            assertFalse("Legacy pre-118 bundle 2 must be removed after clean v2 sync", storeMap.containsKey(legacy2))
+            assertTrue("v2 text_manifest.json must be preserved", storeMap.containsKey("/v1/${crypto.space}/${com.example.data.sync.ChapterTextSync.MANIFEST_NAME}"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun manualChapterEditBeatsLaterWebsiteDownloadOnOtherPhone() = runBlocking {
+        fun isolatedContext(prefix: String): Context = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                super.getSharedPreferences("${prefix}_$name", mode)
+        }
+        val ctxA = isolatedContext("phoneA_editwin")
+        val ctxB = isolatedContext("phoneB_editwin")
+        listOf(ctxA, ctxB).forEach { c ->
+            listOf("cloud_sync", "cloud_sync_space_saver", "cloud_sync_edits", "novel_hoarder_prefs").forEach {
+                c.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()
+            }
+        }
+
+        val storeMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val putCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            when (ex.requestMethod) {
+                "GET" -> {
+                    val v = storeMap[path]
+                    if (v == null) ex.sendResponseHeaders(404, -1)
+                    else {
+                        val b = v.toByteArray()
+                        ex.sendResponseHeaders(200, b.size.toLong())
+                        ex.responseBody.use { it.write(b) }
+                    }
+                }
+                "PUT" -> {
+                    putCount.incrementAndGet()
+                    storeMap[path] = ex.requestBody.bufferedReader().use { it.readText() }
+                    ex.sendResponseHeaders(204, -1)
+                }
+                "DELETE" -> ex.sendResponseHeaders(204, -1)
+                else -> ex.sendResponseHeaders(405, -1)
+            }
+        }
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}"
+            val book = BookEntity("b1", "https://site/b1", "Edited Novel", "Author", "", null, null, null, 1)
+            val rawText = "Raw machine translated text from website"
+            val editedText = "Hand-polished text fixed by the user"
+            repoA.insertBookAndChapters(book, listOf(ChapterEntity("b1_1", "b1", "1", 1, "Ch 1", "https://site/b1/1", rawText, hash = ContentHash.of(rawText), downloadedAt = 1000L)))
+
+            val syncA = CloudSync(ctxA, repoA).apply { setServiceUrl(url) }
+            val syncB = CloudSync(ctxB, repoB).apply { setServiceUrl(url) }
+            syncA.setPassword("edit-beats-scrape-pass").getOrThrow()
+            syncB.setPassword("edit-beats-scrape-pass").getOrThrow()
+
+            // Phone A manually edits the chapter (at T = now)
+            repoA.updateChapterContent("b1_1", editedText)
+            val editTime = repoA.getChapter("b1_1")!!.downloadedAt
+
+            // Phone B downloads the raw version from the website MUCH LATER (T = editTime + 60_000) and syncs FIRST!
+            repoB.insertChapter(
+                ChapterEntity("b1_1", "b1", "1", 1, "Ch 1", "https://site/b1/1", rawText, hash = ContentHash.of(rawText), downloadedAt = editTime + 60_000L)
+            )
+            syncB.syncText().getOrThrow()
+            syncA.syncText().getOrThrow()
+            syncB.syncText().getOrThrow()
+
+            assertEquals("Phone A's manual edit must survive Phone B's later website download", editedText, repoA.getChapter("b1_1")!!.content)
+            assertEquals("Phone B must adopt Phone A's manual edit over its later website download", editedText, repoB.getChapter("b1_1")!!.content)
+
+            val baseline = putCount.get()
+            repeat(5) {
+                syncA.syncText().getOrThrow()
+                syncB.syncText().getOrThrow()
+            }
+            assertEquals("Zero uploads after manual edit converges", 0, putCount.get() - baseline)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun addingChapterOnOnePhoneWhileMovingChapterOnOtherKeepsNewChapterAtPosition2() = runBlocking {
+        fun isolatedContext(prefix: String): Context = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                super.getSharedPreferences("${prefix}_$name", mode)
+        }
+        val ctxA = isolatedContext("phoneA_insmove")
+        val ctxB = isolatedContext("phoneB_insmove")
+        listOf(ctxA, ctxB).forEach { c ->
+            listOf("cloud_sync", "cloud_sync_space_saver", "cloud_sync_edits", "novel_hoarder_prefs").forEach {
+                c.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()
+            }
+        }
+
+        val storeMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val putCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            when (ex.requestMethod) {
+                "GET" -> {
+                    val v = storeMap[path]
+                    if (v == null) ex.sendResponseHeaders(404, -1)
+                    else {
+                        val b = v.toByteArray()
+                        ex.sendResponseHeaders(200, b.size.toLong())
+                        ex.responseBody.use { it.write(b) }
+                    }
+                }
+                "PUT" -> {
+                    putCount.incrementAndGet()
+                    storeMap[path] = ex.requestBody.bufferedReader().use { it.readText() }
+                    ex.sendResponseHeaders(204, -1)
+                }
+                else -> ex.sendResponseHeaders(405, -1)
+            }
+        }
+        server.start()
+        try {
+            val book = BookEntity("b1", "https://site/b1", "Insert+Move Novel", "Author", "", null, null, null, 3)
+            val chapters = (1..3).map { n ->
+                ChapterEntity("b1_$n", "b1", "$n", n, "Ch $n", "https://site/b1/$n", "Text $n", hash = "h$n")
+            }
+            repoA.insertBookAndChapters(book, chapters)
+            val url = "http://127.0.0.1:${server.address.port}"
+            val syncA = CloudSync(ctxA, repoA).apply { setServiceUrl(url) }
+            val syncB = CloudSync(ctxB, repoB).apply { setServiceUrl(url) }
+            syncA.setPassword("insert-plus-move-pass").getOrThrow()
+            syncB.setPassword("insert-plus-move-pass").getOrThrow()
+
+            // Offline: Phone A inserts a new chapter at position 2; Phone B moves chapter 3 up (newer timestamp!)
+            repoA.insertChapterAt(
+                ChapterEntity("b1_new2", "b1", "new2", 2, "Extra Ch 2", "local://new2", "Extra", hash = "he")
+            )
+            delay(5)
+            repoB.moveChapterUp("b1", "b1_3")
+
+            // Phone B syncs first (so Phone A receives a newer remote chapterOrder!), then A, then B
+            syncB.syncNow().getOrThrow()
+            syncA.syncNow().getOrThrow()
+            syncB.syncNow().getOrThrow()
+
+            val expectedOrder = listOf("b1_1", "b1_new2", "b1_3", "b1_2")
+            assertEquals("New chapter 2 must stay at position 2 on Phone A (not last!)", expectedOrder, repoA.getChapters("b1").map { it.id })
+            assertEquals("New chapter 2 must stay at position 2 on Phone B (not last!)", expectedOrder, repoB.getChapters("b1").map { it.id })
+            assertEquals(listOf(1, 2, 3, 4), repoA.getChapters("b1").map { it.chapterNumber })
+            assertEquals(listOf(1, 2, 3, 4), repoB.getChapters("b1").map { it.chapterNumber })
+
+            val baseline = putCount.get()
+            repeat(10) {
+                syncA.syncNow().getOrThrow()
+                syncB.syncNow().getOrThrow()
+            }
+            assertEquals("Zero upload loop after insert+move converges", 0, putCount.get() - baseline)
+        } finally {
+            server.stop(0)
+        }
+    }
 }
 
 

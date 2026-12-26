@@ -426,7 +426,7 @@ fun ReaderContent(
                                             text = if (remainingWords <= 0) "Finished" else "~$minutesLeft min left",
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                             color = MaterialTheme.colorScheme.primary,
-                                            fontSize = 11.sp
+                                            fontSize = 13.sp
                                         )
                                         Text(
                                             text = "•",
@@ -437,7 +437,7 @@ fun ReaderContent(
                                             text = "$remainingWords w ($totalChapterWords total)",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontSize = 11.sp
+                                            fontSize = 13.sp
                                         )
                                     }
                                 }
@@ -456,10 +456,10 @@ fun ReaderContent(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
-                                            Text(tag.icon, fontSize = 11.sp)
+                                            Text(tag.icon, fontSize = 13.sp)
                                             Text(
                                                 tag.name,
-                                                fontSize = 10.sp,
+                                                fontSize = 13.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = tagColor
                                             )
@@ -486,7 +486,7 @@ fun ReaderContent(
                                         )
                                         Text(
                                             text = if (activeTags.isEmpty()) "+ Tag" else "+",
-                                            fontSize = 10.sp,
+                                            fontSize = 13.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
@@ -516,7 +516,7 @@ fun ReaderContent(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Find & Replace", fontSize = 12.sp)
+                                Text("Find & Replace", fontSize = 13.sp)
                             }
                         }
                     }

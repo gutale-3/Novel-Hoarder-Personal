@@ -12,6 +12,9 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
         "This sync server is locked to a different Sync Space ID (your password's ID is $spaceId). " +
             "Use your existing sync password, or re-deploy the sync server with ALLOWED_SPACES including $spaceId."
     )
+    class RateLimitException(val retryAfterSeconds: Int) : java.io.IOException(
+        "Sync server rate limit reached (429) — will resume automatically in ${retryAfterSeconds}s"
+    )
 
     private fun forbiddenException(c: HttpURLConnection): Exception {
         val body = runCatching { c.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty().trim()
@@ -20,6 +23,11 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
         } else {
             WrongPasswordException()
         }
+    }
+
+    private fun rateLimitException(c: HttpURLConnection): RateLimitException {
+        val retryAfter = c.getHeaderField("Retry-After")?.trim()?.toIntOrNull()?.coerceIn(1, 300) ?: 60
+        return RateLimitException(retryAfter)
     }
 
     private fun open(name: String, method: String): HttpURLConnection =
@@ -38,6 +46,7 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
                 200 -> crypto.decrypt(c.inputStream.bufferedReader().use { it.readText() })
                 404 -> null
                 403 -> throw forbiddenException(c)
+                429 -> throw rateLimitException(c)
                 else -> throw java.io.IOException("Sync service answered ${c.responseCode}")
             }
         } finally { c.disconnect() }
@@ -52,6 +61,7 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
             when (c.responseCode) {
                 in 200..299 -> {}
                 403 -> throw forbiddenException(c)
+                429 -> throw rateLimitException(c)
                 413 -> {
                     val detail = runCatching { c.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
                     throw java.io.IOException(detail.ifBlank { "Cloud storage limit reached (413)" })
@@ -59,6 +69,40 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
                 else -> throw java.io.IOException("Sync service answered ${c.responseCode}")
             }
         } finally { c.disconnect() }
+    }
+
+    /**
+     * Deletes orphaned pre-118 chapter bundles (`text_<hash16>_<n>_<i>.json`) from the cloud space
+     * so they don't consume the 250 MB / 2,500-key quota after migrating to v2 indexed bundles.
+     * Returns the number of legacy files removed, or -1 if the server doesn't support cleanup yet.
+     */
+    fun deleteLegacyTextFiles(): Int {
+        var totalDeleted = 0
+        for (batch in 1..200) {
+            val c = (URL("${baseUrl.trimEnd('/')}/v1/${crypto.space}?legacyText=1").openConnection() as HttpURLConnection).apply {
+                requestMethod = "DELETE"
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                setRequestProperty("X-Sync-Token", crypto.token)
+            }
+            try {
+                when (val code = c.responseCode) {
+                    204 -> return totalDeleted
+                    in 200..299 -> {
+                        val body = runCatching { c.inputStream.bufferedReader().use { it.readText() } }.getOrDefault("")
+                        if (body.isBlank()) return totalDeleted
+                        val json = runCatching { JSONObject(body) }.getOrNull() ?: return totalDeleted
+                        totalDeleted += json.optInt("deleted", 0)
+                        if (json.optBoolean("complete", true)) return totalDeleted
+                    }
+                    403 -> throw forbiddenException(c)
+                    404, 405 -> return -1
+                    429 -> throw rateLimitException(c)
+                    else -> throw java.io.IOException("Sync service answered $code during legacy cleanup")
+                }
+            } finally { c.disconnect() }
+        }
+        return totalDeleted
     }
 
     /**
@@ -98,6 +142,6 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
                 }
             } finally { c.disconnect() }
         }
-        throw java.io.IOException("Deleted $totalDeleted files, more remain — tap Delete cloud data again to finish.")
+        throw java.io.IOException("Deleted $totalDeleted files, more remain — tap Delete cloud data again later to finish.")
     }
 }

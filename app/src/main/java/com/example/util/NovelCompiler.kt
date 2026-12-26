@@ -307,7 +307,7 @@ object NovelCompiler {
         } finally {
             try {
                 zipStream?.close()
-            } catch (ignored: IOException) {}
+            } catch (ignored: IOException) { android.util.Log.w("NovelCompiler", "NovelCompiler error", ignored) }
         }
     }
 

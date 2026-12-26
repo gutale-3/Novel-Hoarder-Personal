@@ -78,7 +78,7 @@ class CrashActivity : ComponentActivity() {
                                 .remove("active_reading_chapter_id")
                                 .remove("active_reading_para_index")
                                 .apply()
-                        } catch (_: Exception) {}
+                        } catch (e: Exception) { android.util.Log.w("CrashActivity", "CrashActivity error", e) }
                         val restartIntent = Intent(this, MainActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
                         }
@@ -195,7 +195,7 @@ private fun CrashScreen(
                 Text(
                     text = stackTrace,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }

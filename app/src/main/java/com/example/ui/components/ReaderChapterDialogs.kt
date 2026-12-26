@@ -532,7 +532,7 @@ fun ParagraphBookmarkActionDialog(
                                             onDismiss()
                                             onTrackTerm(term, candidateTerms)
                                         },
-                                        label = { Text(term, fontSize = 11.sp, maxLines = 1) }
+                                        label = { Text(term, fontSize = 13.sp, maxLines = 1) }
                                     )
                                 }
                             }
@@ -588,7 +588,7 @@ fun ParagraphBookmarkActionDialog(
                                 ) {
                                     Icon(Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Undo", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("Undo", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                             if (canRedo) {
@@ -609,7 +609,7 @@ fun ParagraphBookmarkActionDialog(
                                 ) {
                                     Icon(Icons.Default.Redo, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Redo", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("Redo", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }

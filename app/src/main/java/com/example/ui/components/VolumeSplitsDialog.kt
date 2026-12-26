@@ -143,7 +143,7 @@ fun VolumeSplitsDialog(
                 ) {
                     Icon(imageVector = Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Auto-Detect from Titles & Restarts", fontSize = 12.sp)
+                    Text("Auto-Detect from Titles & Restarts", fontSize = 13.sp)
                 }
 
                 HorizontalDivider()
@@ -193,7 +193,7 @@ fun VolumeSplitsDialog(
                                         Text(
                                             text = "$volNum",
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp,
+                                            fontSize = 13.sp,
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                     }

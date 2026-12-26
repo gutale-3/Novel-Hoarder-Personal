@@ -281,7 +281,7 @@ fun ReadingStatsDialog(
                                         if (minutes > 0) {
                                             Text(
                                                 text = "${minutes}m",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
                                                 color = MaterialTheme.colorScheme.primary
                                             )
                                         }
@@ -319,7 +319,7 @@ fun ReadingStatsDialog(
                                     // Day of week label
                                     Text(
                                         text = day,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }

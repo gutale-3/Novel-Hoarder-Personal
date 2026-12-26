@@ -160,9 +160,7 @@ object TomatoScraper : NovelSource {
         return withContext(Dispatchers.Main) {
             try {
                 webView.evaluateJs("window.__oldPage = true;")
-            } catch (e: Exception) {
-                // ignore
-            }
+            } catch (e: Exception) { android.util.Log.w("TomatoScraper", "TomatoScraper error", e) }
             webView.loadUrl(SecureUrls.toFetchUrl(url))
             val challengeWatch = CloudflareDetector.ChallengeWatch("TomatoMTL")
             var attempts = 0

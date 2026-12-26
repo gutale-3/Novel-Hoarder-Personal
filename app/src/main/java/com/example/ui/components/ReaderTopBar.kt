@@ -70,7 +70,7 @@ fun ReaderTopBar(
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 color = barContentColor.copy(alpha = 0.75f),
-                                fontSize = 12.sp
+                                fontSize = 13.sp
                             )
                         )
                     }

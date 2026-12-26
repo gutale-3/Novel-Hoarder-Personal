@@ -643,7 +643,7 @@ private fun SpeedAndSleepTab(
                     FilterChip(
                         selected = kotlin.math.abs(viewModel.ttsSpeed - preset) < 0.05f,
                         onClick = { viewModel.tts.updateTtsSettings(viewModel.ttsPitch, preset) },
-                        label = { Text("${preset}x", fontSize = 11.sp) },
+                        label = { Text("${preset}x", fontSize = 13.sp) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -706,7 +706,7 @@ private fun SpeedAndSleepTab(
                     FilterChip(
                         selected = viewModel.sleepTimerMinutes == mins,
                         onClick = { viewModel.tts.startSleepTimer(mins) },
-                        label = { Text(label, fontWeight = FontWeight.SemiBold, fontSize = 11.sp) },
+                        label = { Text(label, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) },
                         modifier = Modifier.weight(1f)
                     )
                 }

@@ -174,7 +174,7 @@ fun TermTrackerDialog(
                             FilterChip(
                                 selected = query.equals(candidate, ignoreCase = true),
                                 onClick = { query = candidate },
-                                label = { Text(candidate, maxLines = 1, fontSize = 12.sp) }
+                                label = { Text(candidate, maxLines = 1, fontSize = 13.sp) }
                             )
                         }
                     }
@@ -203,7 +203,7 @@ fun TermTrackerDialog(
                         ) {
                             Icon(Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Fix TTS", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("Fix TTS", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                         FilledTonalButton(
                             onClick = {
@@ -217,7 +217,7 @@ fun TermTrackerDialog(
                         ) {
                             Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Add Glossary", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("Add Glossary", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                     }
 

@@ -50,8 +50,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     private val prefsLock = Any()
     private val progressPrefs = context.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
     private val syncPrefs = context.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE)
-    // Kept separate from cloud_sync.xml so Space Saver metadata never bloats progress-sync writes.
+    // Kept separate from cloud_sync.xml so Space Saver and edit metadata never bloat progress-sync writes.
     private val spaceSaverPrefs = context.getSharedPreferences("cloud_sync_space_saver", Context.MODE_PRIVATE)
+    private val editedChaptersPrefs = context.getSharedPreferences("cloud_sync_edits", Context.MODE_PRIVATE)
 
     init {
         if (!syncPrefs.getBoolean(KEY_CTEXT_CLEANUP_V1, false)) {
@@ -106,6 +107,10 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
             override fun onChaptersTextUpdated(chapterIds: Collection<String>) {
                 clearLocalSpaceSaved(chapterIds)
+            }
+
+            override fun onChapterContentEdited(chapterId: String, editedAt: Long) {
+                recordChapterContentEdited(chapterId, editedAt)
             }
 
             override fun onChaptersSpaceSaved(chapterIds: Collection<String>) {
@@ -220,6 +225,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     private fun clearCloudSyncCache(editor: android.content.SharedPreferences.Editor) {
         editor.remove(KEY_PULLED + "_cloud")
             .remove(KEY_LOCAL_STAMPS + "_cloud")
+            .remove("legacy_text_cleaned_cloud")
             .remove(KEY_TEXT_RUNNING)
             .remove(KEY_TEXT_MSG)
             .remove(KEY_TEXT_ERROR)
@@ -227,6 +233,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         for (key in syncPrefs.all.keys) {
             if (key.startsWith("tpush_cloud_") ||
                 key.startsWith("tpull_cloud_") ||
+                key.startsWith("tstate_cloud_") ||
                 key.startsWith("rtext_cloud_") ||
                 key.startsWith(KEY_CLOUD_TEXT_PREFIX)
             ) {
@@ -240,6 +247,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         fun readRaw(name: String): String?
         fun read(name: String): JSONObject? = readRaw(name)?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
         fun write(name: String, text: String)
+        fun deleteLegacyTextFiles(): Int = -1
         fun legacy(): JSONObject? = null
         val id: String
     }
@@ -251,6 +259,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 override val id = "cloud"
                 override fun readRaw(name: String) = cloud.read(name)
                 override fun write(name: String, text: String) = cloud.write(name, text)
+                override fun deleteLegacyTextFiles() = cloud.deleteLegacyTextFiles()
             }
         }
         val tree = folder() ?: throw IllegalStateException("Set a sync password (or choose a backup folder) first")
@@ -647,6 +656,24 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         runCatching { JSONObject(spaceSaverPrefs.getString(KEY_LOCAL_SPACE_SAVED, "{}")!!) }.getOrDefault(JSONObject())
 
     private fun readSpaceSavedMap(): JSONObject = synchronized(prefsLock) { readSpaceSavedMapLocked() }
+
+    /** Records a manual user edit timestamp so manual edits always beat later unedited scrapes. */
+    fun recordChapterContentEdited(chapterId: String, editedAt: Long = System.currentTimeMillis()) {
+        if (chapterId.isBlank() || editedAt <= 0L) return
+        synchronized(prefsLock) {
+            val map = readEditedChaptersMapLocked()
+            val prev = map.optLong(chapterId, 0L)
+            if (editedAt > prev) {
+                map.put(chapterId, editedAt)
+                editedChaptersPrefs.edit().putString(KEY_CHAPTER_EDITED_AT, map.toString()).apply()
+            }
+        }
+    }
+
+    private fun readEditedChaptersMapLocked(): JSONObject =
+        runCatching { JSONObject(editedChaptersPrefs.getString(KEY_CHAPTER_EDITED_AT, "{}")!!) }.getOrDefault(JSONObject())
+
+    private fun readEditedChaptersMap(): JSONObject = synchronized(prefsLock) { readEditedChaptersMapLocked() }
 
     private fun readLocalAutoArchivedLocked(): MutableSet<String> =
         syncPrefs.getStringSet(KEY_LOCAL_AUTO_ARCHIVED, emptySet()).orEmpty().toMutableSet()
@@ -1074,13 +1101,20 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     override val id: String = dir.id
                     override fun read(name: String): JSONObject? = dir.read(name)
                     override fun write(name: String, text: String) = dir.write(name, text)
+                    override fun deleteLegacyTextFiles(): Int = dir.deleteLegacyTextFiles()
                 }
                 val spaceSavedMap = readSpaceSavedMap()
+                val editedMap = readEditedChaptersMap()
                 val engine = ChapterTextSync(
                     repository = repository,
                     syncPrefs = syncPrefs,
                     spaceSavedTimestamp = { cid -> spaceSavedMap.optLong(cid, 0L) },
                     clearSpaceSaved = { ids -> clearLocalSpaceSaved(ids) },
+                    editedTimestamp = { cid -> editedMap.optLong(cid, 0L) },
+                    recordEdited = { cid, at ->
+                        editedMap.put(cid, maxOf(editedMap.optLong(cid, 0L), at))
+                        recordChapterContentEdited(cid, at)
+                    },
                     setStatus = { running, msg -> setTextStatus(running, msg) },
                     isCancelled = { cancelTextSync || !isEnabled }
                 )
@@ -1089,7 +1123,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 syncPrefs.edit().remove(KEY_TEXT_ERROR).putLong(KEY_TEXT_LAST, System.currentTimeMillis()).apply()
                 filled
             }.onFailure { e ->
-                setTextStatus(false, "Copying chapters paused")
+                if (e !is CloudStore.RateLimitException) {
+                    setTextStatus(false, "Copying chapters paused")
+                }
                 syncPrefs.edit().putString(KEY_TEXT_ERROR, e.message ?: e::class.simpleName).apply()
             }
         }
@@ -1137,655 +1173,32 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
     private fun progressAt(bookId: String) = progressPrefs.getLong("progress_at_$bookId", 0L)
 
-    // ---------------- merge ----------------
+    // ---------------- merge (delegated to modular CloudSyncMerger) ----------------
+
+    private val merger by lazy {
+        CloudSyncMerger(
+            context = context,
+            repository = repository,
+            progressPrefs = progressPrefs,
+            syncPrefs = syncPrefs,
+            prefsLock = prefsLock,
+            readMap = ::readMap,
+            mergeMapAtomic = ::mergeMapAtomic,
+            bookFieldAt = ::bookFieldAt,
+            glossaryDeletedAt = ::glossaryDeletedAt,
+            glossaryUpdatedAt = ::glossaryUpdatedAt,
+            textRuleDeletedAt = ::textRuleDeletedAt,
+            bookmarkDeletedAt = ::bookmarkDeletedAt,
+            readLocalAutoArchivedLocked = ::readLocalAutoArchivedLocked,
+            currentHandoff = { _handoffOffer.value },
+            saveHandoff = ::saveHandoff
+        )
+    }
 
     internal suspend fun merge(
         remote: JSONObject,
         needsPush: MutableSet<String> = mutableSetOf()
-    ): Summary = withContext(NovelRepository.SuppressSyncTracking) {
-        var added = 0
-        var positions = 0
-        var marked = 0
-        var removed = 0
-
-        // 1. Atomically merge all remote CRDT timestamp maps into LIVE local maps first.
-        //    NEVER overwrite syncPrefs with pre-loop snapshots at the end of merge(), so any user
-        //    deletions, edits, unread marks, or shelf moves made on other threads during sync survive!
-        com.example.util.PronunciationRules.mergeDeletedMap(context, remote.optJSONObject("deletedPronunciation"))
-        mergeMapAtomic(KEY_GLOSSARY_DELETED, remote.optJSONObject("deletedGlossary"))
-        mergeMapAtomic(KEY_UNREAD_MARKS, remote.optJSONObject("unreadMarks"))
-        mergeMapAtomic(KEY_READ_MARKS, remote.optJSONObject("readMarks"))
-        mergeMapAtomic(KEY_ARCHIVE_HIDDEN_AT, remote.optJSONObject("archiveHiddenAt"))
-        mergeMapAtomic(KEY_ARCHIVE_VISIBLE_AT, remote.optJSONObject("archiveVisibleAt"))
-        mergeMapAtomic(KEY_DELETED_CHAPTERS, remote.optJSONObject("deletedChapters"))
-        mergeMapAtomic(KEY_RESTORED_CHAPTERS, remote.optJSONObject("restoredChapters"))
-        val mergedRemovals = mergeMapAtomic(KEY_REMOVED, remote.optJSONObject("removed"))
-        val mergedRestores = mergeMapAtomic(KEY_RESTORED, remote.optJSONObject("restored"))
-
-        // 2. Reconcile book Trash vs Restore by latest timestamp.
-        val allBookLifecycleIds = HashSet<String>().apply {
-            for (k in mergedRemovals.keys()) add(k)
-            for (k in mergedRestores.keys()) add(k)
-        }
-        for (id in allBookLifecycleIds) {
-            val remAt = readMap(KEY_REMOVED).optLong(id, 0L)
-            val resAt = readMap(KEY_RESTORED).optLong(id, 0L)
-            val book = repository.getBook(id)
-            if (resAt > remAt) {
-                if (book != null && book.isDeleted) {
-                    repository.restoreBook(id)
-                }
-            } else if (remAt > resAt) {
-                if (book != null && !book.isDeleted && remAt > progressAt(id)) {
-                    repository.softDeleteBook(id) // to the Trash, so a mistake can still be undone
-                    removed++
-                }
-            }
-        }
-
-        val books = remote.optJSONArray("books") ?: JSONArray()
-        for (i in 0 until books.length()) {
-            val rb = books.getJSONObject(i)
-            val id = rb.getString("id")
-            val remAt = readMap(KEY_REMOVED).optLong(id, 0L)
-            val resAt = readMap(KEY_RESTORED).optLong(id, 0L)
-            val remoteProgressAt = rb.optLong("progressAt", 0L)
-            if (remAt > 0L && remAt >= maxOf(remoteProgressAt, resAt)) continue
-
-            var local = repository.getBook(id)
-            var localNewer = false
-            val remoteChapters = rb.optJSONArray("chapters") ?: JSONArray()
-            val remoteFieldAtObj = rb.optJSONObject("fieldAt")
-            val remoteLegacyMetaAt = rb.optLong("metaAt", 0L)
-            fun remoteTsFor(field: String): Long =
-                if (remoteFieldAtObj != null) remoteFieldAtObj.optLong(field, 0L) else remoteLegacyMetaAt
-
-            if (local == null) {
-                local = BookEntity(
-                    id = id, url = rb.getString("url"), title = rb.optString("title"),
-                    author = rb.optString("author"), synopsis = rb.optString("synopsis"),
-                    coverUrl = rb.optString("coverUrl").ifBlank { null }, coverLocalPath = null,
-                    lastReadChapterId = null, totalChapters = remoteChapters.length(),
-                    category = rb.optString("category", "Reading")
-                )
-                repository.insertBook(local)
-                val incomingFields = JSONObject()
-                for (f in BOOK_META_FIELDS) {
-                    val ts = remoteTsFor(f)
-                    if (ts > 0L) incomingFields.put(bookFieldKey(id, f), ts)
-                }
-                if (incomingFields.length() > 0) mergeMapAtomic(KEY_BOOK_FIELD_AT, incomingFields)
-                added++
-            } else {
-                if (local.isDeleted && maxOf(remoteProgressAt, resAt) > remAt) {
-                    repository.restoreBook(id)
-                    local = local.copy(isDeleted = false)
-                }
-                // Sync title, author, synopsis, coverUrl, and category (shelf) INDEPENDENTLY by
-                // per-field timestamp so renaming on one phone and moving shelf on another both survive!
-                val winningFields = JSONObject()
-                var newTitle = local.title
-                var newAuthor = local.author
-                var newSynopsis = local.synopsis
-                var newCoverUrl = local.coverUrl
-                var newCategory = local.category
-
-                val rTitleAt = remoteTsFor("title")
-                val lTitleAt = bookFieldAt(id, "title")
-                if (rTitleAt > lTitleAt) {
-                    newTitle = rb.optString("title").ifBlank { local.title }
-                    winningFields.put(bookFieldKey(id, "title"), rTitleAt)
-                } else if (lTitleAt > rTitleAt) localNewer = true
-
-                val rAuthorAt = remoteTsFor("author")
-                val lAuthorAt = bookFieldAt(id, "author")
-                if (rAuthorAt > lAuthorAt) {
-                    newAuthor = rb.optString("author").ifBlank { local.author }
-                    winningFields.put(bookFieldKey(id, "author"), rAuthorAt)
-                } else if (lAuthorAt > rAuthorAt) localNewer = true
-
-                val rSynopsisAt = remoteTsFor("synopsis")
-                val lSynopsisAt = bookFieldAt(id, "synopsis")
-                if (rSynopsisAt > lSynopsisAt) {
-                    newSynopsis = rb.optString("synopsis").ifBlank { local.synopsis }
-                    winningFields.put(bookFieldKey(id, "synopsis"), rSynopsisAt)
-                } else if (lSynopsisAt > rSynopsisAt) localNewer = true
-
-                val rCoverAt = remoteTsFor("coverUrl")
-                val lCoverAt = bookFieldAt(id, "coverUrl")
-                if (rCoverAt > lCoverAt) {
-                    newCoverUrl = rb.optString("coverUrl").ifBlank { null } ?: local.coverUrl
-                    winningFields.put(bookFieldKey(id, "coverUrl"), rCoverAt)
-                } else if (lCoverAt > rCoverAt) localNewer = true
-
-                val rCategoryAt = remoteTsFor("category")
-                val lCategoryAt = bookFieldAt(id, "category")
-                if (rCategoryAt > lCategoryAt) {
-                    newCategory = rb.optString("category").ifBlank { local.category }
-                    winningFields.put(bookFieldKey(id, "category"), rCategoryAt)
-                } else if (lCategoryAt > rCategoryAt) localNewer = true
-
-                if (newTitle != local.title || newAuthor != local.author ||
-                    newSynopsis != local.synopsis || newCoverUrl != local.coverUrl ||
-                    newCategory != local.category
-                ) {
-                    local = local.copy(
-                        title = newTitle,
-                        author = newAuthor,
-                        synopsis = newSynopsis,
-                        coverUrl = newCoverUrl,
-                        category = newCategory
-                    )
-                    repository.updateBook(local)
-                }
-                if (winningFields.length() > 0) mergeMapAtomic(KEY_BOOK_FIELD_AT, winningFields)
-            }
-
-            // Chapters: add missing (non-deleted) chapters, reconcile read/unread, manual hide/unhide, titles, order, and deletions.
-            val localChapters = repository.getAllChaptersIncludingHidden(id).associateBy { it.id }
-            val liveUnread = readMap(KEY_UNREAD_MARKS)
-            val liveReadMarks = readMap(KEY_READ_MARKS)
-            val liveArchHidden = readMap(KEY_ARCHIVE_HIDDEN_AT)
-            val liveArchVisible = readMap(KEY_ARCHIVE_VISIBLE_AT)
-            val liveDelCh = readMap(KEY_DELETED_CHAPTERS)
-            val liveResCh = readMap(KEY_RESTORED_CHAPTERS)
-            val liveTitleAt = readMap(KEY_CHAPTER_TITLE_AT)
-            val rOrderAt = remoteTsFor("chapterOrder")
-            val lOrderAt = bookFieldAt(id, "chapterOrder")
-            val applyRemoteOrder = rOrderAt > lOrderAt
-            if (lOrderAt > rOrderAt) localNewer = true
-            val newOnes = ArrayList<ChapterEntity>()
-            val toMarkUnread = ArrayList<String>()
-            val toHide = ArrayList<String>()
-            val toUnhide = ArrayList<String>()
-            val toSoftDelete = ArrayList<String>()
-            val toRestoreCh = ArrayList<String>()
-            val toRename = ArrayList<Pair<String, String>>()
-            val toRenumber = ArrayList<Pair<String, Int>>()
-            val winningTitleAt = JSONObject()
-            val remoteChapterIds = HashSet<String>()
-            val remoteUsedNums = HashSet<Int>()
-            val localUsedNums = localChapters.values.filter { !it.isDeleted }.map { it.chapterNumber }.toMutableSet()
-            var orderConflictResolved = false
-
-            for (j in 0 until remoteChapters.length()) {
-                val rc = remoteChapters.getJSONObject(j)
-                val cid = rc.getString("id")
-                val chDelAt = liveDelCh.optLong(cid, 0L)
-                val chResAt = liveResCh.optLong(cid, 0L)
-                val isTombstoned = chDelAt > 0L && chDelAt >= chResAt
-                val lc = localChapters[cid]
-                if (isTombstoned) {
-                    if (lc != null && !lc.isDeleted) toSoftDelete += cid
-                    continue
-                }
-                if (lc != null && lc.isDeleted && chResAt > chDelAt) {
-                    toRestoreCh += cid
-                }
-                val remoteNum = rc.optInt("n")
-                remoteChapterIds += cid
-                if (remoteNum > 0) remoteUsedNums += remoteNum
-                val remoteTitle = rc.optString("title")
-                val remoteTitleAt = rc.optLong("titleAt", 0L)
-                val remoteRead = rc.optBoolean("read")
-                val remoteReadAt = rc.optLong("readAt", 0L)
-                val unreadAt = liveUnread.optLong(cid, 0L)
-                val readMarkAt = liveReadMarks.optLong(cid, 0L)
-                val hiddenAt = liveArchHidden.optLong(cid, 0L)
-                val visibleAt = liveArchVisible.optLong(cid, 0L)
-                val remoteHidden = rc.optBoolean("hidden")
-
-                if (lc == null) {
-                    val effectiveReadAt = maxOf(if (remoteRead) remoteReadAt else 0L, readMarkAt)
-                    val finalRead = (remoteRead || readMarkAt > 0L) && !(unreadAt > 0L && unreadAt >= effectiveReadAt)
-                    val finalArchived = when {
-                        hiddenAt > visibleAt -> true
-                        visibleAt > hiddenAt -> false
-                        else -> remoteHidden
-                    }
-                    val assignedNum = if (!applyRemoteOrder && remoteNum > 0 && remoteNum in localUsedNums) {
-                        orderConflictResolved = true
-                        ((localUsedNums.maxOrNull() ?: 0) + 1).also { localUsedNums += it }
-                    } else {
-                        remoteNum.also { if (it > 0) localUsedNums += it }
-                    }
-                    newOnes += ChapterEntity(
-                        id = cid, bookId = id, chapterId = rc.optString("chapterId"),
-                        chapterNumber = assignedNum, title = remoteTitle, url = rc.optString("url"),
-                        content = "", hash = "", downloadedAt = 0L, isRead = finalRead,
-                        readAt = if (finalRead) effectiveReadAt.takeIf { it > 0 } else null,
-                        isArchived = finalArchived
-                    )
-                    if (remoteTitleAt > 0L) winningTitleAt.put(cid, remoteTitleAt)
-                } else {
-                    val localReadAt = lc.readAt ?: 0L
-                    val latestReadAt = maxOf(
-                        if (lc.isRead) localReadAt else 0L,
-                        if (remoteRead) remoteReadAt else 0L,
-                        readMarkAt
-                    )
-                    if (unreadAt > 0L && unreadAt >= latestReadAt) {
-                        if (lc.isRead) toMarkUnread += cid
-                    } else if (remoteRead && !lc.isRead && (unreadAt == 0L || maxOf(remoteReadAt, readMarkAt) > unreadAt)) {
-                        repository.updateChapterReadStatus(cid, true, remoteReadAt.takeIf { it > 0 } ?: System.currentTimeMillis())
-                        marked++
-                    } else if (lc.isRead && !remoteRead && latestReadAt > unreadAt) {
-                        localNewer = true
-                    }
-
-                    // Reconcile chapter title by timestamp: preserve pre-117 un-timestamped (0L == 0L)
-                    // custom renames while deterministically converging same-ms Build 118+ edits.
-                    val localTitleAt = liveTitleAt.optLong(cid, 0L)
-                    val remoteTitleWins = remoteTitleAt > localTitleAt ||
-                        (remoteTitleAt > 0L && remoteTitleAt == localTitleAt && remoteTitle > lc.title)
-                    if (remoteTitle.isNotBlank() && remoteTitle != lc.title && remoteTitleWins) {
-                        toRename += cid to remoteTitle
-                        winningTitleAt.put(cid, remoteTitleAt)
-                    } else if (localTitleAt > remoteTitleAt && lc.title != remoteTitle) {
-                        localNewer = true
-                    }
-
-                    // Reconcile chapter order when another phone moved chapters or inserted in the middle.
-                    if (applyRemoteOrder && remoteNum > 0 && remoteNum != lc.chapterNumber) {
-                        toRenumber += cid to remoteNum
-                    }
-
-                    // Reconcile ONLY explicit manual hide / unhide timestamps on existing chapters
-                    // (never propagate another phone's local auto-archive setting).
-                    if (hiddenAt > visibleAt && !lc.isArchived) toHide += cid
-                    else if (visibleAt > hiddenAt && lc.isArchived) toUnhide += cid
-                }
-            }
-            if (localChapters.values.any { lc ->
-                    !lc.isDeleted && lc.id !in remoteChapterIds && run {
-                        val d = liveDelCh.optLong(lc.id, 0L)
-                        !(d > 0L && d >= liveResCh.optLong(lc.id, 0L))
-                    }
-                }
-            ) {
-                localNewer = true
-            }
-            if (applyRemoteOrder) {
-                var nextFree = (remoteUsedNums.maxOrNull() ?: 0) + 1
-                for (lc in localChapters.values.sortedBy { it.chapterNumber }) {
-                    if (!lc.isDeleted && lc.id !in remoteChapterIds && lc.chapterNumber in remoteUsedNums) {
-                        toRenumber += lc.id to nextFree
-                        remoteUsedNums += nextFree
-                        nextFree++
-                    }
-                }
-                for ((cid, newNum) in toRenumber) {
-                    repository.updateChapterNumber(cid, newNum)
-                }
-                mergeMapAtomic(KEY_BOOK_FIELD_AT, JSONObject().put(bookFieldKey(id, "chapterOrder"), rOrderAt))
-            } else if (orderConflictResolved) {
-                val resolvedTs = maxOf(lOrderAt, rOrderAt, System.currentTimeMillis()) + 1L
-                mergeMapAtomic(KEY_BOOK_FIELD_AT, JSONObject().put(bookFieldKey(id, "chapterOrder"), resolvedTs))
-                localNewer = true
-            }
-            if (newOnes.isNotEmpty()) {
-                repository.insertChapters(newOnes)
-                repository.updateBook(local.copy(totalChapters = repository.getChapters(id).size))
-            }
-            if (toMarkUnread.isNotEmpty()) repository.updateChaptersReadStatus(toMarkUnread, false, null)
-            if (toHide.isNotEmpty()) repository.updateChaptersArchiveStatus(toHide, true)
-            if (toUnhide.isNotEmpty()) repository.updateChaptersArchiveStatus(toUnhide, false)
-            if (toSoftDelete.isNotEmpty()) repository.softDeleteChapters(toSoftDelete)
-            if (toRestoreCh.isNotEmpty()) repository.restoreChapters(toRestoreCh)
-            for ((cid, newTitle) in toRename) {
-                repository.updateChapterTitle(cid, newTitle)
-            }
-            if (winningTitleAt.length() > 0) mergeMapAtomic(KEY_CHAPTER_TITLE_AT, winningTitleAt)
-
-            // Reading position: whichever device read most recently wins.
-            val remoteAt = rb.optLong("progressAt")
-            val chapterId = rb.optString("lastReadChapterId")
-            val remotePara = rb.optInt("para")
-            val prevChapterId = progressPrefs.getString("progress_chapter_$id", null) ?: local.lastReadChapterId
-            val prevPara = prevChapterId?.let { progressPrefs.getInt("progress_para_${id}_$it", 0) } ?: 0
-            val localProgressAt = progressAt(id)
-            val remoteIsNewer = remoteAt > localProgressAt
-            if (localProgressAt > remoteAt) localNewer = true
-            if (remoteIsNewer && chapterId.isNotBlank()) {
-                val fresh = repository.getBook(id) ?: local
-                val syncedChapterNum = repository.getChapter(chapterId)?.chapterNumber
-                    ?: rb.optInt("lastReadChapterNumber").takeIf { it > 0 }
-                    ?: fresh.lastReadChapterNumber
-                repository.updateBook(
-                    fresh.copy(
-                        lastReadChapterId = chapterId,
-                        lastReadChapterNumber = maxOf(fresh.lastReadChapterNumber, rb.optInt("lastReadChapterNumber"))
-                    )
-                )
-                val editor = progressPrefs.edit()
-                    .putString("progress_chapter_$id", chapterId)
-                    .putInt("progress_para_${id}_$chapterId", remotePara)
-                    .putLong("progress_at_$id", remoteAt)
-                // If this novel is the active reader session on this phone, keep its launch spot aligned too.
-                if (progressPrefs.getString("active_reading_book_id", null) == id) {
-                    editor.putString("active_reading_chapter_id", chapterId)
-                    editor.putInt("active_reading_para_index", remotePara)
-                }
-                editor.apply()
-                positions++
-                val moved = chapterId != prevChapterId || remotePara != prevPara
-                val currentOffer = _handoffOffer.value
-                if (moved && (currentOffer == null || remoteAt >= currentOffer.syncedAt)) {
-                    saveHandoff(
-                        HandoffOffer(
-                            bookId = id,
-                            bookTitle = fresh.title.ifBlank { rb.optString("title") },
-                            chapterId = chapterId,
-                            chapterNumber = syncedChapterNum,
-                            paragraphIndex = remotePara,
-                            syncedAt = remoteAt
-                        )
-                    )
-                }
-            }
-
-            // Per-book Glossary (live lock-checked LWW merge by originalText)
-            rb.optJSONArray("glossary")?.let { arr ->
-                val existingByOrig = repository.getGlossary(id)
-                    .associateBy { it.originalText.trim().lowercase() }
-                    .toMutableMap()
-                val remoteGlossKeys = HashSet<String>()
-                val updatedTimestamps = JSONObject()
-                for (gIdx in 0 until arr.length()) {
-                    val go = arr.optJSONObject(gIdx) ?: continue
-                    val orig = go.optString("o").trim()
-                    val repl = go.optString("r").trim()
-                    if (orig.isEmpty()) continue
-                    val lower = orig.lowercase()
-                    remoteGlossKeys += lower
-                    val gKey = glossaryKey(id, orig)
-                    val remoteGlossAt = go.optLong("at", 0L)
-                    // Check LIVE timestamps right before applying so concurrent deletes are never resurrected.
-                    val liveDelAt = glossaryDeletedAt(id, orig)
-                    val liveUpdAt = glossaryUpdatedAt(id, orig)
-                    if (liveDelAt > 0L && liveDelAt >= remoteGlossAt) continue
-                    val cur = existingByOrig[lower]
-                    if (cur == null) {
-                        val entity = com.example.data.local.GlossaryEntity(
-                            bookId = id,
-                            originalText = orig,
-                            replacementText = repl
-                        )
-                        repository.insertGlossary(entity)
-                        existingByOrig[lower] = entity
-                        if (remoteGlossAt > liveUpdAt) updatedTimestamps.put(gKey, remoteGlossAt)
-                    } else if (cur.replacementText != repl && remoteGlossAt > liveUpdAt) {
-                        val updated = cur.copy(replacementText = repl)
-                        repository.insertGlossary(updated)
-                        existingByOrig[lower] = updated
-                        updatedTimestamps.put(gKey, remoteGlossAt)
-                    } else if (cur.replacementText != repl && liveUpdAt > remoteGlossAt) {
-                        localNewer = true
-                    }
-                }
-                if (existingByOrig.values.any { g ->
-                        val lower = g.originalText.trim().lowercase()
-                        lower !in remoteGlossKeys && run {
-                            val d = glossaryDeletedAt(id, g.originalText)
-                            !(d > 0L && d >= glossaryUpdatedAt(id, g.originalText))
-                        }
-                    }
-                ) {
-                    localNewer = true
-                }
-                if (updatedTimestamps.length() > 0) {
-                    mergeMapAtomic(KEY_GLOSSARY_UPDATED, updatedTimestamps)
-                }
-            }
-
-            // Per-book Spoken Pronunciation Dictionary (atomic lock-protected merge)
-            rb.optJSONArray("pronunciation")?.let { arr ->
-                com.example.util.PronunciationRules.mergeRemoteRules(context, id, arr)
-            }
-
-            // Per-novel TTS presets (apply if remote is newer or unset locally)
-            rb.optJSONObject("tts")?.let { ttsObj ->
-                val ed = progressPrefs.edit()
-                var changedTts = false
-                if (ttsObj.has("speed") && (remoteIsNewer || !progressPrefs.contains("tts_speed_$id"))) {
-                    val sp = ttsObj.optDouble("speed", -1.0).toFloat()
-                    if (sp in 0.5f..3.0f) { ed.putFloat("tts_speed_$id", sp); changedTts = true }
-                }
-                if (ttsObj.has("pitch") && (remoteIsNewer || !progressPrefs.contains("tts_pitch_$id"))) {
-                    val pi = ttsObj.optDouble("pitch", -1.0).toFloat()
-                    if (pi in 0.5f..2.0f) { ed.putFloat("tts_pitch_$id", pi); changedTts = true }
-                }
-                val vo = ttsObj.optString("voice").trim()
-                if (vo.isNotEmpty() && (remoteIsNewer || !progressPrefs.contains("tts_voice_$id"))) {
-                    ed.putString("tts_voice_$id", vo); changedTts = true
-                }
-                if (changedTts) ed.apply()
-            }
-            if (localNewer) needsPush += id
-        }
-
-        // 3. Final LIVE sweep across ALL local books (picks up BOTH remote deletes/unreads/hides AND
-        //    any concurrent user actions performed on another thread while merge() was running!).
-        val liveDelGloss = readMap(KEY_GLOSSARY_DELETED)
-        val liveUpdGloss = readMap(KEY_GLOSSARY_UPDATED)
-        if (liveDelGloss.length() > 0) {
-            for (g in repository.getAllGlossaries()) {
-                val gKey = glossaryKey(g.bookId, g.originalText)
-                val delAt = liveDelGloss.optLong(gKey, 0L)
-                val updAt = liveUpdGloss.optLong(gKey, 0L)
-                if (delAt > 0L && delAt >= updAt) {
-                    repository.deleteGlossary(g)
-                }
-            }
-        }
-        val finalUnread = readMap(KEY_UNREAD_MARKS)
-        val finalReadMarks = readMap(KEY_READ_MARKS)
-        if (finalUnread.length() > 0) {
-            val batchUnread = ArrayList<String>()
-            for (cid in finalUnread.keys()) {
-                val unreadAt = finalUnread.optLong(cid, 0L)
-                if (unreadAt <= 0L) continue
-                val ch = repository.getChapter(cid) ?: continue
-                val latestRead = maxOf(ch.readAt ?: 0L, finalReadMarks.optLong(cid, 0L))
-                if (ch.isRead && unreadAt >= latestRead) {
-                    batchUnread += cid
-                }
-            }
-            if (batchUnread.isNotEmpty()) repository.updateChaptersReadStatus(batchUnread, false, null)
-        }
-        val finalArchHidden = readMap(KEY_ARCHIVE_HIDDEN_AT)
-        val finalArchVisible = readMap(KEY_ARCHIVE_VISIBLE_AT)
-        if (finalArchHidden.length() > 0 || finalArchVisible.length() > 0) {
-            val allArchIds = HashSet<String>().apply {
-                for (k in finalArchHidden.keys()) add(k)
-                for (k in finalArchVisible.keys()) add(k)
-            }
-            val batchHide = ArrayList<String>()
-            val batchUnhide = ArrayList<String>()
-            for (cid in allArchIds) {
-                val hAt = finalArchHidden.optLong(cid, 0L)
-                val vAt = finalArchVisible.optLong(cid, 0L)
-                val ch = repository.getChapter(cid) ?: continue
-                if (hAt > vAt && !ch.isArchived) batchHide += cid
-                else if (vAt > hAt && ch.isArchived) batchUnhide += cid
-            }
-            if (batchHide.isNotEmpty()) repository.updateChaptersArchiveStatus(batchHide, true)
-            if (batchUnhide.isNotEmpty()) repository.updateChaptersArchiveStatus(batchUnhide, false)
-            if (batchHide.isNotEmpty() || batchUnhide.isNotEmpty()) {
-                synchronized(prefsLock) {
-                    val localAuto = readLocalAutoArchivedLocked()
-                    if (localAuto.removeAll(batchHide.toSet()) || localAuto.removeAll(batchUnhide.toSet())) {
-                        syncPrefs.edit().putStringSet(KEY_LOCAL_AUTO_ARCHIVED, localAuto).apply()
-                    }
-                }
-            }
-        }
-        val finalDelCh = readMap(KEY_DELETED_CHAPTERS)
-        val finalResCh = readMap(KEY_RESTORED_CHAPTERS)
-        if (finalDelCh.length() > 0 || finalResCh.length() > 0) {
-            val allChLifecycle = HashSet<String>().apply {
-                for (k in finalDelCh.keys()) add(k)
-                for (k in finalResCh.keys()) add(k)
-            }
-            val batchDel = ArrayList<String>()
-            val batchRes = ArrayList<String>()
-            for (cid in allChLifecycle) {
-                val dAt = finalDelCh.optLong(cid, 0L)
-                val rAt = finalResCh.optLong(cid, 0L)
-                val ch = repository.getChapter(cid) ?: continue
-                if (dAt > rAt && !ch.isDeleted) batchDel += cid
-                else if (rAt > dAt && ch.isDeleted) batchRes += cid
-            }
-            if (batchDel.isNotEmpty()) repository.softDeleteChapters(batchDel)
-            if (batchRes.isNotEmpty()) repository.restoreChapters(batchRes)
-        }
-
-        // Global Spoken Pronunciation Dictionary & tombstone sweep across all local books (atomic!)
-        com.example.util.PronunciationRules.mergeRemoteRules(
-            context, null, remote.optJSONArray("globalPronunciation") ?: JSONArray()
-        )
-        for (b in repository.getAllBooks()) {
-            com.example.util.PronunciationRules.mergeRemoteRules(context, b.id, JSONArray())
-        }
-
-        // Text Replacement Rules (atomic tombstone-aware merge)
-        mergeMapAtomic(KEY_DELETED_TEXT_RULES, remote.optJSONObject("deletedTextRules"))
-        val liveDeletedRules = readMap(KEY_DELETED_TEXT_RULES)
-        val currentLocalRules = repository.getAllReplacementRules()
-        val existingRuleByKey = HashMap<String, com.example.data.local.TextReplacementRuleEntity>()
-        for (localRule in currentLocalRules) {
-            val key = textRuleKey(localRule.bookId, localRule.pattern, localRule.replacement, localRule.isRegex)
-            val deletedAt = liveDeletedRules.optLong(key, 0L)
-            if (deletedAt > 0L && deletedAt >= localRule.createdAt) {
-                repository.deleteReplacementRule(localRule)
-            } else {
-                existingRuleByKey[key] = localRule
-            }
-        }
-        remote.optJSONArray("textRules")?.let { arr ->
-            for (idx in 0 until arr.length()) {
-                val o = arr.optJSONObject(idx) ?: continue
-                val bid = o.optString("bookId").takeIf { it.isNotBlank() }
-                val find = o.optString("find")
-                if (find.isBlank()) continue
-                if (bid != null && repository.getBook(bid) == null) continue
-                val replace = o.optString("replace")
-                val regex = o.optBoolean("regex", false)
-                val key = textRuleKey(bid, find, replace, regex)
-                val remoteCreatedAt = o.optLong("createdAt", 0L)
-                val deletedAt = textRuleDeletedAt(bid, find, replace, regex)
-                if (deletedAt > 0L && deletedAt >= remoteCreatedAt) continue
-                val existing = existingRuleByKey[key]
-                val remoteCase = o.optBoolean("case", false)
-                val remoteEnabled = o.optBoolean("enabled", true)
-                if (existing == null) {
-                    val inserted = com.example.data.local.TextReplacementRuleEntity(
-                        bookId = bid,
-                        pattern = find,
-                        replacement = replace,
-                        isRegex = regex,
-                        isCaseSensitive = remoteCase,
-                        isEnabled = remoteEnabled,
-                        createdAt = remoteCreatedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
-                    )
-                    repository.insertReplacementRule(inserted)
-                    existingRuleByKey[key] = inserted
-                } else if (remoteCreatedAt > existing.createdAt &&
-                    (existing.isEnabled != remoteEnabled || existing.isCaseSensitive != remoteCase)
-                ) {
-                    val updated = existing.copy(
-                        isEnabled = remoteEnabled,
-                        isCaseSensitive = remoteCase,
-                        createdAt = remoteCreatedAt
-                    )
-                    repository.updateReplacementRule(updated)
-                    existingRuleByKey[key] = updated
-                }
-            }
-        }
-        // Final live sweep in case a text rule was deleted on another thread while merge() ran
-        val postRuleDeletes = readMap(KEY_DELETED_TEXT_RULES)
-        if (postRuleDeletes.length() > 0) {
-            for (r in repository.getAllReplacementRules()) {
-                val k = textRuleKey(r.bookId, r.pattern, r.replacement, r.isRegex)
-                val delAt = postRuleDeletes.optLong(k, 0L)
-                if (delAt > 0L && delAt >= r.createdAt) repository.deleteReplacementRule(r)
-            }
-        }
-
-        // Smart Audio Reading Queue ("Up Next") — atomic lock-protected merge
-        val remoteQueueIds = ArrayList<String>()
-        remote.optJSONArray("audioQueue")?.let { arr ->
-            for (idx in 0 until arr.length()) {
-                val bid = arr.optString(idx)
-                if (bid.isNotBlank()) remoteQueueIds.add(bid)
-            }
-        }
-        val existingBookIds = repository.getAllBooks().mapTo(HashSet()) { it.id }
-        com.example.util.AudioQueueManager.mergeRemoteState(
-            context = context,
-            remoteIds = remoteQueueIds,
-            remoteAdded = remote.optJSONObject("audioQueueAdded"),
-            remoteDeleted = remote.optJSONObject("audioQueueDeleted"),
-            existingBookIds = existingBookIds
-        )
-
-        // Bookmarks (atomic tombstone-aware merge so deleted & legacy auto-save bookmarks never come back)
-        mergeMapAtomic(KEY_DELETED_BOOKMARKS, remote.optJSONObject("deletedBookmarks"))
-        val liveDelBm = readMap(KEY_DELETED_BOOKMARKS)
-        for (localBm in repository.getAllBookmarks()) {
-            val deletedAt = liveDelBm.optLong(localBm.id, 0L)
-            if (deletedAt > 0L && deletedAt >= localBm.timestamp) {
-                repository.deleteBookmark(localBm.id)
-            }
-        }
-        val bookmarks = remote.optJSONArray("bookmarks") ?: JSONArray()
-        val currentBookmarks = repository.getAllBookmarks()
-        val known = currentBookmarks.map { it.id }.toSet()
-        val booksWithCanonicalAutoSave = currentBookmarks
-            .filter { it.id == "autosave_${it.bookId}" }
-            .mapTo(HashSet()) { it.bookId }
-        for (i in 0 until bookmarks.length()) {
-            val o = bookmarks.getJSONObject(i)
-            val bid = o.optString("bookId")
-            if (o.optString("id") == "autosave_$bid") booksWithCanonicalAutoSave.add(bid)
-        }
-        val extraLegacyDeletes = JSONObject()
-        val missing = (0 until bookmarks.length()).map { bookmarks.getJSONObject(it) }
-            .filter {
-                val bmId = it.getString("id")
-                val bid = it.getString("bookId")
-                val bmAt = it.optLong("at", 0L)
-                val deletedAt = bookmarkDeletedAt(bmId)
-                val isTombstoned = deletedAt > 0L && deletedAt >= bmAt
-                val isLegacyDuplicateAutoSave = it.optString("note") == "Auto-saved Progress" &&
-                    bmId != "autosave_$bid" &&
-                    bid in booksWithCanonicalAutoSave
-                if (isLegacyDuplicateAutoSave) {
-                    extraLegacyDeletes.put(bmId, maxOf(deletedAt, System.currentTimeMillis()))
-                }
-                !isTombstoned && !isLegacyDuplicateAutoSave && bmId !in known && repository.getBook(bid) != null
-            }
-            .map {
-                BookmarkEntity(
-                    id = it.getString("id"), bookId = it.getString("bookId"), chapterId = it.getString("chapterId"),
-                    paragraphIndex = it.optInt("para"), text = it.optString("text"), note = it.optString("note"),
-                    timestamp = it.optLong("at")
-                )
-            }
-        if (missing.isNotEmpty()) repository.insertBookmarks(missing)
-        if (extraLegacyDeletes.length() > 0) mergeMapAtomic(KEY_DELETED_BOOKMARKS, extraLegacyDeletes)
-        // Final live bookmark delete sweep in case a bookmark was deleted concurrently during merge()
-        val postBmDeletes = readMap(KEY_DELETED_BOOKMARKS)
-        if (postBmDeletes.length() > 0) {
-            for (localBm in repository.getAllBookmarks()) {
-                val delAt = postBmDeletes.optLong(localBm.id, 0L)
-                if (delAt > 0L && delAt >= localBm.timestamp) repository.deleteBookmark(localBm.id)
-            }
-        }
-
-        Summary(added, positions, marked, removed)
-    }
+    ): Summary = merger.merge(remote, needsPush)
 
     companion object {
         const val LEGACY_FILE_NAME = "NovelHoarder-sync.json"
@@ -1820,23 +1233,24 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         private const val KEY_ENABLED = "enabled"
         private const val KEY_LAST = "last_sync"
         private const val KEY_ERROR = "last_error"
-        private const val KEY_REMOVED = "removed"
-        private const val KEY_RESTORED = "restored"
-        private const val KEY_DELETED_BOOKMARKS = "deleted_bookmarks"
-        private const val KEY_DELETED_TEXT_RULES = "deleted_text_rules"
-        private const val KEY_GLOSSARY_UPDATED = "glossary_updated"
-        private const val KEY_GLOSSARY_DELETED = "glossary_deleted"
-        private const val KEY_UNREAD_MARKS = "chapter_unread_at"
-        private const val KEY_READ_MARKS = "chapter_read_at"
-        private const val KEY_ARCHIVE_HIDDEN_AT = "chapter_archive_hidden_at"
-        private const val KEY_ARCHIVE_VISIBLE_AT = "chapter_archive_visible_at"
-        private const val KEY_LOCAL_AUTO_ARCHIVED = "local_auto_archived_ids"
-        private const val KEY_DELETED_CHAPTERS = "deleted_chapters"
-        private const val KEY_RESTORED_CHAPTERS = "restored_chapters"
-        private const val KEY_CHAPTER_TITLE_AT = "chapter_title_at"
+        internal const val KEY_REMOVED = "removed"
+        internal const val KEY_RESTORED = "restored"
+        internal const val KEY_DELETED_BOOKMARKS = "deleted_bookmarks"
+        internal const val KEY_DELETED_TEXT_RULES = "deleted_text_rules"
+        internal const val KEY_GLOSSARY_UPDATED = "glossary_updated"
+        internal const val KEY_GLOSSARY_DELETED = "glossary_deleted"
+        internal const val KEY_UNREAD_MARKS = "chapter_unread_at"
+        internal const val KEY_READ_MARKS = "chapter_read_at"
+        internal const val KEY_ARCHIVE_HIDDEN_AT = "chapter_archive_hidden_at"
+        internal const val KEY_ARCHIVE_VISIBLE_AT = "chapter_archive_visible_at"
+        internal const val KEY_LOCAL_AUTO_ARCHIVED = "local_auto_archived_ids"
+        internal const val KEY_DELETED_CHAPTERS = "deleted_chapters"
+        internal const val KEY_RESTORED_CHAPTERS = "restored_chapters"
+        internal const val KEY_CHAPTER_TITLE_AT = "chapter_title_at"
         private const val KEY_LOCAL_SPACE_SAVED = "local_space_saved_at"
+        private const val KEY_CHAPTER_EDITED_AT = "chapter_content_edited_at"
         private const val KEY_CLOUD_TEXT_PREFIX = "ctext_"
         private const val KEY_BOOK_META_AT = "book_meta_at"
-        private const val KEY_BOOK_FIELD_AT = "book_field_at"
+        internal const val KEY_BOOK_FIELD_AT = "book_field_at"
     }
 }

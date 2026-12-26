@@ -43,7 +43,7 @@ object WebViewFactory {
             try {
                 (view?.parent as? android.view.ViewGroup)?.removeView(view)
                 view?.destroy()
-            } catch (_: Throwable) {}
+            } catch (e: Throwable) { android.util.Log.w("WebViewFactory", "WebViewFactory error", e) }
             // Returning true tells Android OS that host application handled the renderer exit and must NOT be terminated
             return true
         }
@@ -124,7 +124,7 @@ object WebViewFactory {
             onBlockedInsecureSite?.invoke(SecureUrls.SSL_ERROR_EXPLANATION)
             try {
                 handler?.cancel()
-            } catch (_: Throwable) {}
+            } catch (e: Throwable) { android.util.Log.w("WebViewFactory", "WebViewFactory error", e) }
         }
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -256,8 +256,6 @@ object WebViewFactory {
             webView.clearHistory()
             webView.removeAllViews()
             webView.destroy()
-        } catch (ignored: Exception) {
-            // ignore
-        }
+        } catch (ignored: Exception) { android.util.Log.w("WebViewFactory", "WebViewFactory error", ignored) }
     }
 }

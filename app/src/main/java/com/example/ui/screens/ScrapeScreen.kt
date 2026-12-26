@@ -136,7 +136,7 @@ fun ScrapeScreen(
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                     ) {
-                        Text("Search", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("Search", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                 }
             }
@@ -203,7 +203,7 @@ fun ScrapeScreen(
                         ),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                     ) {
-                        Text("Open Browser", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("Open Browser", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                 }
             }
@@ -486,7 +486,7 @@ fun ScrapeScreen(
                                 contentDescription = "Continue Scraping"
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Continue", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text("Continue", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         }
 
                         // Search Missing Chapters Button
@@ -515,7 +515,7 @@ fun ScrapeScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Find Gaps", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text("Find Gaps", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         }
                     }
 
@@ -778,7 +778,7 @@ fun ScrapeScreen(
                         Text(
                             text = "No active logs. Click 'Start Scraping' to begin downloading...",
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
+                            fontSize = 13.sp,
                             color = Color(0xFF5D7D7D),
                             modifier = Modifier.align(Alignment.Center)
                         )
@@ -792,7 +792,7 @@ fun ScrapeScreen(
                                 Text(
                                     text = log,
                                     fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
+                                    fontSize = 13.sp,
                                     color = if (log.contains("ERROR")) Color(0xFFF44336) else if (log.contains("SUCCESS")) Color(0xFF4CAF50) else Color(0xFF4BD68A),
                                     lineHeight = 15.sp
                                 )

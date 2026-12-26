@@ -176,10 +176,9 @@ export default {
     if (!token || token.length < 16) return new Response("missing token", { status: 401 });
     const tokenHash = await sha256Hex(token);
 
-    // Whole-space paginated deletion: DELETE /v1/<space>
-    // Deletes at most MAX_DELETES_PER_REQUEST data keys per invocation so even 2,800+ files never
-    // exceed Cloudflare Workers' 50-subrequest Free-plan limit. Deletes __auth LAST only when no
-    // data keys remain, so an interrupted or quota-limited delete can always resume cleanly.
+    // Whole-space deletion (DELETE /v1/<space>) OR legacy pre-118 chapter bundle cleanup
+    // (DELETE /v1/<space>?legacyText=1). Both paginate at <= MAX_DELETES_PER_REQUEST keys per
+    // invocation to stay under Cloudflare Workers' 50-subrequest Free-plan limit.
     const spaceMatch = url.pathname.match(SPACE_PATH);
     if (spaceMatch) {
       if (request.method !== "DELETE") return new Response("method not allowed", { status: 405 });
@@ -192,15 +191,23 @@ export default {
 
       getSpaceCache(env).delete(space);
 
+      const legacyOnly = url.searchParams.get("legacyText") === "1";
+      const legacyTextKeyRe = /^text_[0-9a-f]{16}_\d+(?:_\d+)?\.json$/;
+
       if (typeof env.SYNC.list === "function" && typeof env.SYNC.delete === "function") {
         const maxDeletes = Number(env.MAX_DELETES_PER_REQUEST) || DEFAULT_MAX_DELETES_PER_REQUEST;
         const toDelete = [];
         let hasMore = false;
         let cursor;
+        const listPrefix = legacyOnly ? `${space}/text_` : `${space}/`;
         do {
-          const page = await env.SYNC.list({ prefix: `${space}/`, cursor });
+          const page = await env.SYNC.list({ prefix: listPrefix, cursor });
           for (const k of page.keys) {
             if (k.name === authKey) continue;
+            if (legacyOnly) {
+              const itemName = k.name.slice(space.length + 1);
+              if (!legacyTextKeyRe.test(itemName)) continue;
+            }
             if (toDelete.length < maxDeletes) {
               toDelete.push(k.name);
             } else {
@@ -222,8 +229,14 @@ export default {
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
         }
+        if (legacyOnly) {
+          return new Response(
+            JSON.stringify({ complete: true, deleted: toDelete.length }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
         await env.SYNC.delete(authKey);
-      } else if (typeof env.SYNC.delete === "function") {
+      } else if (!legacyOnly && typeof env.SYNC.delete === "function") {
         await env.SYNC.delete(authKey);
       }
       return new Response(null, { status: 204 });
@@ -244,6 +257,16 @@ export default {
       const val = await env.SYNC.get(`${space}/${name}`);
       if (val === null) return new Response(null, { status: 404 });
       return new Response(val, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    }
+
+    if (request.method === "DELETE") {
+      if (!stored) return new Response(null, { status: 204 });
+      if (stored !== tokenHash) return new Response("wrong password", { status: 403 });
+      if (typeof env.SYNC.delete === "function") {
+        await env.SYNC.delete(`${space}/${name}`);
+      }
+      getSpaceCache(env).delete(space);
+      return new Response(null, { status: 204 });
     }
 
     if (request.method === "PUT") {

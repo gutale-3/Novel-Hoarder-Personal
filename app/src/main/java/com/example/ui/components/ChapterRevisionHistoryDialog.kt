@@ -174,12 +174,12 @@ fun ChapterRevisionHistoryDialog(
                     Tab(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        text = { Text("Chapter Revisions (${histories.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                        text = { Text("Chapter Revisions (${histories.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                     )
                     Tab(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        text = { Text("Deleted Chapters (${deletedChapters.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                        text = { Text("Deleted Chapters (${deletedChapters.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                     )
                 }
 
@@ -251,7 +251,7 @@ fun ChapterRevisionHistoryDialog(
                                                 Text(
                                                     text = "$wordCount words",
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                                 )
                                             }
                                         }
@@ -302,7 +302,7 @@ fun ChapterRevisionHistoryDialog(
                                             ) {
                                                 Icon(Icons.Default.RestorePage, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Restore This", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                Text("Restore This", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                             }
                                         }
                                     }
@@ -352,7 +352,7 @@ fun ChapterRevisionHistoryDialog(
                                 ) {
                                     Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Restore All", fontSize = 11.sp)
+                                    Text("Restore All", fontSize = 13.sp)
                                 }
                             }
 
@@ -401,7 +401,7 @@ fun ChapterRevisionHistoryDialog(
                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                                 shape = RoundedCornerShape(6.dp)
                                             ) {
-                                                Text("Restore", fontSize = 11.sp)
+                                                Text("Restore", fontSize = 13.sp)
                                             }
                                         }
                                     }

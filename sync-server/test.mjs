@@ -329,4 +329,65 @@ const call = (env, method, path, token, body, ip = `10.0.0.${(ipCounter++ % 200)
   }
 }
 
+// 8. Paginated legacy pre-118 chapter bundle cleanup (?legacyText=1) and single-item DELETE
+{
+  const kv = makeKv({ maxSubrequestsPerFetch: 50 });
+  const env = { SYNC: kv, MAX_SPACE_BYTES: "2000" };
+  const space = "1".repeat(32);
+  const tok = "8".repeat(32);
+  const wrongTok = "9".repeat(32);
+
+  assert.equal((await call(env, "PUT", `/v1/${space}/manifest.json`, tok, "m")).status, 204);
+  assert.equal((await call(env, "PUT", `/v1/${space}/book_1.json`, tok, "b1")).status, 204);
+  assert.equal((await call(env, "PUT", `/v1/${space}/text_manifest.json`, tok, "tm")).status, 204);
+  assert.equal((await call(env, "PUT", `/v1/${space}/text_idx_0123456789abcdef.json`, tok, "ti")).status, 204);
+  assert.equal((await call(env, "PUT", `/v1/${space}/text_b_0123456789abcdef_0.json`, tok, "tb")).status, 204);
+
+  // Seed 55 legacy pre-118 text bundles (both _<n>_<i>.json and _<n>.json shapes) occupying ~1,650 bytes
+  for (let i = 0; i < 45; i++) {
+    kv.seed(`${space}/text_0123456789abcdef_64_${i}.json`, "L".repeat(30));
+  }
+  for (let i = 0; i < 10; i++) {
+    kv.seed(`${space}/text_fedcba9876543210_${i}.json`, "L".repeat(30));
+  }
+
+  // Wrong token must fail with 403
+  assert.equal((await call(env, "DELETE", `/v1/${space}?legacyText=1`, wrongTok)).status, 403);
+
+  // Paginated cleanup must remove all 55 legacy bundles across 2 pages while keeping all v2 & metadata files
+  let deleted = 0;
+  let pages = 0;
+  while (true) {
+    pages++;
+    const res = await call(env, "DELETE", `/v1/${space}?legacyText=1`, tok);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    deleted += body.deleted;
+    if (body.complete) break;
+    assert.ok(pages < 10);
+  }
+  assert.equal(deleted, 55);
+  assert.equal(pages, 2);
+
+  const remaining = new Set(kv.keys());
+  assert.ok(remaining.has(`${space}/__auth`));
+  assert.ok(remaining.has(`${space}/manifest.json`));
+  assert.ok(remaining.has(`${space}/book_1.json`));
+  assert.ok(remaining.has(`${space}/text_manifest.json`));
+  assert.ok(remaining.has(`${space}/text_idx_0123456789abcdef.json`));
+  assert.ok(remaining.has(`${space}/text_b_0123456789abcdef_0.json`));
+  assert.equal(remaining.size, 6, "only __auth + manifest + book + v2 text keys must remain");
+
+  // Freed quota must allow new 1,000-byte v2 bundle immediately
+  assert.equal(
+    (await call(env, "PUT", `/v1/${space}/text_b_0123456789abcdef_1.json`, tok, "N".repeat(1000))).status,
+    204
+  );
+
+  // Single-item DELETE works and rejects wrong token
+  assert.equal((await call(env, "DELETE", `/v1/${space}/text_b_0123456789abcdef_1.json`, wrongTok)).status, 403);
+  assert.equal((await call(env, "DELETE", `/v1/${space}/text_b_0123456789abcdef_1.json`, tok)).status, 204);
+  assert.equal((await call(env, "GET", `/v1/${space}/text_b_0123456789abcdef_1.json`, tok)).status, 404);
+}
+
 console.log("worker ok");

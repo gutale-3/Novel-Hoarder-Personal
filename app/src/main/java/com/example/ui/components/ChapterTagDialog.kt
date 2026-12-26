@@ -125,7 +125,7 @@ fun ChapterTagDialog(
                                             text = tag.description,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontSize = 11.sp
+                                            fontSize = 13.sp
                                         )
                                     }
                                 }

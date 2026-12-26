@@ -30,6 +30,7 @@ class NovelRepository(private val bookDao: BookDao) {
         fun onChaptersRestored(chapterIds: Collection<String>, onlyIfDeleted: Boolean = false)
         fun onChapterTitleChanged(chapterId: String)
         fun onChaptersTextUpdated(chapterIds: Collection<String>)
+        fun onChapterContentEdited(chapterId: String, editedAt: Long) {}
         fun onChaptersSpaceSaved(chapterIds: Collection<String>)
         fun onGlossariesUpserted(glossaries: Collection<GlossaryEntity>)
         fun onGlossariesDeleted(glossaries: Collection<GlossaryEntity>)
@@ -456,7 +457,12 @@ class NovelRepository(private val bookDao: BookDao) {
         val newHash = com.example.util.ContentHash.of(content)
         val newAt = maxOf(System.currentTimeMillis(), prevAt + 1L)
         bookDao.updateChapterContent(id, content, newHash, newAt)
-        if (content.isNotBlank()) activeTracker()?.onChaptersTextUpdated(listOf(id))
+        if (content.isNotBlank()) {
+            activeTracker()?.let {
+                it.onChaptersTextUpdated(listOf(id))
+                it.onChapterContentEdited(id, newAt)
+            }
+        }
     }
 
     // --- Bookmarks ---
@@ -641,9 +647,7 @@ class NovelRepository(private val bookDao: BookDao) {
                 } else {
                     cleanText = cleanText.replace(rule.pattern, rule.replacement, ignoreCase = !rule.isCaseSensitive)
                 }
-            } catch (e: Exception) {
-                // If regex pattern is invalid or execution fails, preserve original text gracefully
-            }
+            } catch (e: Exception) { android.util.Log.w("NovelRepository", "NovelRepository error", e) }
         }
         return cleanText
     }

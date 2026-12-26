@@ -37,9 +37,7 @@ class ScrapeService : Service() {
                     putExtra(EXTRA_TOTAL_CHAPTERS, totalChapters)
                 }
                 ContextCompat.startForegroundService(context, intent)
-            } catch (e: Exception) {
-                // Background start restrictions — scraping continues without FGS
-            }
+            } catch (e: Exception) { android.util.Log.w("ScrapeService", "ScrapeService error", e) }
         }
 
         fun update(context: Context, currentChapter: Int, status: String) {
@@ -49,7 +47,7 @@ class ScrapeService : Service() {
                 putExtra(EXTRA_STATUS, status)
             }
             // Throws when the app is in the background and the service isn't running.
-            try { context.startService(intent) } catch (_: Exception) {}
+            try { context.startService(intent) } catch (e: Exception) { android.util.Log.w("ScrapeService", "ScrapeService error", e) }
         }
 
         fun stop(context: Context) {
@@ -106,9 +104,7 @@ class ScrapeService : Service() {
                     } else {
                         startForeground(NOTIFICATION_ID, notification)
                     }
-                } catch (e: Exception) {
-                    // Ignore foreground start failures if permission or background constraint blocked
-                }
+                } catch (e: Exception) { android.util.Log.w("ScrapeService", "ScrapeService error", e) }
             }
             ACTION_UPDATE -> {
                 val currentChapter = intent.getIntExtra(EXTRA_CURRENT_CHAPTER, 0)

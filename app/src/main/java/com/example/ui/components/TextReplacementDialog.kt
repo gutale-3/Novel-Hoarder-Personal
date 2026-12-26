@@ -173,7 +173,7 @@ fun TextReplacementDialog(
                                                         Text(
                                                             text = "Regex",
                                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
                                                             color = MaterialTheme.colorScheme.onTertiaryContainer
                                                         )
                                                     }
@@ -186,7 +186,7 @@ fun TextReplacementDialog(
                                                         Text(
                                                             text = "Match Case",
                                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
                                                             color = MaterialTheme.colorScheme.onSecondaryContainer
                                                         )
                                                     }
@@ -199,7 +199,7 @@ fun TextReplacementDialog(
                                                         Text(
                                                             text = "Global",
                                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp),
                                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                                         )
                                                     }

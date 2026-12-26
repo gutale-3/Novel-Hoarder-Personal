@@ -89,7 +89,7 @@ fun SubdivisionModeDialog(
                                 FilterChip(
                                     selected = selectedBatchSize == size,
                                     onClick = { selectedBatchSize = size },
-                                    label = { Text("$size chapters", fontSize = 12.sp) }
+                                    label = { Text("$size chapters", fontSize = 13.sp) }
                                 )
                             }
                         }
@@ -122,7 +122,7 @@ fun SubdivisionModeDialog(
                         ) {
                             Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Configure Volume Ranges", fontSize = 11.sp)
+                            Text("Configure Volume Ranges", fontSize = 13.sp)
                         }
                     }
                 }

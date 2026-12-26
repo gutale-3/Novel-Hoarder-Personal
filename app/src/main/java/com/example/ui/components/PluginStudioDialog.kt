@@ -421,7 +421,7 @@ fun PluginStudioDialog(
                                             try {
                                                 testWebView?.stopLoading()
                                                 testWebView?.destroy()
-                                            } catch (_: Exception) {}
+                                            } catch (e: Exception) { android.util.Log.w("PluginStudioDialog", "PluginStudioDialog error", e) }
                                             isTesting = false
                                         }
                                     }
@@ -789,7 +789,7 @@ private fun JsonEditorTab(
                 .weight(1f),
             textStyle = androidx.compose.ui.text.TextStyle(
                 fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 lineHeight = 16.sp
             )
         )
@@ -882,7 +882,7 @@ private fun LiveTesterTab(
                     Text(
                         text = if (testLogs.isBlank()) "Tap 'Run Live Test' to view live scraper output..." else testLogs,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
+                        fontSize = 13.sp,
                         lineHeight = 16.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -1,61 +1,55 @@
 package com.example.ui.screens
 
-import android.content.Context
-import android.content.Intent
-import kotlinx.coroutines.launch
-import androidx.compose.animation.*
+import android.net.Uri
+import android.util.Log
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
-import androidx.core.content.FileProvider
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.local.BookEntity
-import com.example.data.local.BookStats
-import com.example.data.local.GlossaryEntity
-import com.example.ui.components.*
-import com.example.viewmodel.MainViewModel
-import java.io.File
-import coil.compose.AsyncImage
-import androidx.compose.ui.layout.ContentScale
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
+import com.example.data.local.BookEntity
+import com.example.ui.components.ChapterStructureDialog
+import com.example.ui.components.LocalPlayerOverlayPadding
+import com.example.ui.components.ReadingStatsDialog
+import com.example.ui.components.SourceMigrationDialog
+import com.example.viewmodel.MainViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.roundToInt
-import com.example.ui.theme.AppTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,13 +63,16 @@ fun LibraryScreen(
     val books by viewModel.repository.allBooks.collectAsState(emptyList())
     val deletedBooks by viewModel.deletedBooks.collectAsState(emptyList())
     val deletedChapters by viewModel.deletedChapters.collectAsState(emptyList())
+    val bookStatsMap by viewModel.allBookStatsMap.collectAsState()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
-    var currentMainTab by remember { mutableStateOf(0) } // 0 = Library, 1 = Deleted Items (Trash)
-    var trashSubTab by remember { mutableStateOf(0) } // 0 = Novels, 1 = Chapters
+    var currentMainTab by remember { mutableIntStateOf(0) } // 0 = Library, 1 = Deleted Items (Trash)
+    var trashSubTab by remember { mutableIntStateOf(0) } // 0 = Novels, 1 = Chapters
     var showEmptyTrashDialog by remember { mutableStateOf(false) }
 
     // Search, Filter, Sort, Batch state
+    var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var sortBy by remember { mutableStateOf(LibraryPrefs.sort(context)) }
     var quickFilter by remember { mutableStateOf(LibraryPrefs.filter(context)) }
@@ -84,53 +81,35 @@ fun LibraryScreen(
     var isBatchMode by remember { mutableStateOf(false) }
     var selectedBookIds by remember { mutableStateOf(emptySet<String>()) }
 
+    // Category / Shelf state
+    var shelfVersion by remember { mutableIntStateOf(0) }
+    val shelves = remember(shelfVersion) { LibraryPrefs.shelves(context) }
+    val categories = listOf("All") + shelves
+    var showNewShelfDialog by remember { mutableStateOf(false) }
+    var selectedCategory by remember { mutableStateOf(viewModel.settings.activeLibraryCategory) }
+    var structureBookId by remember { mutableStateOf<String?>(null) }
+
+    // Modal & operation feedback states
     var showImportProgressDialog by remember { mutableStateOf(false) }
     var importProgressMessage by remember { mutableStateOf("") }
     var showImportStatusDialog by remember { mutableStateOf(false) }
     var importStatusMessage by remember { mutableStateOf("") }
-
-    // Batch book stats map from Room (No N+1 queries)
-    val bookStatsMap by viewModel.allBookStatsMap.collectAsState()
-
-    // Category / Shelf state
-    var shelfVersion by remember { mutableIntStateOf(0) } // bumps when a shelf is added/removed
-    val shelves = remember(shelfVersion) { LibraryPrefs.shelves(context) }
-    val categories = listOf("All") + shelves
-    var showNewShelfDialog by remember { mutableStateOf(false) }
-    var structureBookId by remember { mutableStateOf<String?>(null) }
-    structureBookId?.let { id ->
-        com.example.ui.components.ChapterStructureDialog(id, viewModel) { structureBookId = null }
-    }
-    var shelfToRemove by remember { mutableStateOf<String?>(null) }
-    var selectedCategory by remember { mutableStateOf(viewModel.settings.activeLibraryCategory) }
-
-    // Export with missing chapters state
-    var showMissingExportDialog by remember { mutableStateOf(false) }
-    var pendingExportBook by remember { mutableStateOf<BookEntity?>(null) }
-    var pendingExportFormat by remember { mutableStateOf<String?>(null) }
-    var missingChaptersCount by remember { mutableStateOf(0) }
-
-    // Download All Remaining confirmation state
-    var showDownloadAllConfirmDialog by remember { mutableStateOf(false) }
-    var pendingDownloadAllBook by remember { mutableStateOf<BookEntity?>(null) }
-
-    // Configure Import state
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var pendingImportIsEpub by remember { mutableStateOf(false) }
     var showConfigureImportDialog by remember { mutableStateOf(false) }
-    var importCustomUrl by remember { mutableStateOf("") }
 
-    // Edit Book state
-    var showEditDetailsDialog by remember { mutableStateOf(false) }
     var activeEditBook by remember { mutableStateOf<BookEntity?>(null) }
-    var editTitle by remember { mutableStateOf("") }
-    var editAuthor by remember { mutableStateOf("") }
-    var editUrl by remember { mutableStateOf("") }
-    var editCoverUrl by remember { mutableStateOf("") }
     var editCoverLocalPath by remember { mutableStateOf("") }
-    var editCategory by remember { mutableStateOf("Reading") }
-
-    val scope = rememberCoroutineScope()
+    var activeGlossaryBook by remember { mutableStateOf<BookEntity?>(null) }
+    var activeDeleteBook by remember { mutableStateOf<BookEntity?>(null) }
+    var exportStatusMessage by remember { mutableStateOf<String?>(null) }
+    var rescrapeResultMessage by remember { mutableStateOf<String?>(null) }
+    var pendingExportBook by remember { mutableStateOf<BookEntity?>(null) }
+    var pendingExportFormat by remember { mutableStateOf<String?>(null) }
+    var missingChaptersCount by remember { mutableIntStateOf(0) }
+    var pendingDownloadAllBook by remember { mutableStateOf<BookEntity?>(null) }
+    var showGlobalStatsDialog by remember { mutableStateOf(false) }
+    var activeSourceMigrationBook by remember { mutableStateOf<BookEntity?>(null) }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -141,15 +120,14 @@ fun LibraryScreen(
                 (context.contentResolver.getType(firstUri)?.contains("epub") == true)
             pendingImportUri = firstUri
             pendingImportIsEpub = isEpub
-            importCustomUrl = ""
             showConfigureImportDialog = true
         } else if (uris.size > 1) {
-            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            scope.launch(Dispatchers.IO) {
                 var imported = 0
                 var failed = 0
                 val details = mutableListOf<String>()
                 uris.forEachIndexed { idx, uri ->
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    withContext(Dispatchers.Main) {
                         importProgressMessage = "Importing file ${idx + 1} of ${uris.size}..."
                         showImportProgressDialog = true
                     }
@@ -165,7 +143,7 @@ fun LibraryScreen(
                         failed++
                     }
                 }
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                withContext(Dispatchers.Main) {
                     showImportProgressDialog = false
                     val header = "Batch import complete: $imported imported" + if (failed > 0) ", $failed failed." else "."
                     importStatusMessage = (listOf(header) + details).joinToString("\n")
@@ -179,21 +157,19 @@ fun LibraryScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
-            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            scope.launch(Dispatchers.IO) {
                 try {
-                    val inputStream = context.contentResolver.openInputStream(uri)
-                    if (inputStream != null) {
-                        val coversDir = File(context.filesDir, "covers")
-                        if (!coversDir.exists()) coversDir.mkdirs()
+                    context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                        val coversDir = File(context.filesDir, "covers").apply { if (!exists()) mkdirs() }
                         val localFile = File(coversDir, "custom_${System.currentTimeMillis()}.jpg")
-                        localFile.outputStream().use { outputStream ->
-                            inputStream.copyTo(outputStream)
-                        }
-                        inputStream.close()
-                        editCoverLocalPath = localFile.absolutePath
+                        localFile.outputStream().use { inputStream.copyTo(it) }
+                        withContext(Dispatchers.Main) { editCoverLocalPath = localFile.absolutePath }
                     }
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    Log.e("LibraryScreen", "Failed to save custom cover image", e)
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "Could not load cover image: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
@@ -205,7 +181,7 @@ fun LibraryScreen(
         if (uri != null) {
             importProgressMessage = "Restoring library backup... Please wait..."
             showImportProgressDialog = true
-            viewModel.library.restoreLibrary(context, uri) { success, msg ->
+            viewModel.library.restoreLibrary(context, uri) { _, msg ->
                 showImportProgressDialog = false
                 importStatusMessage = msg
                 showImportStatusDialog = true
@@ -216,10 +192,9 @@ fun LibraryScreen(
     val filteredAndSortedBooks = remember(books, searchQuery, sortBy, selectedCategory, bookStatsMap, quickFilter, updateEntries, hideFinished) {
         var list = books.filter {
             (selectedCategory == "All" || it.category.equals(selectedCategory, ignoreCase = true)) &&
-            (it.title.contains(searchQuery, ignoreCase = true) || it.author.contains(searchQuery, ignoreCase = true))
+                (it.title.contains(searchQuery, ignoreCase = true) || it.author.contains(searchQuery, ignoreCase = true))
         }
         list = list.filter { b ->
-            // Same chapter-number progress as the cards show.
             val stats = bookStatsMap[b.id]
             val p = com.example.util.ReadingProgress.of(b, stats)
             when (quickFilter) {
@@ -231,8 +206,7 @@ fun LibraryScreen(
                 else -> !(hideFinished && p.caughtUp)
             }
         }
-
-        list = when (sortBy) {
+        when (sortBy) {
             "Recently read" -> list.sortedByDescending { LibraryPrefs.lastReadAt(context, it.id) }
             "Title A-Z" -> list.sortedBy { it.title.lowercase() }
             "Title Z-A" -> list.sortedByDescending { it.title.lowercase() }
@@ -241,111 +215,13 @@ fun LibraryScreen(
             "Last Updated" -> list.sortedByDescending { it.updatedAt }
             else -> list.sortedBy { it.title.lowercase() }
         }
-        list
     }
 
-    if (showNewShelfDialog) {
-        var newShelf by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showNewShelfDialog = false },
-            title = { Text("Shelves") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = newShelf,
-                        onValueChange = { newShelf = it },
-                        label = { Text("New shelf name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    var autoShelves by remember { mutableStateOf(com.example.viewmodel.AutoShelves.isEnabled(context)) }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Automatic Waiting shelf", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Caught-up novels move to Waiting and back to Reading when new chapters arrive",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(checked = autoShelves, onCheckedChange = {
-                            autoShelves = it
-                            com.example.viewmodel.AutoShelves.setEnabled(context, it)
-                        })
-                    }
-                    val custom = remember(shelfVersion) { LibraryPrefs.customShelves(context) }
-                    if (custom.isNotEmpty()) Text("Your shelves", style = MaterialTheme.typography.labelLarge)
-                    custom.forEach { name ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(name, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { shelfToRemove = name }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Remove shelf $name")
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = newShelf.isNotBlank(), onClick = {
-                    if (LibraryPrefs.addShelf(context, newShelf)) {
-                        shelfVersion++
-                        newShelf = ""
-                    } else {
-                        android.widget.Toast.makeText(context, "That shelf already exists", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }) { Text("Add") }
-            },
-            dismissButton = { TextButton(onClick = { showNewShelfDialog = false }) { Text("Done") } }
-        )
-    }
-    shelfToRemove?.let { name ->
-        AlertDialog(
-            onDismissRequest = { shelfToRemove = null },
-            title = { Text("Remove \"$name\"?") },
-            text = { Text("Its novels move to Reading. Nothing is deleted.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    val ids = books.filter { it.category.equals(name, true) }.map { it.id }.toSet()
-                    if (ids.isNotEmpty()) viewModel.library.bulkUpdateCategory(ids, "Reading") { }
-                    LibraryPrefs.removeShelf(context, name)
-                    if (selectedCategory == name) {
-                        selectedCategory = "All"
-                        viewModel.settings.updateActiveLibraryCategory("All")
-                    }
-                    shelfVersion++
-                    shelfToRemove = null
-                }) { Text("Remove") }
-            },
-            dismissButton = { TextButton(onClick = { shelfToRemove = null }) { Text("Cancel") } }
-        )
-    }
-
-    // Glossary state
-    var activeGlossaryBook by remember { mutableStateOf<BookEntity?>(null) }
-    var showGlossaryDialog by remember { mutableStateOf(false) }
-
-    // Deletion confirmation
-    var activeDeleteBook by remember { mutableStateOf<BookEntity?>(null) }
-    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
-
-    // Export progress feedback
-    var exportStatusMessage by remember { mutableStateOf("") }
-    var showExportResultDialog by remember { mutableStateOf(false) }
-
-    // Rescrape feedback
-    var rescrapeResultMessage by remember { mutableStateOf("") }
-    var showRescrapeResultDialog by remember { mutableStateOf(false) }
-
-    // Reading Stats & Source Migration dialog state
-    var showGlobalStatsDialog by remember { mutableStateOf(false) }
-    var activeSourceMigrationBook by remember { mutableStateOf<BookEntity?>(null) }
-    var showSourceMigrationDialog by remember { mutableStateOf(false) }
-
+    // Collapsible header tracking
     val lazyListState = rememberLazyListState()
     var headerHeightPx by remember { mutableFloatStateOf(0f) }
     var headerOffsetPx by remember { mutableFloatStateOf(0f) }
-    val headerAnimatable = remember { androidx.compose.animation.core.Animatable(0f) }
-    val coroutineScope = rememberCoroutineScope()
+    val headerAnimatable = remember { Animatable(0f) }
 
     suspend fun animateHeaderTo(target: Float) {
         if (headerHeightPx <= 0f) return
@@ -353,13 +229,8 @@ fun LibraryScreen(
         headerAnimatable.snapTo(headerOffsetPx)
         headerAnimatable.animateTo(
             targetValue = clampedTarget,
-            animationSpec = androidx.compose.animation.core.tween(
-                durationMillis = 220,
-                easing = androidx.compose.animation.core.FastOutSlowInEasing
-            )
-        ) {
-            headerOffsetPx = value
-        }
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+        ) { headerOffsetPx = value }
     }
 
     fun updateHeaderDelta(delta: Float): Float {
@@ -372,7 +243,7 @@ fun LibraryScreen(
 
     fun settleHeader(velocity: Float = 0f) {
         if (headerHeightPx <= 0f) return
-        coroutineScope.launch {
+        scope.launch {
             val target = when {
                 velocity < -250f -> -headerHeightPx
                 velocity > 250f && lazyListState.firstVisibleItemIndex == 0 -> 0f
@@ -387,31 +258,22 @@ fun LibraryScreen(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (headerHeightPx <= 0f) return Offset.Zero
-                val delta = available.y
-                // Unidirectional: only collapse when scrolling down through the novel list
-                if (delta < 0f && headerOffsetPx > -headerHeightPx) {
-                    val consumed = updateHeaderDelta(delta)
-                    return Offset(0f, consumed)
+                if (available.y < 0f && headerOffsetPx > -headerHeightPx) {
+                    return Offset(0f, updateHeaderDelta(available.y))
                 }
                 return Offset.Zero
             }
 
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource
-            ): Offset {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (headerHeightPx <= 0f) return Offset.Zero
-                // Only reveal header when at the very top of the list and pulling downward
                 if (available.y > 0f && lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset == 0) {
-                    val consumedDelta = updateHeaderDelta(available.y)
-                    return Offset(0f, consumedDelta)
+                    return Offset(0f, updateHeaderDelta(available.y))
                 }
                 return Offset.Zero
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (headerHeightPx > 0f && (headerOffsetPx < 0f && headerOffsetPx > -headerHeightPx)) {
+                if (headerHeightPx > 0f && headerOffsetPx < 0f && headerOffsetPx > -headerHeightPx) {
                     settleHeader(available.y)
                 }
                 return Velocity.Zero
@@ -419,26 +281,29 @@ fun LibraryScreen(
         }
     }
 
-    // Reveal the header whenever filters/shelves change or the filtered list shrinks to empty,
-    // so the search bar and quick filters never get stuck hidden above a non-scrollable list.
-    LaunchedEffect(quickFilter, selectedCategory, filteredAndSortedBooks.isEmpty()) {
-        if (headerOffsetPx < 0f) {
-            animateHeaderTo(0f)
-        }
+    LaunchedEffect(quickFilter, selectedCategory, filteredAndSortedBooks.isEmpty(), currentMainTab, showSearchBar) {
+        if (headerOffsetPx < 0f) animateHeaderTo(0f)
     }
-
-    // Automatically reveal header when user scrolls back to the very top
     LaunchedEffect(lazyListState.firstVisibleItemIndex, lazyListState.firstVisibleItemScrollOffset) {
-        if (lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset == 0) {
-            if (headerOffsetPx < 0f) {
-                animateHeaderTo(0f)
-            }
+        if (lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset == 0 && headerOffsetPx < 0f) {
+            animateHeaderTo(0f)
         }
     }
 
-    LaunchedEffect(currentMainTab) {
-        if (headerOffsetPx != 0f) {
-            animateHeaderTo(0f)
+    fun triggerExport(book: BookEntity, fmt: String, mime: String) {
+        scope.launch {
+            val downloaded = viewModel.repository.getDownloadedChapterCount(book.id)
+            val missing = book.totalChapters - downloaded
+            if (missing > 0) {
+                pendingExportBook = book
+                pendingExportFormat = fmt
+                missingChaptersCount = missing
+            } else {
+                viewModel.library.compileFormat(book, fmt) { ok, path ->
+                    exportStatusMessage = if (ok) "$fmt compiled successfully!\nFile: $path" else "Failed to compile $fmt!"
+                    if (ok) shareLibraryFile(context, File(path), mime)
+                }
+            }
         }
     }
 
@@ -448,16 +313,13 @@ fun LibraryScreen(
             .background(MaterialTheme.colorScheme.background)
             .nestedScroll(nestedScrollConnection)
     ) {
-        // Collapsible Top Header Section with smooth 1:1 direct finger tracking and fling physics
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .layout { measurable, constraints ->
                     val placeable = measurable.measure(constraints)
                     val fullHeight = placeable.height.toFloat()
-                    if (fullHeight > 0f && headerHeightPx != fullHeight) {
-                        headerHeightPx = fullHeight
-                    }
+                    if (fullHeight > 0f && headerHeightPx != fullHeight) headerHeightPx = fullHeight
                     val currentOffset = headerOffsetPx.coerceIn(-fullHeight, 0f)
                     val visibleHeight = (fullHeight + currentOffset).roundToInt().coerceAtLeast(0)
                     layout(placeable.width, visibleHeight) {
@@ -472,687 +334,213 @@ fun LibraryScreen(
                     .pointerInput(Unit) {
                         detectVerticalDragGestures(
                             onVerticalDrag = { change, dragAmount ->
-                                val consumed = updateHeaderDelta(dragAmount)
-                                if (consumed != 0f) {
-                                    change.consume()
-                                }
+                                if (updateHeaderDelta(dragAmount) != 0f) change.consume()
                             },
-                            onDragEnd = {
-                                settleHeader()
-                            }
+                            onDragEnd = { settleHeader() }
                         )
                     }
             ) {
-                TopAppBar(
-                    title = {
-                        Text(
-                            text = "My Library",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                        )
+                LibraryControlsHeader(
+                    books = books,
+                    shelves = shelves,
+                    categories = categories,
+                    selectedCategory = selectedCategory,
+                    currentMainTab = currentMainTab,
+                    totalDeleted = deletedBooks.size + deletedChapters.size,
+                    searchQuery = searchQuery,
+                    showSearchBar = showSearchBar,
+                    sortBy = sortBy,
+                    quickFilter = quickFilter,
+                    hideFinished = hideFinished,
+                    isBatchMode = isBatchMode,
+                    selectedBookIds = selectedBookIds,
+                    viewModel = viewModel,
+                    onSelectMainTab = { tab ->
+                        currentMainTab = tab
+                        scope.launch { animateHeaderTo(0f) }
                     },
-                    actions = {
-                        IconButton(onClick = onNavigateToSettings) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = "Settings",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+                    onToggleSearch = {
+                        if (showSearchBar && searchQuery.isNotEmpty()) {
+                            searchQuery = ""
                         }
-
-                        var showThemeMenu by remember { mutableStateOf(false) }
-                        Box {
-                            IconButton(onClick = { showThemeMenu = true }) {
-                                Icon(
-                                    imageVector = Icons.Default.Palette,
-                                    contentDescription = "Toggle Themes",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showThemeMenu,
-                                onDismissRequest = { showThemeMenu = false }
-                            ) {
-                                AppTheme.values().forEach { theme ->
-                                    DropdownMenuItem(
-                                        text = { Text(theme.displayName) },
-                                        onClick = {
-                                            viewModel.settings.updateTheme(theme)
-                                            showThemeMenu = false
-                                        },
-                                        leadingIcon = {
-                                            if (viewModel.currentTheme == theme) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = "Selected",
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                        }
+                        showSearchBar = !showSearchBar
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    windowInsets = WindowInsets(0, 0, 0, 0)
-                )
-
-                // Main Navigation Bar (Library vs Deleted Items)
-                TabRow(
-                    selectedTabIndex = currentMainTab,
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Tab(
-                        selected = currentMainTab == 0,
-                        onClick = { 
-                            currentMainTab = 0 
-                            coroutineScope.launch { animateHeaderTo(0f) }
-                        },
-                        text = { Text("Library (${books.size})", fontWeight = FontWeight.Bold) }
-                    )
-                    val totalDeleted = deletedBooks.size + deletedChapters.size
-                    Tab(
-                        selected = currentMainTab == 1,
-                        onClick = { 
-                            currentMainTab = 1 
-                            coroutineScope.launch { animateHeaderTo(0f) }
-                        },
-                        text = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Text("Deleted Items", fontWeight = FontWeight.Bold)
-                                if (totalDeleted > 0) {
-                                    Badge { Text("$totalDeleted") }
-                                }
-                            }
-                        }
-                    )
-                }
-
-                if (currentMainTab == 0) {
-                    // Recommendation Card for Automatic Chapter Grabbing
-                    var showAutoGrabRecommendation by remember { mutableStateOf(true) }
-                    if (showAutoGrabRecommendation && !viewModel.autoGrabNewChapters) {
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            )
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Recommended: Auto-Grab Chapters",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                    Text(
-                                        text = "Auto-grab newly released chapters strictly starting after your latest saved chapter. You can toggle this on and off anytime in Settings.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                    )
-                                }
-                                Button(
-                                    onClick = {
-                                        viewModel.autoGrabNewChapters = true
-                                        showAutoGrabRecommendation = false
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    Text("Turn On", fontSize = 11.sp)
-                                }
-                                IconButton(
-                                    onClick = { showAutoGrabRecommendation = false },
-                                    modifier = Modifier.size(24.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Dismiss",
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.6f),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Control Card (Search, Sort, Import, Batch Panel)
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search title, author...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Clear, contentDescription = "Clear")
-                            }
-                        }
+                    onSearchQueryChange = { searchQuery = it },
+                    onSortChange = { option ->
+                        sortBy = option
+                        LibraryPrefs.setSort(context, option)
                     },
-                    modifier = Modifier.fillMaxWidth().testTag("library_search_input"),
-                    shape = RoundedCornerShape(12.dp),
-                    singleLine = true
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    var showSortMenu by remember { mutableStateOf(false) }
-                    Box {
-                        TextButton(
-                            onClick = { showSortMenu = true },
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)
-                        ) {
-                            Icon(Icons.Default.Sort, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Sort: $sortBy", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        }
-                        DropdownMenu(
-                            expanded = showSortMenu,
-                            onDismissRequest = { showSortMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Hide finished novels") },
-                                leadingIcon = { Checkbox(checked = hideFinished, onCheckedChange = null) },
-                                onClick = {
-                                    hideFinished = !hideFinished
-                                    LibraryPrefs.setHideFinished(context, hideFinished)
-                                    showSortMenu = false
-                                }
-                            )
-                            HorizontalDivider()
-                            LibraryPrefs.SORTS.forEach { option ->
-                                DropdownMenuItem(
-                                    text = { Text(option) },
-                                    onClick = {
-                                        sortBy = option
-                                        LibraryPrefs.setSort(context, option)
-                                        showSortMenu = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (viewModel.settings.enableReadingStats) {
-                            IconButton(onClick = { showGlobalStatsDialog = true }) {
-                                Icon(
-                                    imageVector = Icons.Default.BarChart,
-                                    contentDescription = "Reading Stats & Insights",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-
-                        IconButton(
-                            onClick = { 
-                                isBatchMode = !isBatchMode 
-                                selectedBookIds = emptySet()
-                            }
-                        ) {
-                            Icon(
-                                imageVector = if (isBatchMode) Icons.Default.Close else Icons.Default.Checklist,
-                                contentDescription = "Batch Actions",
-                                tint = if (isBatchMode) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        var showImportBackupMenu by remember { mutableStateOf(false) }
-                        Box {
-                            IconButton(onClick = { showImportBackupMenu = true }) {
-                                Icon(Icons.Default.SystemUpdateAlt, contentDescription = "Import / Sync", tint = MaterialTheme.colorScheme.primary)
-                            }
-                            DropdownMenu(
-                                expanded = showImportBackupMenu,
-                                onDismissRequest = { showImportBackupMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Import Local EPUB/TXT") },
-                                    onClick = {
-                                        showImportBackupMenu = false
-                                        importLauncher.launch(
-                                            arrayOf("*/*")
-                                        )
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.UploadFile, contentDescription = null) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Backup Library") },
-                                    onClick = {
-                                        showImportBackupMenu = false
-                                        viewModel.library.backupLibrary(context) { success, pathOrError ->
-                                            if (success) {
-                                                shareFile(context, File(pathOrError), "application/json")
-                                            } else {
-                                                android.widget.Toast.makeText(context, "Backup failed: $pathOrError", android.widget.Toast.LENGTH_LONG).show()
-                                            }
-                                        }
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.Save, contentDescription = null) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Restore Library Backup") },
-                                    onClick = {
-                                        showImportBackupMenu = false
-                                        restoreLauncher.launch("application/json")
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.Restore, contentDescription = null) }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (isBatchMode) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                            .padding(8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Selected: ${selectedBookIds.size}",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            modifier = Modifier.padding(start = 8.dp)
-                        )
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            var showBatchCategoryMenu by remember { mutableStateOf(false) }
-                            Box {
-                                Button(
-                                    onClick = { showBatchCategoryMenu = true },
-                                    enabled = selectedBookIds.isNotEmpty(),
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
-                                ) {
-                                    Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Shelf", fontSize = 12.sp)
-                                }
-                                DropdownMenu(
-                                    expanded = showBatchCategoryMenu,
-                                    onDismissRequest = { showBatchCategoryMenu = false }
-                                ) {
-                                    shelves.forEach { cat ->
-                                        DropdownMenuItem(
-                                            text = { Text("Move to $cat") },
-                                            onClick = {
-                                                showBatchCategoryMenu = false
-                                                viewModel.library.bulkUpdateCategory(selectedBookIds, cat) { msg ->
-                                                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-                                                    isBatchMode = false
-                                                    selectedBookIds = emptySet()
-                                                }
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-
-                            Button(
-                                onClick = {
-                                    if (selectedBookIds.isNotEmpty()) {
-                                        viewModel.library.bulkReScrapeBooks(selectedBookIds) { msg ->
-                                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
-                                            isBatchMode = false
-                                            selectedBookIds = emptySet()
-                                        }
-                                    }
-                                },
-                                enabled = selectedBookIds.isNotEmpty(),
-                                shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Re-scrape", fontSize = 12.sp)
-                            }
-
-                            Button(
-                                onClick = {
-                                    if (selectedBookIds.isNotEmpty()) {
-                                        viewModel.library.bulkDeleteBooks(selectedBookIds)
-                                        isBatchMode = false
-                                        selectedBookIds = emptySet()
-                                    }
-                                },
-                                enabled = selectedBookIds.isNotEmpty(),
-                                shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                            ) {
-                                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Delete", fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Quick filters: one tap narrows the shelf to what you want to read now.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            LibraryPrefs.FILTERS.forEach { f ->
-                FilterChip(
-                    selected = quickFilter == f,
-                    onClick = {
-                        quickFilter = if (quickFilter == f) "" else f
-                        LibraryPrefs.setFilter(context, quickFilter)
+                    onFilterChange = { f ->
+                        quickFilter = f
+                        LibraryPrefs.setFilter(context, f)
                     },
-                    label = { Text(f, fontSize = 12.sp) }
-                )
-            }
-        }
-
-        // Category Shelves / Tabs
-        ScrollableTabRow(
-            selectedTabIndex = categories.indexOf(selectedCategory).coerceAtLeast(0),
-            edgePadding = 16.dp,
-            containerColor = Color.Transparent,
-            contentColor = MaterialTheme.colorScheme.primary,
-            divider = {},
-            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
-        ) {
-            categories.forEach { cat ->
-                val count = if (cat == "All") books.size else books.count { it.category.equals(cat, ignoreCase = true) }
-                Tab(
-                    selected = selectedCategory == cat,
-                    onClick = { 
+                    onHideFinishedChange = { hide ->
+                        hideFinished = hide
+                        LibraryPrefs.setHideFinished(context, hide)
+                    },
+                    onToggleBatchMode = {
+                        isBatchMode = !isBatchMode
+                        selectedBookIds = emptySet()
+                    },
+                    onClearBatchSelection = {
+                        isBatchMode = false
+                        selectedBookIds = emptySet()
+                    },
+                    onSelectCategory = { cat ->
                         selectedCategory = cat
                         viewModel.settings.updateActiveLibraryCategory(cat)
                     },
-                    text = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        ) {
-                            Text(cat, fontWeight = if (selectedCategory == cat) FontWeight.Bold else FontWeight.Normal)
-                            Badge(
-                                containerColor = if (selectedCategory == cat) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = if (selectedCategory == cat) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                            ) {
-                                Text("$count", fontSize = 11.sp)
-                            }
-                        }
-                    }
+                    onShowNewShelfDialog = { showNewShelfDialog = true },
+                    onShowGlobalStats = { showGlobalStatsDialog = true },
+                    onLaunchImport = { importLauncher.launch(arrayOf("*/*")) },
+                    onLaunchRestore = { restoreLauncher.launch("application/json") },
+                    onNavigateToSettings = onNavigateToSettings
                 )
             }
-            Tab(
-                selected = false,
-                onClick = { showNewShelfDialog = true },
-                text = { Text("+ Shelf", color = MaterialTheme.colorScheme.primary) }
-            )
         }
-                } // ends if (currentMainTab == 0) header controls
-            } // ends Column inside Box
-        } // ends collapsible header Box
 
         if (currentMainTab == 0) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 LazyColumn(
                     state = lazyListState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp + com.example.ui.components.LocalPlayerOverlayPadding.current)
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp + LocalPlayerOverlayPadding.current)
                 ) {
-            if (filteredAndSortedBooks.isEmpty()) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .fillParentMaxHeight(1.1f)
-                            .padding(top = 40.dp, bottom = 40.dp)
-                            .pointerInput(Unit) {
-                                detectVerticalDragGestures(
-                                    onVerticalDrag = { change, dragAmount ->
-                                        val consumed = updateHeaderDelta(dragAmount)
-                                        if (consumed != 0f) {
-                                            change.consume()
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        settleHeader()
+                    if (filteredAndSortedBooks.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .fillParentMaxHeight(1.05f)
+                                    .padding(vertical = 40.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(
+                                        imageVector = Icons.Default.Book,
+                                        contentDescription = "Empty Library",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                        modifier = Modifier.size(64.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    Text(
+                                        text = "No matching novels.",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                    Text(
+                                        text = "Try clearing your filter or add new novels from the 'Add' tab.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(filteredAndSortedBooks, key = { it.id }) { book ->
+                            LibraryBookItem(
+                                onFixStructure = { structureBookId = book.id },
+                                shelves = shelves,
+                                book = book,
+                                onRead = { onOpenBook(book.id) },
+                                onListen = { viewModel.progress.startTtsForBook(book) },
+                                onGlossary = { activeGlossaryBook = book },
+                                onExportEpub = { triggerExport(book, "EPUB", "application/epub+zip") },
+                                onExportPdf = { triggerExport(book, "PDF", "application/pdf") },
+                                onDelete = { activeDeleteBook = book },
+                                onRescrapeCorrupted = {
+                                    viewModel.scraping.rescrapeCorruptedChapters(book.id) { _, message ->
+                                        rescrapeResultMessage = message
                                     }
-                                )
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Book,
-                                contentDescription = "Empty Library",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.size(64.dp)
+                                },
+                                onCheckNewChapters = { viewModel.scraping.checkForNewChapters(book) },
+                                onDownloadBatch = { count -> viewModel.scraping.downloadNextChapters(book.id, count) },
+                                onDownloadAllRemaining = { pendingDownloadAllBook = book },
+                                onRefreshToc = {
+                                    viewModel.scraping.refreshTableOfContents(book.id) { _, msg ->
+                                        rescrapeResultMessage = msg
+                                    }
+                                },
+                                isCheckingNewChapters = viewModel.isCheckingNewChapters && viewModel.checkingNewChaptersBookId == book.id,
+                                isBatchMode = isBatchMode,
+                                isSelected = selectedBookIds.contains(book.id),
+                                onToggleSelect = {
+                                    selectedBookIds = if (selectedBookIds.contains(book.id)) selectedBookIds - book.id else selectedBookIds + book.id
+                                },
+                                unreadCount = bookStatsMap[book.id]?.unreadCount ?: 0,
+                                downloadedCount = bookStatsMap[book.id]?.downloadedCount ?: 0,
+                                bookStats = bookStatsMap[book.id],
+                                onUpdateCategory = { newCategory ->
+                                    scope.launch {
+                                        viewModel.repository.updateBookCategory(book.id, newCategory)
+                                        Toast.makeText(context, "Moved to '$newCategory'", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                onMigrateSource = { activeSourceMigrationBook = book },
+                                onEditDetails = {
+                                    activeEditBook = book
+                                    editCoverLocalPath = book.coverLocalPath ?: ""
+                                }
                             )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Text(
-                                text = "No matching novels.",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                            )
-                            Text(
-                                text = "Try modifying your search or add new novels from the 'Add' tab.",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                                ),
-                                modifier = Modifier.padding(top = 4.dp),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
                         }
                     }
                 }
-            } else {
-                items(filteredAndSortedBooks) { book ->
-                    LibraryBookItem(
-                        onFixStructure = { structureBookId = book.id },
-                        shelves = shelves,
-                        book = book,
-                        onRead = { onOpenBook(book.id) },
-                        onListen = { viewModel.progress.startTtsForBook(book) },
-                        onGlossary = {
-                            activeGlossaryBook = book
-                            showGlossaryDialog = true
-                        },
-                        onExportEpub = {
-                            scope.launch {
-                                val downloaded = viewModel.repository.getDownloadedChapterCount(book.id)
-                                val missing = book.totalChapters - downloaded
-                                if (missing > 0) {
-                                    pendingExportBook = book
-                                    pendingExportFormat = "EPUB"
-                                    missingChaptersCount = missing
-                                    showMissingExportDialog = true
-                                } else {
-                                    viewModel.library.compileFormat(book, "EPUB") { ok, path ->
-                                        exportStatusMessage = if (ok) {
-                                            "EPUB compiled successfully!\nFile: $path"
-                                        } else {
-                                            "Failed to compile EPUB!"
-                                        }
-                                        showExportResultDialog = true
-                                        if (ok) shareFile(context, File(path), "application/epub+zip")
-                                    }
-                                }
-                            }
-                        },
-                        onExportPdf = {
-                            scope.launch {
-                                val downloaded = viewModel.repository.getDownloadedChapterCount(book.id)
-                                val missing = book.totalChapters - downloaded
-                                if (missing > 0) {
-                                    pendingExportBook = book
-                                    pendingExportFormat = "PDF"
-                                    missingChaptersCount = missing
-                                    showMissingExportDialog = true
-                                } else {
-                                    viewModel.library.compileFormat(book, "PDF") { ok, path ->
-                                        exportStatusMessage = if (ok) {
-                                            "PDF compiled successfully!\nFile: $path"
-                                        } else {
-                                            "Failed to compile PDF!"
-                                        }
-                                        showExportResultDialog = true
-                                        if (ok) shareFile(context, File(path), "application/pdf")
-                                    }
-                                }
-                            }
-                        },
-                        onDelete = {
-                            activeDeleteBook = book
-                            showDeleteConfirmDialog = true
-                        },
-                        onRescrapeCorrupted = {
-                            viewModel.scraping.rescrapeCorruptedChapters(book.id) { success, message ->
-                                rescrapeResultMessage = message
-                                showRescrapeResultDialog = true
-                            }
-                        },
-                        onCheckNewChapters = { viewModel.scraping.checkForNewChapters(book) },
-                        onDownloadBatch = { count ->
-                            viewModel.scraping.downloadNextChapters(book.id, count)
-                        },
-                        onDownloadAllRemaining = {
-                            pendingDownloadAllBook = book
-                            showDownloadAllConfirmDialog = true
-                        },
-                        onRefreshToc = {
-                            viewModel.scraping.refreshTableOfContents(book.id) { success, msg ->
-                                rescrapeResultMessage = msg
-                                showRescrapeResultDialog = true
-                            }
-                        },
-                        isCheckingNewChapters = viewModel.isCheckingNewChapters && viewModel.checkingNewChaptersBookId == book.id,
-                        isBatchMode = isBatchMode,
-                        isSelected = selectedBookIds.contains(book.id),
-                        onToggleSelect = {
-                            selectedBookIds = if (selectedBookIds.contains(book.id)) {
-                                selectedBookIds - book.id
-                            } else {
-                                selectedBookIds + book.id
-                            }
-                        },
-                        unreadCount = bookStatsMap[book.id]?.unreadCount ?: 0,
-                        downloadedCount = bookStatsMap[book.id]?.downloadedCount ?: 0,
-                        bookStats = bookStatsMap[book.id],
-                        onUpdateCategory = { newCategory ->
-                            scope.launch {
-                                viewModel.repository.updateBookCategory(book.id, newCategory)
-                                android.widget.Toast.makeText(context, "Moved to '$newCategory'", android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        onMigrateSource = {
-                            activeSourceMigrationBook = book
-                            showSourceMigrationDialog = true
-                        },
-                        onEditDetails = {
-                            activeEditBook = book
-                            editTitle = book.title
-                            editAuthor = book.author
-                            editUrl = if (book.url.startsWith("local://")) "" else book.url
-                            editCoverUrl = book.coverUrl ?: ""
-                            editCoverLocalPath = book.coverLocalPath ?: ""
-                            editCategory = book.category
-                            showEditDetailsDialog = true
-                        }
-                    )
-                }
-            }
-        }
 
-        // Quick back-to-top button when header is hidden
-            androidx.compose.animation.AnimatedVisibility(
-                visible = (headerOffsetPx < -10f) || lazyListState.firstVisibleItemIndex > 0,
-                enter = scaleIn() + fadeIn(),
-                exit = scaleOut() + fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(16.dp)
-            ) {
-                FloatingActionButton(
-                    onClick = {
-                        coroutineScope.launch {
-                            animateHeaderTo(0f)
-                            lazyListState.animateScrollToItem(0)
-                        }
-                    },
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.size(44.dp)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = (headerOffsetPx < -10f) || lazyListState.firstVisibleItemIndex > 0,
+                    enter = scaleIn() + fadeIn(),
+                    exit = scaleOut() + fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)
                 ) {
-                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Back to Top")
+                    FloatingActionButton(
+                        onClick = {
+                            scope.launch {
+                                animateHeaderTo(0f)
+                                lazyListState.animateScrollToItem(0)
+                            }
+                        },
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Back to Top")
+                    }
                 }
             }
+        } else {
+            LibraryTrashSection(
+                deletedBooks = deletedBooks,
+                deletedChapters = deletedChapters,
+                trashSubTab = trashSubTab,
+                onSelectSubTab = { trashSubTab = it },
+                onRequestEmptyTrash = { showEmptyTrashDialog = true },
+                onRestoreBook = { viewModel.library.restoreBook(it) },
+                onPermanentlyDeleteBook = { viewModel.library.permanentlyDeleteBook(it) },
+                onRestoreChapter = { viewModel.library.restoreChapter(it) },
+                onPermanentlyDeleteChapter = { viewModel.library.permanentlyDeleteChapter(it) },
+                modifier = Modifier.weight(1f)
+            )
         }
-    } else {
-        LibraryTrashSection(
-            deletedBooks = deletedBooks,
-            deletedChapters = deletedChapters,
-            trashSubTab = trashSubTab,
-            onSelectSubTab = { trashSubTab = it },
-            onRequestEmptyTrash = { showEmptyTrashDialog = true },
-            onRestoreBook = { viewModel.library.restoreBook(it) },
-            onPermanentlyDeleteBook = { viewModel.library.permanentlyDeleteBook(it) },
-            onRestoreChapter = { viewModel.library.restoreChapter(it) },
-            onPermanentlyDeleteChapter = { viewModel.library.permanentlyDeleteChapter(it) },
-            modifier = Modifier.weight(1f)
+    }
+
+    // ---------------- Modular Dialogs ----------------
+
+    structureBookId?.let { id ->
+        ChapterStructureDialog(id, viewModel) { structureBookId = null }
+    }
+
+    if (showNewShelfDialog) {
+        LibraryShelfManagerDialog(
+            books = books,
+            shelfVersion = shelfVersion,
+            selectedCategory = selectedCategory,
+            viewModel = viewModel,
+            onShelfVersionChanged = { shelfVersion++ },
+            onSelectCategory = { selectedCategory = it },
+            onDismiss = { showNewShelfDialog = false }
         )
     }
 
@@ -1160,28 +548,17 @@ fun LibraryScreen(
         AlertDialog(
             onDismissRequest = { showEmptyTrashDialog = false },
             title = { Text("Empty Trash Permanently?", fontWeight = FontWeight.Bold) },
-            text = { Text("Are you sure you want to permanently delete all novels and chapters currently in trash? This action cannot be undone.") },
+            text = { Text("Are you sure you want to permanently delete all novels and chapters currently in trash? This cannot be undone.") },
             confirmButton = {
                 Button(
-                    onClick = {
-                        viewModel.library.emptyTrash()
-                        showEmptyTrashDialog = false
-                    },
+                    onClick = { viewModel.library.emptyTrash(); showEmptyTrashDialog = false },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Empty Trash Permanently")
-                }
+                ) { Text("Empty Trash") }
             },
-            dismissButton = {
-                TextButton(onClick = { showEmptyTrashDialog = false }) {
-                    Text("Cancel")
-                }
-            }
+            dismissButton = { TextButton(onClick = { showEmptyTrashDialog = false }) { Text("Cancel") } }
         )
     }
-    } // End of main layout Column
 
-    // --- Import / Restore Progress Dialog ---
     if (showImportProgressDialog) {
         AlertDialog(
             onDismissRequest = {},
@@ -1193,7 +570,6 @@ fun LibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     CircularProgressIndicator()
-                    Spacer(modifier = Modifier.height(8.dp))
                     Text(importProgressMessage, style = MaterialTheme.typography.bodyMedium)
                 }
             },
@@ -1201,76 +577,48 @@ fun LibraryScreen(
         )
     }
 
-    // --- Import Status Dialog ---
     if (showImportStatusDialog) {
         AlertDialog(
             onDismissRequest = { showImportStatusDialog = false },
             title = { Text("Import Status") },
             text = { Text(importStatusMessage) },
-            confirmButton = {
-                Button(onClick = { showImportStatusDialog = false }) {
-                    Text("OK")
-                }
-            }
+            confirmButton = { Button(onClick = { showImportStatusDialog = false }) { Text("OK") } }
         )
     }
 
-    // --- Confirmation Delete Dialog ---
-    if (showDeleteConfirmDialog && activeDeleteBook != null) {
+    activeDeleteBook?.let { book ->
         AlertDialog(
-            onDismissRequest = { showDeleteConfirmDialog = false },
+            onDismissRequest = { activeDeleteBook = null },
             title = { Text("Delete Novel?") },
-            text = { Text("Are you sure you want to delete '${activeDeleteBook!!.title}'? This will delete all downloaded chapters, compiled ebooks, and customized glossaries permanently.") },
+            text = { Text("Move '${book.title}' to Trash? You can restore it anytime from Deleted Items.") },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        viewModel.library.deleteBook(activeDeleteBook!!.id)
-                        showDeleteConfirmDialog = false
-                    },
+                    onClick = { viewModel.library.deleteBook(book.id); activeDeleteBook = null },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Delete", fontWeight = FontWeight.Bold)
-                }
+                ) { Text("Delete", fontWeight = FontWeight.Bold) }
             },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirmDialog = false }) {
-                    Text("Cancel")
-                }
-            }
+            dismissButton = { TextButton(onClick = { activeDeleteBook = null }) { Text("Cancel") } }
         )
     }
 
-    // --- Export Result Dialog ---
-    if (showExportResultDialog) {
+    exportStatusMessage?.let { msg ->
         AlertDialog(
-            onDismissRequest = { showExportResultDialog = false },
+            onDismissRequest = { exportStatusMessage = null },
             title = { Text("Export Completed") },
-            text = { Text(exportStatusMessage) },
-            confirmButton = {
-                Button(onClick = { showExportResultDialog = false }) {
-                    Text("OK")
-                }
-            }
+            text = { Text(msg) },
+            confirmButton = { Button(onClick = { exportStatusMessage = null }) { Text("OK") } }
         )
     }
 
-    // --- Rescrape Progress Dialog ---
     if (viewModel.isRescrapingBookId != null) {
         val progressPercent = (viewModel.rescrapeBookProgress * 100).toInt()
         AlertDialog(
-            onDismissRequest = { /* non-dismissable */ },
-            title = { Text("Rescraping Novel...") },
+            onDismissRequest = {},
+            title = { Text("Updating Chapters...") },
             text = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("Re-scraping corrupted/invalid chapters for this novel. This identifies chapters capturing login pages or error messages and restores them. Please hold on...")
-                    Spacer(modifier = Modifier.height(4.dp))
-                    LinearProgressIndicator(
-                        progress = viewModel.rescrapeBookProgress,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Re-downloading corrupted or incomplete chapters for this novel...")
+                    LinearProgressIndicator(progress = { viewModel.rescrapeBookProgress }, modifier = Modifier.fillMaxWidth())
                     Text(
                         text = "Progress: $progressPercent%",
                         style = MaterialTheme.typography.bodySmall,
@@ -1283,429 +631,115 @@ fun LibraryScreen(
         )
     }
 
-    // --- Rescrape Result Dialog ---
-    if (showRescrapeResultDialog) {
+    rescrapeResultMessage?.let { msg ->
         AlertDialog(
-            onDismissRequest = { showRescrapeResultDialog = false },
-            title = { Text("Rescrape Completed") },
-            text = { Text(rescrapeResultMessage) },
-            confirmButton = {
-                Button(onClick = { showRescrapeResultDialog = false }) {
-                    Text("OK")
-                }
-            }
+            onDismissRequest = { rescrapeResultMessage = null },
+            title = { Text("Update Completed") },
+            text = { Text(msg) },
+            confirmButton = { Button(onClick = { rescrapeResultMessage = null }) { Text("OK") } }
         )
     }
 
-    // --- Configure Import Dialog ---
     if (showConfigureImportDialog && pendingImportUri != null) {
-        AlertDialog(
-            onDismissRequest = { showConfigureImportDialog = false },
-            title = { Text("Configure Local Import") },
-            text = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "You are importing a local book file. To enable future chapter updates, re-scraping, or automatic chapter syncing in the future, you can optionally provide its online source URL below.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    OutlinedTextField(
-                        value = importCustomUrl,
-                        onValueChange = { importCustomUrl = it },
-                        label = { Text("Novel Source URL (Optional)") },
-                        placeholder = { Text("https://tomatomtl.com/books/...") },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        singleLine = true
-                    )
-                    Text(
-                        text = "If left empty, the book will be imported purely as a local offline file.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val uri = pendingImportUri!!
-                        val isEpub = pendingImportIsEpub
-                        val customUrl = importCustomUrl.trim().ifEmpty { null }
-                        showConfigureImportDialog = false
-                        importProgressMessage = "Importing local file... Please wait..."
-                        showImportProgressDialog = true
-                        viewModel.library.importLocalFile(context, uri, isEpub = isEpub, customUrl = customUrl) { success, msg ->
-                            showImportProgressDialog = false
-                            importStatusMessage = msg
-                            showImportStatusDialog = true
-                        }
-                    }
-                ) {
-                    Text("Import")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showConfigureImportDialog = false }) {
-                    Text("Cancel")
+        LibraryConfigureImportDialog(
+            pendingUri = pendingImportUri!!,
+            isEpub = pendingImportIsEpub,
+            initialUrl = "",
+            onDismiss = { showConfigureImportDialog = false },
+            onConfirmImport = { uri, isEpub, customUrl ->
+                showConfigureImportDialog = false
+                importProgressMessage = "Importing local file... Please wait..."
+                showImportProgressDialog = true
+                viewModel.library.importLocalFile(context, uri, isEpub = isEpub, customUrl = customUrl) { _, msg ->
+                    showImportProgressDialog = false
+                    importStatusMessage = msg
+                    showImportStatusDialog = true
                 }
             }
         )
     }
 
-    // --- Edit Novel Details Dialog ---
-    if (showEditDetailsDialog && activeEditBook != null) {
-        AlertDialog(
-            onDismissRequest = { showEditDetailsDialog = false },
-            title = { Text("Edit Novel Details") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    OutlinedTextField(
-                        value = editTitle,
-                        onValueChange = { editTitle = it },
-                        label = { Text("Title") },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        singleLine = true
-                    )
-
-                    OutlinedTextField(
-                        value = editAuthor,
-                        onValueChange = { editAuthor = it },
-                        label = { Text("Author") },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        singleLine = true
-                    )
-
-                    OutlinedTextField(
-                        value = editUrl,
-                        onValueChange = { editUrl = it },
-                        label = { Text("Source Scraping URL") },
-                        placeholder = { Text("https://tomatomtl.com/books/...") },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        singleLine = true
-                    )
-
-                    Divider()
-
-                    Text(
-                        text = "Novel Cover Image",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                    )
-
-                    // Display current image or temporary edited image
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val coverModel = if (editCoverLocalPath.isNotEmpty()) {
-                            File(editCoverLocalPath)
-                        } else if (editCoverUrl.isNotEmpty()) {
-                            com.example.util.SecureUrls.toCoverModel(editCoverUrl)
-                        } else {
-                            null
-                        }
-
-                        if (coverModel != null) {
-                            AsyncImage(
-                                model = coverModel,
-                                contentDescription = "Cover preview",
-                                modifier = Modifier
-                                    .size(width = 60.dp, height = 84.dp)
-                                    .clip(RoundedCornerShape(8.dp)),
-                                contentScale = ContentScale.Crop
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 60.dp, height = 84.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.Image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Button(
-                                onClick = { coverImageLauncher.launch("image/*") },
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer),
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Pick Gallery Image", fontSize = 12.sp)
-                            }
-
-                            if (editCoverLocalPath.isNotEmpty()) {
-                                TextButton(
-                                    onClick = { editCoverLocalPath = "" },
-                                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                                ) {
-                                    Text("Reset Local Photo", fontSize = 11.sp)
-                                }
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = editCoverUrl,
-                        onValueChange = { editCoverUrl = it },
-                        label = { Text("Cover Image URL (Fallback)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        singleLine = true
-                    )
-
-                    Divider()
-
-                    Text(
-                        text = "Shelf / Category",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        shelves.forEach { cat ->
-                            FilterChip(
-                                selected = editCategory == cat,
-                                onClick = { editCategory = cat },
-                                label = { Text(cat, fontSize = 11.sp) },
-                                shape = RoundedCornerShape(8.dp)
-                            )
-                        }
-                    }
+    activeEditBook?.let { book ->
+        LibraryEditBookDialog(
+            book = book,
+            shelves = shelves,
+            coverLocalPath = editCoverLocalPath,
+            onCoverLocalPathChange = { editCoverLocalPath = it },
+            onPickCoverImage = { coverImageLauncher.launch("image/*") },
+            onSave = { title, author, url, coverUrl, coverLocal, category ->
+                viewModel.library.updateBookDetails(
+                    bookId = book.id,
+                    newTitle = title,
+                    newAuthor = author,
+                    newUrl = url,
+                    newCoverUrl = coverUrl,
+                    newCoverLocalPath = coverLocal,
+                    newCategory = category
+                ) { _, msg ->
+                    activeEditBook = null
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val bookId = activeEditBook!!.id
-                        viewModel.library.updateBookDetails(
-                            bookId = bookId,
-                            newTitle = editTitle,
-                            newAuthor = editAuthor,
-                            newUrl = editUrl,
-                            newCoverUrl = editCoverUrl.ifBlank { null },
-                            newCoverLocalPath = editCoverLocalPath.ifBlank { null },
-                            newCategory = editCategory
-                        ) { success, msg ->
-                            showEditDetailsDialog = false
-                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                ) {
-                    Text("Save Changes")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showEditDetailsDialog = false }) {
-                    Text("Cancel")
-                }
-            }
+            onDismiss = { activeEditBook = null }
         )
     }
 
-    // --- Custom Glossary Dialog ---
-    if (showGlossaryDialog && activeGlossaryBook != null) {
-        GlossaryManagerDialog(
-            book = activeGlossaryBook!!,
-            viewModel = viewModel,
-            onDismiss = { showGlossaryDialog = false }
-        )
+    activeGlossaryBook?.let { book ->
+        GlossaryManagerDialog(book = book, viewModel = viewModel, onDismiss = { activeGlossaryBook = null })
     }
 
-    // --- New Chapters Found Dialog ---
     if (viewModel.showNewChaptersDialog) {
-        val count = viewModel.newChaptersFoundCount
-        val bookName = viewModel.checkedBookEntity?.title ?: "Novel"
-        val startChapter = viewModel.scraping.newChaptersList.firstOrNull()?.chapterNumber
-        val endChapter = viewModel.scraping.newChaptersList.lastOrNull()?.chapterNumber
-        val rangeStr = if (startChapter != null && endChapter != null) {
-            if (startChapter == endChapter) "Chapter $startChapter" else "Chapters $startChapter to $endChapter"
-        } else ""
-
-        AlertDialog(
-            onDismissRequest = { viewModel.showNewChaptersDialog = false },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text("New Chapters Found")
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (count > 0) {
-                        Text(
-                            text = "Found $count new chapter(s) for \"$bookName\"" +
-                                (if (rangeStr.isNotEmpty()) " ($rangeStr)" else "") +
-                                ".\n\nGrabbing will start strictly from your latest chapter."
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    viewModel.autoGrabNewChapters = !viewModel.autoGrabNewChapters
-                                }
-                        ) {
-                            Checkbox(
-                                checked = viewModel.autoGrabNewChapters,
-                                onCheckedChange = { viewModel.autoGrabNewChapters = it }
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                "Always auto-grab new chapters without asking",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    } else {
-                        Text("No new chapters found for \"$bookName\". Everything is up to date!")
-                    }
-                }
-            },
-            confirmButton = {
-                if (count > 0) {
-                    Button(
-                        onClick = {
-                            viewModel.scraping.startScrapingNewChapters()
-                            onNavigateToScrape()
-                        }
-                    ) {
-                        Text("Download Now")
-                    }
-                } else {
-                    Button(onClick = { viewModel.showNewChaptersDialog = false }) {
-                        Text("OK")
-                    }
-                }
-            },
-            dismissButton = {
-                if (count > 0) {
-                    TextButton(onClick = { viewModel.showNewChaptersDialog = false }) {
-                        Text("Later")
-                    }
-                }
-            }
-        )
+        LibraryNewChaptersDialog(viewModel = viewModel, onNavigateToScrape = onNavigateToScrape)
     }
 
-    // --- Missing Chapters Export Prompt Dialog ---
-    if (showMissingExportDialog && pendingExportBook != null) {
-        val book = pendingExportBook!!
+    pendingExportBook?.let { book ->
         val fmt = pendingExportFormat ?: "EPUB"
         AlertDialog(
-            onDismissRequest = { showMissingExportDialog = false },
+            onDismissRequest = { pendingExportBook = null },
             title = { Text("Undownloaded Chapters Detected") },
             text = {
-                Text("'$missingChaptersCount' out of ${book.totalChapters} chapters are not downloaded yet.\n\nWould you like to download missing chapters first before compiling the $fmt ebook?")
+                Text("$missingChaptersCount out of ${book.totalChapters} chapters are not downloaded yet.\n\nDownload missing chapters first before compiling the $fmt ebook?")
             },
             confirmButton = {
                 Button(onClick = {
-                    showMissingExportDialog = false
+                    pendingExportBook = null
                     viewModel.scraping.downloadAllRemainingChapters(book.id) { s, f ->
-                        android.widget.Toast.makeText(context, "Downloaded $s chapters ($f failed). Ready for export!", android.widget.Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, "Downloaded $s chapters ($f failed). Ready for export!", Toast.LENGTH_LONG).show()
                     }
-                }) {
-                    Text("Download Missing First")
-                }
+                }) { Text("Download Missing First") }
             },
             dismissButton = {
                 TextButton(onClick = {
-                    showMissingExportDialog = false
+                    pendingExportBook = null
                     viewModel.library.compileFormat(book, fmt) { ok, path ->
                         exportStatusMessage = if (ok) "$fmt compiled successfully!\nFile: $path" else "Failed to compile $fmt!"
-                        showExportResultDialog = true
-                        if (ok) shareFile(context, File(path), if (fmt == "EPUB") "application/epub+zip" else "application/pdf")
+                        if (ok) shareLibraryFile(context, File(path), if (fmt == "EPUB") "application/epub+zip" else "application/pdf")
                     }
-                }) {
-                    Text("Export Downloaded Only")
-                }
+                }) { Text("Export Downloaded Only") }
             }
         )
     }
 
-    // --- Download All Remaining Confirmation Dialog ---
-    if (showDownloadAllConfirmDialog && pendingDownloadAllBook != null) {
-        val book = pendingDownloadAllBook!!
-        val stats = bookStatsMap[book.id]
-        val downloaded = stats?.downloadedCount ?: 0
-        val total = stats?.totalChapters ?: book.totalChapters
-        val pending = (total - downloaded).coerceAtLeast(0)
-        val delaySec = viewModel.settings.requestDelayMs / 1000f
-        val estMinutes = ((pending * delaySec) / 60).toInt().coerceAtLeast(1)
-
-        AlertDialog(
-            onDismissRequest = { showDownloadAllConfirmDialog = false },
-            title = { Text("Download All Remaining Chapters?") },
-            text = {
-                Text("This will batch download $pending remaining chapters.\n\nEstimated time: ~${estMinutes} minute(s) (at ${delaySec}s delay per request).")
-            },
-            confirmButton = {
-                Button(onClick = {
-                    showDownloadAllConfirmDialog = false
-                    viewModel.scraping.downloadAllRemainingChapters(book.id) { s, f ->
-                        android.widget.Toast.makeText(context, "Completed! $s downloaded, $f failed.", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }) {
-                    Text("Start Download")
+    pendingDownloadAllBook?.let { book ->
+        LibraryDownloadAllConfirmDialog(
+            book = book,
+            stats = bookStatsMap[book.id],
+            requestDelayMs = viewModel.settings.requestDelayMs.toLong(),
+            onStartDownload = {
+                pendingDownloadAllBook = null
+                viewModel.scraping.downloadAllRemainingChapters(book.id) { s, f ->
+                    Toast.makeText(context, "Completed! $s downloaded, $f failed.", Toast.LENGTH_SHORT).show()
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showDownloadAllConfirmDialog = false }) {
-                    Text("Cancel")
-                }
-            }
+            onDismiss = { pendingDownloadAllBook = null }
         )
     }
 
-    // --- Reading Stats Dialog ---
     if (showGlobalStatsDialog && viewModel.settings.enableReadingStats) {
-        ReadingStatsDialog(
-            viewModel = viewModel,
-            onDismiss = { showGlobalStatsDialog = false }
-        )
+        ReadingStatsDialog(viewModel = viewModel, onDismiss = { showGlobalStatsDialog = false })
     }
 
-    // --- Source Migration Dialog ---
-    if (showSourceMigrationDialog && activeSourceMigrationBook != null) {
-        SourceMigrationDialog(
-            book = activeSourceMigrationBook!!,
-            viewModel = viewModel,
-            onDismiss = { showSourceMigrationDialog = false }
-        )
-    }
-}
-
-// Share Intent helper for compiled EPUB/PDF
-private fun shareFile(context: Context, file: File, mimeType: String) {
-    try {
-        val authority = "${context.packageName}.provider"
-        val uri = FileProvider.getUriForFile(context, authority, file)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(intent, "Share Ebook"))
-    } catch (e: Exception) {
-        e.printStackTrace()
+    activeSourceMigrationBook?.let { book ->
+        SourceMigrationDialog(book = book, viewModel = viewModel, onDismiss = { activeSourceMigrationBook = null })
     }
 }

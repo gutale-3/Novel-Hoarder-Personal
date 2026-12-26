@@ -110,7 +110,7 @@ fun ManualBrowserScreen(viewModel: MainViewModel) {
                 try {
                     WebViewFactory.destroySafely(webViewInstance)
                     webViewInstance = null
-                } catch (_: Throwable) {}
+                } catch (e: Throwable) { android.util.Log.w("ManualBrowserScreen", "ManualBrowserScreen error", e) }
             }
         }
 
@@ -237,7 +237,7 @@ fun ManualBrowserScreen(viewModel: MainViewModel) {
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = if (manualCapture.isCapturing) "Saving…" else "Grab Info",
-                                        fontSize = 11.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -276,7 +276,7 @@ fun ManualBrowserScreen(viewModel: MainViewModel) {
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = if (manualCapture.isCapturing) "Saving…" else "Save Chap",
-                                        fontSize = 11.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }

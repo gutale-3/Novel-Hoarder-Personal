@@ -193,7 +193,7 @@ fun WebInspectorDialog(
                         isEnabled = true
                     )
                     autoDetectedConfig = detected
-                } catch (_: Exception) {}
+                } catch (e: Exception) { android.util.Log.w("WebInspectorDialog", "WebInspectorDialog error", e) }
             }
         }
     }
@@ -343,7 +343,7 @@ fun WebInspectorDialog(
                                 Tab(
                                     selected = activeInspectorTab == 0,
                                     onClick = { activeInspectorTab = 0 },
-                                    text = { Text("CSS Selector Probe", fontSize = 12.sp) }
+                                    text = { Text("CSS Selector Probe", fontSize = 13.sp) }
                                 )
                                 Tab(
                                     selected = activeInspectorTab == 1,
@@ -351,7 +351,7 @@ fun WebInspectorDialog(
                                         activeInspectorTab = 1
                                         runAutoDetect()
                                     },
-                                    text = { Text("Smart Auto-Detect", fontSize = 12.sp) }
+                                    text = { Text("Smart Auto-Detect", fontSize = 13.sp) }
                                 )
                                 Tab(
                                     selected = activeInspectorTab == 2,
@@ -361,7 +361,7 @@ fun WebInspectorDialog(
                                             spaDataOutput = it ?: ""
                                         }
                                     },
-                                    text = { Text("SPA / Next.js Data", fontSize = 12.sp) }
+                                    text = { Text("SPA / Next.js Data", fontSize = 13.sp) }
                                 )
                             }
 
@@ -398,10 +398,10 @@ fun WebInspectorDialog(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            SuggestionChip(onClick = { cssQueryInput = "h1, .title"; runCssQuery(cssQueryInput) }, label = { Text("Title", fontSize = 11.sp) })
-                                            SuggestionChip(onClick = { cssQueryInput = ".author, span.author, a[href*='author']"; runCssQuery(cssQueryInput) }, label = { Text("Author", fontSize = 11.sp) })
-                                            SuggestionChip(onClick = { cssQueryInput = "a[href*='chapter'], ul.chapters a"; runCssQuery(cssQueryInput) }, label = { Text("Chapters", fontSize = 11.sp) })
-                                            SuggestionChip(onClick = { cssQueryInput = ".chapter-content, #content, article"; runCssQuery(cssQueryInput) }, label = { Text("Body", fontSize = 11.sp) })
+                                            SuggestionChip(onClick = { cssQueryInput = "h1, .title"; runCssQuery(cssQueryInput) }, label = { Text("Title", fontSize = 13.sp) })
+                                            SuggestionChip(onClick = { cssQueryInput = ".author, span.author, a[href*='author']"; runCssQuery(cssQueryInput) }, label = { Text("Author", fontSize = 13.sp) })
+                                            SuggestionChip(onClick = { cssQueryInput = "a[href*='chapter'], ul.chapters a"; runCssQuery(cssQueryInput) }, label = { Text("Chapters", fontSize = 13.sp) })
+                                            SuggestionChip(onClick = { cssQueryInput = ".chapter-content, #content, article"; runCssQuery(cssQueryInput) }, label = { Text("Body", fontSize = 13.sp) })
                                         }
 
                                         if (queryMessage.isNotBlank()) {
@@ -436,18 +436,18 @@ fun WebInspectorDialog(
                                                             .padding(6.dp)
                                                     ) {
                                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                            Text("<${item.tag}>", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
-                                                            if (item.className.isNotBlank()) Text(".${item.className.take(30)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.secondary)
-                                                            if (item.id.isNotBlank()) Text("#${item.id}", fontSize = 11.sp, color = MaterialTheme.colorScheme.tertiary)
+                                                            Text("<${item.tag}>", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
+                                                            if (item.className.isNotBlank()) Text(".${item.className.take(30)}", fontSize = 13.sp, color = MaterialTheme.colorScheme.secondary)
+                                                            if (item.id.isNotBlank()) Text("#${item.id}", fontSize = 13.sp, color = MaterialTheme.colorScheme.tertiary)
                                                         }
                                                         if (item.text.isNotBlank()) {
-                                                            Text("\"${item.text}\"", fontSize = 11.sp, maxLines = 2)
+                                                            Text("\"${item.text}\"", fontSize = 13.sp, maxLines = 2)
                                                         }
                                                         if (item.href != null) {
-                                                            Text("href: ${item.href}", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+                                                            Text("href: ${item.href}", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
                                                         }
                                                         if (item.src != null) {
-                                                            Text("src: ${item.src}", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+                                                            Text("src: ${item.src}", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
                                                         }
                                                     }
                                                 }
@@ -471,12 +471,12 @@ fun WebInspectorDialog(
                                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                                             ) {
                                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    Text("• Title: ${cfg.titleSelector}", fontSize = 12.sp)
-                                                    Text("• Author: ${cfg.authorSelector}", fontSize = 12.sp)
-                                                    Text("• Synopsis: ${cfg.synopsisSelector}", fontSize = 12.sp)
-                                                    Text("• Cover: ${cfg.coverSelector}", fontSize = 12.sp)
-                                                    Text("• Chapters: ${cfg.chapterListSelector}", fontSize = 12.sp)
-                                                    Text("• Body: ${cfg.chapterBodySelector}", fontSize = 12.sp)
+                                                    Text("• Title: ${cfg.titleSelector}", fontSize = 13.sp)
+                                                    Text("• Author: ${cfg.authorSelector}", fontSize = 13.sp)
+                                                    Text("• Synopsis: ${cfg.synopsisSelector}", fontSize = 13.sp)
+                                                    Text("• Cover: ${cfg.coverSelector}", fontSize = 13.sp)
+                                                    Text("• Chapters: ${cfg.chapterListSelector}", fontSize = 13.sp)
+                                                    Text("• Body: ${cfg.chapterBodySelector}", fontSize = 13.sp)
                                                 }
                                             }
                                             Button(
@@ -509,7 +509,7 @@ fun WebInspectorDialog(
                                                 Text(
                                                     text = if (spaDataOutput.isBlank()) "Analyzing SPA state..." else spaDataOutput,
                                                     fontFamily = FontFamily.Monospace,
-                                                    fontSize = 11.sp,
+                                                    fontSize = 13.sp,
                                                     lineHeight = 15.sp
                                                 )
                                             }

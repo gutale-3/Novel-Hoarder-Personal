@@ -374,15 +374,8 @@ class LibraryManager(
                 isDeleted = false
             )
             
-            // Shift any chapters that have >= chapterNumber to avoid duplicates
-            for (ch in allChapters) {
-                if (ch.chapterNumber >= chapterNumber) {
-                    repository.insertChapter(ch.copy(chapterNumber = ch.chapterNumber + 1))
-                }
-            }
-            
-            // Insert the new chapter
-            repository.insertChapter(newChapter)
+            // Insert at requested position, shifting existing chapters down and tracking chapterOrder for sync
+            repository.insertChapterAt(newChapter)
             
             // Update book total count
             val totalCount = repository.getChapterCount(bookId)
@@ -410,16 +403,20 @@ class LibraryManager(
             val allChapters = (activeChapters + archivedChapters).sortedBy { it.chapterNumber }
             
             var currentNum = startNumber
+            val numberUpdates = ArrayList<Pair<String, Int>>(allChapters.size)
             for (ch in allChapters) {
                 val newTitle = if (prefix.trim().isEmpty()) {
                     "$currentNum"
                 } else {
                     "${prefix.trim()} $currentNum"
                 }
-                
-                repository.insertChapter(ch.copy(title = newTitle, chapterNumber = currentNum))
+                numberUpdates += ch.id to currentNum
+                if (ch.title != newTitle) {
+                    repository.updateChapterTitle(ch.id, newTitle)
+                }
                 currentNum++
             }
+            repository.updateChapterNumbers(bookId, numberUpdates)
             
             withContext(Dispatchers.Main) {
                 onComplete(allChapters.size)

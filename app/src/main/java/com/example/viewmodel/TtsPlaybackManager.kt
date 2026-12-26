@@ -234,7 +234,7 @@ class TtsPlaybackManager(
             if (voicesDir.exists()) voicesDir.deleteRecursively()
             val gemmaModel = File(application.filesDir, "gemma.task")
             if (gemmaModel.exists()) gemmaModel.delete()
-        } catch (_: Exception) {}
+        } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
     }
 
     fun unregister() {
@@ -246,7 +246,7 @@ class TtsPlaybackManager(
         settingsRestartJob?.cancel()
         audioFocusHelper.abandonFocus()
         tts?.stop()
-        try { tts?.shutdown() } catch (_: Exception) {}
+        try { tts?.shutdown() } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
         tts = null
         isTtsReady = false
         ttsIsPlaying = false
@@ -333,7 +333,7 @@ class TtsPlaybackManager(
         } catch (_: Exception) {
             try {
                 alarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerElapsedRealtime, pendingIntent)
-            } catch (_: Exception) {}
+            } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
         }
     }
 
@@ -349,7 +349,7 @@ class TtsPlaybackManager(
         )
         try {
             alarmManager.cancel(pendingIntent)
-        } catch (_: Exception) {}
+        } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
     }
 
     @Suppress("UNUSED_PARAMETER")
@@ -648,9 +648,7 @@ class TtsPlaybackManager(
         try {
             val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             notificationManager.notify(notificationId, notification)
-        } catch (_: Exception) {
-            // A missing POST_NOTIFICATIONS grant must never break playback.
-        }
+        } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
     }
 
     fun dismissTtsNotification() {
@@ -680,7 +678,7 @@ class TtsPlaybackManager(
             } catch (_: Exception) {
                 try {
                     context.registerReceiver(ttsReceiver, filter)
-                } catch (_: Exception) {}
+                } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
             }
 
             try {
@@ -694,7 +692,7 @@ class TtsPlaybackManager(
             } catch (_: Exception) {
                 try {
                     context.registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
-                } catch (_: Exception) {}
+                } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
             }
 
             isReceiverRegistered = true
@@ -704,8 +702,8 @@ class TtsPlaybackManager(
     fun unregisterTtsReceiver() {
         if (isReceiverRegistered) {
             val context = application.applicationContext
-            try { context.unregisterReceiver(ttsReceiver) } catch (_: Exception) {}
-            try { context.unregisterReceiver(noisyReceiver) } catch (_: Exception) {}
+            try { context.unregisterReceiver(ttsReceiver) } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
+            try { context.unregisterReceiver(noisyReceiver) } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
             isReceiverRegistered = false
         }
     }
@@ -727,7 +725,7 @@ class TtsPlaybackManager(
         }
 
         if (tts != null && !isTtsReady) {
-            try { tts?.shutdown() } catch (_: Exception) {}
+            try { tts?.shutdown() } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
             tts = null
         }
         addLog("Initializing Android TextToSpeech engine...")
@@ -794,7 +792,7 @@ class TtsPlaybackManager(
                 try {
                     tts?.setPitch(savedPitch)
                     tts?.setSpeechRate(savedSpeed)
-                } catch (_: Exception) {}
+                } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
 
                 addLog("Android TTS ready with ${ttsVoices.size} system voices.")
                 coroutineScope.launch(Dispatchers.Main) {
@@ -802,7 +800,7 @@ class TtsPlaybackManager(
                 }
             } else {
                 isTtsReady = false
-                try { tts?.shutdown() } catch (_: Exception) {}
+                try { tts?.shutdown() } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
                 tts = null
                 addLog("ERROR: Failed to initialize Android TextToSpeech engine!")
             }
@@ -865,7 +863,7 @@ class TtsPlaybackManager(
 
     private fun applyVoiceToEngine(voiceOption: VoiceOption) {
         if (voiceOption.id.startsWith("default_")) {
-            try { tts?.language = voiceOption.locale } catch (_: Exception) {}
+            try { tts?.language = voiceOption.locale } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
             return
         }
         try {
@@ -880,7 +878,7 @@ class TtsPlaybackManager(
                 tts?.setLanguage(voiceOption.locale)
             }
         } catch (_: Exception) {
-            try { tts?.language = voiceOption.locale } catch (_: Exception) {}
+            try { tts?.language = voiceOption.locale } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
         }
     }
 
@@ -1011,7 +1009,7 @@ class TtsPlaybackManager(
                 if (selectedVoiceId != "default_system") {
                     addLog("Warning: Voice '$selectedVoiceId' rejected speech unit. Auto-recovering to System Default voice.")
                     selectedVoiceId = "default_system"
-                    try { tts?.language = Locale.getDefault() } catch (_: Exception) {}
+                    try { tts?.language = Locale.getDefault() } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
                     val retryRes = tts?.speak(unit.text, TextToSpeech.QUEUE_ADD, params, id)
                     if (retryRes != TextToSpeech.ERROR) {
                         nextUnitToQueue++
@@ -1021,7 +1019,7 @@ class TtsPlaybackManager(
                 if (nextUnitToQueue == 0) {
                     addLog("Warning: tts.speak rejected speech unit. Reinitializing engine...")
                     isTtsReady = false
-                    try { tts?.shutdown() } catch (_: Exception) {}
+                    try { tts?.shutdown() } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
                     tts = null
                     initTts {
                         coroutineScope.launch(Dispatchers.Main) {
@@ -1103,7 +1101,7 @@ class TtsPlaybackManager(
                         tts?.language = Locale.getDefault()
                     }
                 } catch (_: Exception) {
-                    try { tts?.language = Locale.US } catch (_: Exception) {}
+                    try { tts?.language = Locale.US } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
                 }
 
                 tts?.setPitch(ttsPitch)
@@ -1144,7 +1142,7 @@ class TtsPlaybackManager(
                         addLog("Voice '$selectedVoiceId' encountered errors. Auto-switching to System Default voice.")
                         coroutineScope.launch(Dispatchers.Main) {
                             selectedVoiceId = "default_system"
-                            try { tts?.language = Locale.getDefault() } catch (_: Exception) {}
+                            try { tts?.language = Locale.getDefault() } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
                             consecutiveFailures = 0
                             queueNextUnits()
                         }
@@ -1241,7 +1239,7 @@ class TtsPlaybackManager(
                 if (speakResult == TextToSpeech.ERROR) {
                     addLog("Warning: TextToSpeech.speak() returned ERROR. Attempting auto-recovery...")
                     isTtsReady = false
-                    try { tts?.shutdown() } catch (_: Exception) {}
+                    try { tts?.shutdown() } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "TtsPlaybackManager error", e) }
                     tts = null
                     initTts {
                         coroutineScope.launch(Dispatchers.Main) {

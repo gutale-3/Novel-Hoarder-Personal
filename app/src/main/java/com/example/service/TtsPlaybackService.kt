@@ -34,17 +34,13 @@ class TtsPlaybackService : Service() {
                     context,
                     Intent(context, TtsPlaybackService::class.java)
                 )
-            } catch (e: Exception) {
-                // Background start restrictions — playback still works, just without the FGS.
-            }
+            } catch (e: Exception) { android.util.Log.w("TtsPlaybackService", "TtsPlaybackService error", e) }
         }
 
         fun stop(context: Context) {
             try {
                 context.stopService(Intent(context, TtsPlaybackService::class.java))
-            } catch (e: Exception) {
-                // ignore
-            }
+            } catch (e: Exception) { android.util.Log.w("TtsPlaybackService", "TtsPlaybackService error", e) }
         }
 
         fun updateWakeLock(isPlaying: Boolean) {
@@ -81,9 +77,7 @@ class TtsPlaybackService : Service() {
             if (it.isHeld) {
                 try {
                     it.release()
-                } catch (e: Exception) {
-                    // ignore
-                }
+                } catch (e: Exception) { android.util.Log.w("TtsPlaybackService", "TtsPlaybackService error", e) }
             }
         }
     }

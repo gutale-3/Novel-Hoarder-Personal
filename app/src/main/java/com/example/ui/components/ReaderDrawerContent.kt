@@ -217,7 +217,7 @@ fun ReaderDrawerContent(
                                                 Text(
                                                     text = formattedTime,
                                                     style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontSize = 11.sp,
+                                                        fontSize = 13.sp,
                                                         fontWeight = FontWeight.Medium
                                                     ),
                                                     color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f)
@@ -529,7 +529,7 @@ fun ReaderDrawerContent(
                                 TocSubdivisionMode.BATCH_CHAPTERS -> "Chapters (1–$batchSize)"
                                 TocSubdivisionMode.VOLUMES -> "Volumes (${currentGroups.size})"
                             },
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = when (subdivisionMode) {
                                 TocSubdivisionMode.AS_IS -> MaterialTheme.colorScheme.onSurface
@@ -592,7 +592,7 @@ fun ReaderDrawerContent(
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 text = "Ch. ${currentChapterObj.chapterNumber}",
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 softWrap = false
@@ -634,7 +634,7 @@ fun ReaderDrawerContent(
                             Spacer(Modifier.width(3.dp))
                             Text(
                                 text = if (allGroupsExpanded) "Collapse" else "Expand",
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -659,23 +659,23 @@ fun ReaderDrawerContent(
                     item {
                         AssistChip(
                             onClick = { selectedChapters = pool.filter { it.isRead }.map { it.id }.toSet() },
-                            label = { Text("Read (${pool.count { it.isRead }})", fontSize = 12.sp) }
+                            label = { Text("Read (${pool.count { it.isRead }})", fontSize = 13.sp) }
                         )
                     }
                     item {
                         AssistChip(
                             onClick = { selectedChapters = pool.filter { it.content.isBlank() }.map { it.id }.toSet() },
-                            label = { Text("Empty (${pool.count { it.content.isBlank() }})", fontSize = 12.sp) }
+                            label = { Text("Empty (${pool.count { it.content.isBlank() }})", fontSize = 13.sp) }
                         )
                     }
                     item {
                         AssistChip(
                             onClick = { selectedChapters = pool.map { it.id }.toSet() },
-                            label = { Text("All", fontSize = 12.sp) }
+                            label = { Text("All", fontSize = 13.sp) }
                         )
                     }
                     item {
-                        AssistChip(onClick = { selectedChapters = emptySet() }, label = { Text("None", fontSize = 12.sp) })
+                        AssistChip(onClick = { selectedChapters = emptySet() }, label = { Text("None", fontSize = 13.sp) })
                     }
                 }
             }
@@ -802,7 +802,7 @@ fun ReaderDrawerContent(
                             ) {
                                 Icon(imageVector = Icons.Default.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(3.dp))
-                                Text("Hide", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("Hide", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
                         } else {
                             // Restore in archived tab - has words
@@ -816,7 +816,7 @@ fun ReaderDrawerContent(
                             ) {
                                 Icon(imageVector = Icons.Default.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(3.dp))
-                                Text("Restore", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("Restore", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
                         }
 
@@ -860,7 +860,7 @@ fun ReaderDrawerContent(
                             FilterChip(
                                 selected = viewModel.chapterTags.activeTagFilter == null,
                                 onClick = { viewModel.chapterTags.activeTagFilter = null },
-                                label = { Text("All (${chapters.size})", fontSize = 11.sp) }
+                                label = { Text("All (${chapters.size})", fontSize = 13.sp) }
                             )
                         }
                         items(tagsInThisBook) { tag ->
@@ -871,8 +871,8 @@ fun ReaderDrawerContent(
                                 onClick = {
                                     viewModel.chapterTags.activeTagFilter = if (isSel) null else tag.id
                                 },
-                                leadingIcon = { Text(tag.icon, fontSize = 12.sp) },
-                                label = { Text("${tag.name} ($count)", fontSize = 11.sp) }
+                                leadingIcon = { Text(tag.icon, fontSize = 13.sp) },
+                                label = { Text("${tag.name} ($count)", fontSize = 13.sp) }
                             )
                         }
                     }
@@ -1153,7 +1153,7 @@ private fun ChapterGroupHeader(
                             ) {
                                 Text(
                                     text = "READING",
-                                    fontSize = 9.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onPrimary,
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
@@ -1311,7 +1311,7 @@ private fun ChapterDrawerRowItem(
                             ) {
                                 Text(
                                     text = "NOW",
-                                    fontSize = 9.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = MaterialTheme.colorScheme.onPrimary,
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -1332,7 +1332,7 @@ private fun ChapterDrawerRowItem(
                                 ) {
                                     Text(
                                         text = "${tag.icon} ${tag.name}",
-                                        fontSize = 10.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = tagColor,
                                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)

@@ -107,12 +107,12 @@ fun ReaderSettingsDialog(
                                 Text(
                                     text = "Continuous",
                                     fontWeight = if (isContinuous) FontWeight.Bold else FontWeight.Normal,
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     color = if (isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
                                     text = "Seamless scroll",
-                                    fontSize = 10.sp,
+                                    fontSize = 13.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -144,12 +144,12 @@ fun ReaderSettingsDialog(
                                 Text(
                                     text = "Manual Next",
                                     fontWeight = if (!isContinuous) FontWeight.Bold else FontWeight.Normal,
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     color = if (!isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
                                     text = "Tap button",
-                                    fontSize = 10.sp,
+                                    fontSize = 13.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -207,7 +207,7 @@ fun ReaderSettingsDialog(
                                     Text(
                                         text = label,
                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
-                                        fontSize = 11.sp,
+                                        fontSize = 13.sp,
                                         color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
@@ -632,7 +632,7 @@ fun ReaderSettingsDialog(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (viewModel.settings.customWatermarkPhrases.isNotBlank()) "Custom Watermarks (Configured)" else "Configure Custom Watermarks",
-                            fontSize = 12.sp
+                            fontSize = 13.sp
                         )
                     }
 
@@ -691,7 +691,7 @@ fun ReaderSettingsDialog(
                         ) {
                             Icon(Icons.Default.FindReplace, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Text Rules", fontSize = 12.sp)
+                            Text("Text Rules", fontSize = 13.sp)
                         }
                     }
 
@@ -706,7 +706,7 @@ fun ReaderSettingsDialog(
                         ) {
                             Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Tap Zones", fontSize = 12.sp)
+                            Text("Tap Zones", fontSize = 13.sp)
                         }
                     }
                 }

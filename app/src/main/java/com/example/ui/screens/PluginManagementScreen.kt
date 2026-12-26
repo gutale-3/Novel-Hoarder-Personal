@@ -152,62 +152,98 @@ fun PluginManagementScreen(
     val customPlugins = filteredPlugins.filter { !it.isBuiltIn }
     val catalogPresets = remember { pluginManager.getBuiltInCatalog() }
 
+    var showTopMoreMenu by remember { mutableStateOf(false) }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Sites & Add-ons", maxLines = 1, overflow = TextDefaults.OVERFLOW) },
+                title = {
+                    Text(
+                        if (activeTopTab == 2) "Site Diagnostics" else "Sites & Add-ons",
+                        maxLines = 1,
+                        overflow = TextDefaults.OVERFLOW
+                    )
+                },
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)) {
+                    IconButton(
+                        onClick = { if (activeTopTab == 2) activeTopTab = 0 else onBack() },
+                        modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = { showLimitsDialog = true },
-                        modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)
-                    ) {
-                        Icon(Icons.Default.Speed, contentDescription = "Download limits")
-                    }
-                    IconButton(
-                        onClick = {
-                            if (isUpdatingRemote) return@IconButton
-                            isUpdatingRemote = true
-                            coroutineScope.launch {
-                                pluginManager.updateFromRemote()
-                                    .onSuccess { summary ->
-                                        val msg = when {
-                                            summary.updated.isNotEmpty() -> "Updated: ${summary.updated.joinToString()}"
-                                            summary.failed.isNotEmpty() -> "Some add-ons failed: ${summary.failed.joinToString()}"
-                                            else -> "All site add-ons are up to date"
-                                        }
-                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                    }
-                                    .onFailure { errorMessage = "Update check failed: ${it.message}" }
-                                isUpdatingRemote = false
-                            }
-                        },
-                        modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)
-                    ) {
-                        if (isUpdatingRemote) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Default.CloudDownload, contentDescription = "Update site add-ons")
-                        }
-                    }
-                    IconButton(
-                        onClick = {
-                            inspectorInitialUrl = ""
-                            showInspectorDialog = true
-                        },
-                        modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)
-                    ) {
-                        Icon(Icons.Default.TravelExplore, contentDescription = "Inspect Web Page")
+                    if (isUpdatingRemote) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.padding(horizontal = 12.dp).size(20.dp),
+                            strokeWidth = 2.dp
+                        )
                     }
                     IconButton(
                         onClick = { showTemplatePickerDialog = true },
                         modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)
                     ) {
                         Icon(Icons.Default.Add, contentDescription = "Add New Site")
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { showTopMoreMenu = true },
+                            modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget)
+                        ) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More site options")
+                        }
+                        DropdownMenu(
+                            expanded = showTopMoreMenu,
+                            onDismissRequest = { showTopMoreMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Update site add-ons") },
+                                leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) },
+                                enabled = !isUpdatingRemote,
+                                onClick = {
+                                    showTopMoreMenu = false
+                                    isUpdatingRemote = true
+                                    coroutineScope.launch {
+                                        pluginManager.updateFromRemote()
+                                            .onSuccess { summary ->
+                                                val msg = when {
+                                                    summary.updated.isNotEmpty() -> "Updated: ${summary.updated.joinToString()}"
+                                                    summary.failed.isNotEmpty() -> "Some add-ons failed: ${summary.failed.joinToString()}"
+                                                    else -> "All site add-ons are up to date"
+                                                }
+                                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                            }
+                                            .onFailure { errorMessage = "Update check failed: ${it.message}" }
+                                        isUpdatingRemote = false
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Download speed limits") },
+                                leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null) },
+                                onClick = {
+                                    showTopMoreMenu = false
+                                    showLimitsDialog = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Site diagnostics") },
+                                leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
+                                onClick = {
+                                    showTopMoreMenu = false
+                                    activeTopTab = 2
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Inspect web page") },
+                                leadingIcon = { Icon(Icons.Default.TravelExplore, contentDescription = null) },
+                                onClick = {
+                                    showTopMoreMenu = false
+                                    inspectorInitialUrl = ""
+                                    showInspectorDialog = true
+                                }
+                            )
+                        }
                     }
                 }
             )
@@ -218,26 +254,20 @@ fun PluginManagementScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // Top Tabs
-            TabRow(selectedTabIndex = activeTopTab) {
-                Tab(
-                    selected = activeTopTab == 0,
-                    onClick = { activeTopTab = 0 },
-                    text = { Text("Installed (${plugins.size})") },
-                    icon = { Icon(Icons.Default.Extension, contentDescription = null) }
-                )
-                Tab(
-                    selected = activeTopTab == 1,
-                    onClick = { activeTopTab = 1 },
-                    text = { Text("Catalog & Presets") },
-                    icon = { Icon(Icons.Default.AutoStories, contentDescription = null) }
-                )
-                Tab(
-                    selected = activeTopTab == 2,
-                    onClick = { activeTopTab = 2 },
-                    text = { Text("Site Diagnostics") },
-                    icon = { Icon(Icons.Default.Speed, contentDescription = null) }
-                )
+            // Primary Tabs (Site Diagnostics opens cleanly from the More menu or card Test button)
+            if (activeTopTab != 2) {
+                TabRow(selectedTabIndex = activeTopTab.coerceIn(0, 1)) {
+                    Tab(
+                        selected = activeTopTab == 0,
+                        onClick = { activeTopTab = 0 },
+                        text = { Text("Installed (${plugins.size})") }
+                    )
+                    Tab(
+                        selected = activeTopTab == 1,
+                        onClick = { activeTopTab = 1 },
+                        text = { Text("Catalog") }
+                    )
+                }
             }
 
             if (errorMessage != null) {
@@ -482,7 +512,7 @@ fun PluginManagementScreen(
                                         Text(preset.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                         SuggestionChip(
                                             onClick = { },
-                                            label = { Text(preset.baseUrl, fontSize = 11.sp) }
+                                            label = { Text(preset.baseUrl, fontSize = 13.sp) }
                                         )
                                     }
 
@@ -493,13 +523,13 @@ fun PluginManagementScreen(
                                     // Tags & features
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
                                         if (preset.tocPaginationMode == "query") {
-                                            AssistChip(onClick = {}, label = { Text("Paginated TOC", fontSize = 10.sp) })
+                                            AssistChip(onClick = {}, label = { Text("Paginated TOC", fontSize = 13.sp) })
                                         }
                                         if (preset.junkSelectors.isNotEmpty()) {
-                                            AssistChip(onClick = {}, label = { Text("Ad Filtering", fontSize = 10.sp) })
+                                            AssistChip(onClick = {}, label = { Text("Ad Filtering", fontSize = 13.sp) })
                                         }
                                         if (preset.customTocJs != null) {
-                                            AssistChip(onClick = {}, label = { Text("API Engine", fontSize = 10.sp) })
+                                            AssistChip(onClick = {}, label = { Text("API Engine", fontSize = 13.sp) })
                                         }
                                     }
 
@@ -659,7 +689,7 @@ fun PluginManagementScreen(
                                                 try {
                                                     testWebView?.stopLoading()
                                                     testWebView?.destroy()
-                                                } catch (_: Exception) {}
+                                                } catch (e: Exception) { android.util.Log.w("PluginManagementScreen", "PluginManagementScreen error", e) }
                                                 isRunningDiagnostic = false
                                             }
                                         }
@@ -703,7 +733,7 @@ fun PluginManagementScreen(
                                     Text(
                                         text = if (diagnosticOutput.isBlank()) "Enter a novel URL and tap 'Run Diagnostic'..." else diagnosticOutput,
                                         fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.sp,
+                                        fontSize = 13.sp,
                                         lineHeight = 16.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -824,7 +854,7 @@ fun PluginManagementScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(200.dp),
-                    textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp)
                 )
             },
             confirmButton = {
@@ -924,6 +954,8 @@ private fun PluginCardItem(
     onTest: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var showMoreMenu by remember { mutableStateOf(false) }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -936,7 +968,7 @@ private fun PluginCardItem(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
                         plugin.name,
                         style = MaterialTheme.typography.titleMedium,
@@ -944,23 +976,18 @@ private fun PluginCardItem(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    SuggestionChip(
-                        onClick = {},
-                        label = { Text("v${plugin.version}", fontSize = 10.sp) },
-                        modifier = Modifier.height(22.dp)
+                    Text(
+                        plugin.baseUrl + if (plugin.extraHosts.isNotEmpty()) " (+${plugin.extraHosts.size})" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 Switch(checked = plugin.isEnabled, onCheckedChange = onToggle)
             }
-
-            Text(
-                "Domain: ${plugin.baseUrl}" + if (plugin.extraHosts.isNotEmpty()) " (${plugin.extraHosts.joinToString()})" else "",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Medium
-            )
 
             if (health != null) {
                 HealthLine(health)
@@ -970,53 +997,71 @@ private fun PluginCardItem(
                 Text(
                     plugin.description,
                     style = MaterialTheme.typography.bodySmall,
+                    fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            // Quick Actions Row
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = onEdit, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Edit", fontSize = 12.sp)
-                    }
-
-                    TextButton(onClick = onTest, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Test", fontSize = 12.sp)
-                    }
-
-                    TextButton(onClick = onDuplicate, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Clone", fontSize = 12.sp)
-                    }
+                TextButton(
+                    onClick = onTest,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Test site", fontSize = 13.sp)
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(onClick = onExport, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.FileDownload, contentDescription = "Export JSON", modifier = Modifier.size(16.dp))
+                Box {
+                    TextButton(
+                        onClick = { showMoreMenu = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("Options", fontSize = 13.sp)
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Icon(Icons.Default.MoreVert, contentDescription = "Site options", modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = onCopyJson, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Code, contentDescription = "Copy JSON", modifier = Modifier.size(16.dp))
-                    }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            if (isBuiltIn) Icons.Default.Undo else Icons.Default.Delete,
-                            contentDescription = if (isBuiltIn) "Restore" else "Delete",
-                            tint = if (isBuiltIn) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(16.dp)
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = { showMoreMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Edit site") },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = { showMoreMenu = false; onEdit() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Duplicate") },
+                            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                            onClick = { showMoreMenu = false; onDuplicate() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Export JSON") },
+                            leadingIcon = { Icon(Icons.Default.FileDownload, contentDescription = null) },
+                            onClick = { showMoreMenu = false; onExport() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Copy JSON") },
+                            leadingIcon = { Icon(Icons.Default.Code, contentDescription = null) },
+                            onClick = { showMoreMenu = false; onCopyJson() }
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(if (isBuiltIn) "Restore default" else "Delete site") },
+                            leadingIcon = {
+                                Icon(
+                                    if (isBuiltIn) Icons.Default.Refresh else Icons.Default.Delete,
+                                    contentDescription = null,
+                                    tint = if (isBuiltIn) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = { showMoreMenu = false; onDelete() }
                         )
                     }
                 }
