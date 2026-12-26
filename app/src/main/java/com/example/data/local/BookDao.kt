@@ -185,6 +185,9 @@ interface BookDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertChapter(chapter: ChapterEntity)
 
+    @Query("SELECT bookId FROM chapters WHERE id = :id")
+    suspend fun getBookIdForChapter(id: String): String?
+
     @Query("UPDATE chapters SET chapterNumber = :chapterNumber WHERE id = :id")
     suspend fun updateChapterNumber(id: String, chapterNumber: Int)
 

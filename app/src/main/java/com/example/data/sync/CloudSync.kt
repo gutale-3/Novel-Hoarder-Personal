@@ -50,8 +50,23 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     private val prefsLock = Any()
     private val progressPrefs = context.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
     private val syncPrefs = context.getSharedPreferences("cloud_sync", Context.MODE_PRIVATE)
+    // Kept separate from cloud_sync.xml so Space Saver metadata never bloats progress-sync writes.
+    private val spaceSaverPrefs = context.getSharedPreferences("cloud_sync_space_saver", Context.MODE_PRIVATE)
 
     init {
+        if (!syncPrefs.getBoolean(KEY_CTEXT_CLEANUP_V1, false)) {
+            val legacySaved = syncPrefs.getString(KEY_LOCAL_SPACE_SAVED, null)
+            if (!legacySaved.isNullOrBlank() && !spaceSaverPrefs.contains(KEY_LOCAL_SPACE_SAVED)) {
+                spaceSaverPrefs.edit().putString(KEY_LOCAL_SPACE_SAVED, legacySaved).apply()
+            }
+            syncPrefs.edit().apply {
+                remove(KEY_LOCAL_SPACE_SAVED)
+                for (k in syncPrefs.all.keys) {
+                    if (k.startsWith(KEY_CLOUD_TEXT_PREFIX)) remove(k)
+                }
+                putBoolean(KEY_CTEXT_CLEANUP_V1, true)
+            }.apply()
+        }
         repository.syncTracker = object : NovelRepository.SyncChangeTracker {
             override fun onBooksFieldsChanged(bookIds: Collection<String>, changedFields: Set<String>) {
                 recordBooksFieldsUpdate(bookIds, changedFields)
@@ -93,8 +108,8 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 clearLocalSpaceSaved(chapterIds)
             }
 
-            override fun onChaptersSpaceSaved(bookId: String, chapters: Collection<ChapterEntity>) {
-                recordLocalSpaceSaved(bookId, chapters)
+            override fun onChaptersSpaceSaved(chapterIds: Collection<String>) {
+                recordLocalSpaceSaved(chapterIds)
             }
 
             override fun onGlossariesUpserted(glossaries: Collection<com.example.data.local.GlossaryEntity>) {
@@ -204,6 +219,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
     private fun clearCloudSyncCache(editor: android.content.SharedPreferences.Editor) {
         editor.remove(KEY_PULLED + "_cloud")
+            .remove(KEY_LOCAL_STAMPS + "_cloud")
             .remove(KEY_TEXT_RUNNING)
             .remove(KEY_TEXT_MSG)
             .remove(KEY_TEXT_ERROR)
@@ -589,44 +605,21 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         }
     }
 
-    /**
-     * Records chapters whose text was cleared locally by Space Saver:
-     * - Marked in [KEY_LOCAL_SPACE_SAVED] so syncText() does not re-download them on this phone
-     *   unless the chapter text is later edited more recently on another device.
-     * - If this book was already synced with a store, preserves their pre-clear (hash/len, downloadedAt)
-     *   signatures in `ctext_<bookId>` so bookJson() stays identical to other phones (0 ping-pong!).
-     */
-    fun recordLocalSpaceSaved(bookId: String, clearedRows: Collection<ChapterEntity>) {
-        if (clearedRows.isEmpty()) return
+    /** Marks chapters cleared locally by Space Saver so syncText() won't re-download them unless edited later. */
+    fun recordLocalSpaceSaved(chapterIds: Collection<String>) {
+        if (chapterIds.isEmpty()) return
         synchronized(prefsLock) {
-            val saved = readMapLocked(KEY_LOCAL_SPACE_SAVED)
+            val saved = readSpaceSavedMapLocked()
             val now = System.currentTimeMillis()
-            val bookWasSynced = syncPrefs.contains("tpush_cloud_$bookId") ||
-                syncPrefs.contains("rtext_cloud_$bookId") ||
-                syncPrefs.contains("tpush_folder_$bookId") ||
-                syncPrefs.contains("rtext_folder_$bookId") ||
-                syncPrefs.contains("${KEY_CLOUD_TEXT_PREFIX}$bookId")
-            val ctextKey = "${KEY_CLOUD_TEXT_PREFIX}$bookId"
-            val ctext = if (bookWasSynced) readMapLocked(ctextKey) else null
-            var savedChanged = false
-            var ctextChanged = false
-            for (r in clearedRows) {
-                if (r.id.isBlank()) continue
-                val prev = saved.optLong(r.id, 0L)
-                saved.put(r.id, maxOf(now, prev + 1L))
-                savedChanged = true
-                if (ctext != null && r.contentLength > 0) {
-                    val sig = if (r.hash.contains('/')) r.hash else "${r.hash}/${r.contentLength}"
-                    if (!sig.endsWith("/0") && putBetterCloudText(ctext, r.id, sig, r.downloadedAt)) {
-                        ctextChanged = true
-                    }
-                }
+            var changed = false
+            for (cid in chapterIds) {
+                if (cid.isBlank()) continue
+                val prev = saved.optLong(cid, 0L)
+                saved.put(cid, maxOf(now, prev + 1L))
+                changed = true
             }
-            if (savedChanged || ctextChanged) {
-                syncPrefs.edit().apply {
-                    if (savedChanged) putString(KEY_LOCAL_SPACE_SAVED, saved.toString())
-                    if (ctextChanged && ctext != null) putString(ctextKey, ctext.toString())
-                }.apply()
+            if (changed) {
+                spaceSaverPrefs.edit().putString(KEY_LOCAL_SPACE_SAVED, saved.toString()).apply()
             }
         }
     }
@@ -635,7 +628,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     fun clearLocalSpaceSaved(chapterIds: Collection<String>) {
         if (chapterIds.isEmpty()) return
         synchronized(prefsLock) {
-            val saved = readMapLocked(KEY_LOCAL_SPACE_SAVED)
+            val saved = readSpaceSavedMapLocked()
             if (saved.length() == 0) return
             var changed = false
             for (cid in chapterIds) {
@@ -645,83 +638,15 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 }
             }
             if (changed) {
-                syncPrefs.edit().putString(KEY_LOCAL_SPACE_SAVED, saved.toString()).apply()
+                spaceSaverPrefs.edit().putString(KEY_LOCAL_SPACE_SAVED, saved.toString()).apply()
             }
         }
     }
 
-    private fun putBetterCloudText(target: JSONObject, cid: String, sig: String, at: Long): Boolean {
-        if (sig.isEmpty() || sig.endsWith("/0")) return false
-        val existing = target.optJSONObject(cid)
-        val curSig = existing?.optString("s").orEmpty()
-        val curAt = existing?.optLong("a", 0L) ?: 0L
-        if (curSig.isEmpty() || at > curAt || (at == curAt && sig > curSig)) {
-            target.put(cid, JSONObject().put("s", sig).put("a", at))
-            return true
-        }
-        return false
-    }
+    private fun readSpaceSavedMapLocked(): JSONObject =
+        runCatching { JSONObject(spaceSaverPrefs.getString(KEY_LOCAL_SPACE_SAVED, "{}")!!) }.getOrDefault(JSONObject())
 
-    private fun mergeCloudText(bookId: String, incoming: Map<String, Pair<String, Long>>) {
-        if (incoming.isEmpty()) return
-        synchronized(prefsLock) {
-            val key = "${KEY_CLOUD_TEXT_PREFIX}$bookId"
-            val map = readMapLocked(key)
-            var changed = false
-            for ((cid, pair) in incoming) {
-                if (putBetterCloudText(map, cid, pair.first, pair.second)) changed = true
-            }
-            if (changed) {
-                syncPrefs.edit().putString(key, map.toString()).apply()
-            }
-        }
-    }
-
-    private fun readCloudTextMap(bookId: String): Map<String, Pair<String, Long>> {
-        val raw = readMap("${KEY_CLOUD_TEXT_PREFIX}$bookId")
-        if (raw.length() == 0) return emptyMap()
-        val out = HashMap<String, Pair<String, Long>>(raw.length())
-        for (cid in raw.keys()) {
-            val obj = raw.optJSONObject(cid) ?: continue
-            val sig = obj.optString("s")
-            if (sig.isNotEmpty() && !sig.endsWith("/0")) {
-                out[cid] = sig to obj.optLong("a", 0L)
-            }
-        }
-        return out
-    }
-
-    /**
-     * Deterministic CRDT join of local downloaded chapter text signatures and cloud-known chapter
-     * text signatures so two devices (e.g. one running Space Saver, or one still downloading text)
-     * converge to the exact same bookJson and bundle stamps with zero upload oscillation.
-     */
-    private fun resolvedTextEntries(bookId: String, rows: List<ChapterEntity>): Map<String, Pair<String, Long>> {
-        val cloud = readCloudTextMap(bookId)
-        val out = LinkedHashMap<String, Pair<String, Long>>(rows.size)
-        for (c in rows) {
-            val hasLocal = !c.hash.endsWith("/0")
-            val cPair = cloud[c.id]
-            val winner: Pair<String, Long>? = when {
-                hasLocal && cPair != null -> {
-                    val lSig = c.hash
-                    val lAt = c.downloadedAt
-                    val (rSig, rAt) = cPair
-                    when {
-                        lAt > rAt -> lSig to lAt
-                        rAt > lAt -> rSig to rAt
-                        lSig >= rSig -> lSig to lAt
-                        else -> rSig to rAt
-                    }
-                }
-                hasLocal -> c.hash to c.downloadedAt
-                cPair != null -> cPair
-                else -> null
-            }
-            if (winner != null) out[c.id] = winner
-        }
-        return out
-    }
+    private fun readSpaceSavedMap(): JSONObject = synchronized(prefsLock) { readSpaceSavedMapLocked() }
 
     private fun readLocalAutoArchivedLocked(): MutableSet<String> =
         syncPrefs.getStringSet(KEY_LOCAL_AUTO_ARCHIVED, emptySet()).orEmpty().toMutableSet()
@@ -849,8 +774,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             runCatching {
                 val dir = openStore()
                 val pulledKey = if (dir.id == "cloud") KEY_PULLED + "_cloud" else KEY_PULLED
+                val localStampsKey = if (dir.id == "cloud") KEY_LOCAL_STAMPS + "_cloud" else KEY_LOCAL_STAMPS
                 // One-time (text copy v2 / rules sync v1): re-read every novel file once so both
-                // phones learn text bundles, glossaries, pronunciation rules, and TTS presets.
+                // phones learn glossaries, pronunciation rules, and TTS presets.
                 if (!syncPrefs.getBoolean(KEY_TEXT_V2, false) || !syncPrefs.getBoolean(KEY_RULES_V1, false)) {
                     syncPrefs.edit()
                         .remove(KEY_PULLED)
@@ -871,6 +797,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 val manifest = dir.read(MANIFEST) ?: JSONObject()
                 val remoteStamps = manifest.optJSONObject("books") ?: JSONObject()
                 val pulled = stamps(pulledKey)
+                val lastLocalStamps = stamps(localStampsKey)
                 val changed = JSONArray()
                 val changedStamps = HashMap<String, String>()
                 for (id in remoteStamps.keys()) {
@@ -884,6 +811,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     changed.put(book)
                     changedStamps[id] = stamp
                 }
+                val needsPush = HashSet<String>()
                 total += merge(
                     JSONObject().put("books", changed)
                         .put("bookmarks", manifest.optJSONArray("bookmarks") ?: JSONArray())
@@ -904,25 +832,31 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                         .put("textRules", manifest.optJSONArray("textRules") ?: JSONArray())
                         .put("audioQueue", manifest.optJSONArray("audioQueue") ?: JSONArray())
                         .put("audioQueueAdded", manifest.optJSONObject("audioQueueAdded") ?: JSONObject())
-                        .put("audioQueueDeleted", manifest.optJSONObject("audioQueueDeleted") ?: JSONObject())
+                        .put("audioQueueDeleted", manifest.optJSONObject("audioQueueDeleted") ?: JSONObject()),
+                    needsPush
                 )
-                // Chapter text is copied afterwards by [syncText] (in the background, resumable);
-                // here we only note which bundles the other device has.
                 for (i in 0 until changed.length()) {
-                    val rb = changed.getJSONObject(i)
-                    val id = rb.getString("id")
-                    rb.optJSONObject("text")?.let { saveTextRecord("rtext", dir.id, id, it) }
+                    val id = changed.getJSONObject(i).getString("id")
                     pulled.put(id, changedStamps.getValue(id))
                 }
 
-                // Push: rewrite only the novels that differ from the folder's copy.
+                // Push: write a novel ONLY if it is missing remotely, this device's own state changed
+                // since the previous sync, OR merge() saw strictly newer local data than what is on
+                // the server (heals concurrent-sync clobbers without ping-ponging legacy ties).
                 val newStamps = JSONObject()
                 for (b in repository.getAllBooks()) {
                     val json = bookJson(b).toString()
-                    val stamp = com.example.util.ContentHash.of(json)
-                    newStamps.put(b.id, stamp)
-                    if (remoteStamps.optString(b.id) != stamp) dir.write(bookFileName(b.id), json)
-                    pulled.put(b.id, stamp)
+                    val localStamp = com.example.util.ContentHash.of(json)
+                    val remoteStamp = remoteStamps.optString(b.id)
+                    val prevLocalStamp = lastLocalStamps.optString(b.id)
+                    if (remoteStamp.isEmpty() || (localStamp != remoteStamp && (localStamp != prevLocalStamp || b.id in needsPush))) {
+                        dir.write(bookFileName(b.id), json)
+                        newStamps.put(b.id, localStamp)
+                        pulled.put(b.id, localStamp)
+                    } else {
+                        newStamps.put(b.id, remoteStamp)
+                    }
+                    lastLocalStamps.put(b.id, localStamp)
                 }
                 // The manifest is only rewritten when something in it changed (keeps the cloud
                 // service well inside its free daily writes).
@@ -953,6 +887,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 }
                 syncPrefs.edit()
                     .putString(pulledKey, pulled.toString())
+                    .putString(localStampsKey, lastLocalStamps.toString())
                     .putLong(KEY_LAST, System.currentTimeMillis()).remove(KEY_ERROR).apply()
                 runCatching { com.example.background.TextSyncWorker.runNow(context) }
                 total
@@ -1023,19 +958,16 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         val rows = repository.getChapterSyncRows(b.id) // no text: fast even for big novels
         val localAutoArchived = localAutoArchivedSet()
         val titleAtMap = readMap(KEY_CHAPTER_TITLE_AT)
-        val resolvedText = resolvedTextEntries(b.id, rows)
         val chapters = JSONArray()
         for (c in rows) {
-            val chObj = JSONObject()
-                .put("id", c.id).put("chapterId", c.chapterId).put("n", c.chapterNumber)
-                .put("title", c.title).put("titleAt", titleAtMap.optLong(c.id, 0L))
-                .put("url", c.url)
-                .put("read", c.isRead).put("readAt", c.readAt ?: 0L)
-                .put("hidden", c.isArchived && c.id !in localAutoArchived)
-            resolvedText[c.id]?.let { (sig, at) ->
-                chObj.put("textSig", sig).put("textAt", at)
-            }
-            chapters.put(chObj)
+            chapters.put(
+                JSONObject()
+                    .put("id", c.id).put("chapterId", c.chapterId).put("n", c.chapterNumber)
+                    .put("title", c.title).put("titleAt", titleAtMap.optLong(c.id, 0L))
+                    .put("url", c.url)
+                    .put("read", c.isRead).put("readAt", c.readAt ?: 0L)
+                    .put("hidden", c.isArchived && c.id !in localAutoArchived)
+            )
         }
         val glossaryArr = JSONArray()
         val glossUpdated = glossaryUpdated()
@@ -1066,7 +998,6 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 }
             }
         }
-        val textSummary = textInfoPairs(resolvedText.entries.map { it.key to it.value.first })
         return JSONObject()
             .put("id", b.id).put("url", b.url).put("title", b.title).put("author", b.author)
             .put("synopsis", b.synopsis).put("coverUrl", b.coverUrl ?: "").put("category", b.category)
@@ -1080,7 +1011,6 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             .put("glossary", glossaryArr)
             .put("pronunciation", pronunciationJson(b.id))
             .put("tts", ttsObj)
-            .put("text", textSummary)
     }
 
     private fun pronunciationJson(bookId: String?): JSONArray {
@@ -1114,53 +1044,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         return arr
     }
 
-    // ---------------- chapter text ----------------
-    // A novel's downloaded chapters are spread over a few bundles (about 50 chapters each, by
-    // chapter id), each with a fingerprint; only bundles whose fingerprint changed are sent.
-
-    private fun bucketCount(chapters: Int): Int {
-        var n = 1
-        while (n * TEXT_PER_BUCKET < chapters && n < 64) n *= 2
-        return n
-    }
-
-    private fun bucketOf(id: String, n: Int) = (id.hashCode() and 0x7fffffff) % n
-
-    private fun bucketStamp(rows: List<Pair<String, String>>): String =
-        if (rows.isEmpty()) "" else com.example.util.ContentHash.of(rows.sortedBy { it.first }.joinToString("\n") { "${it.first}:${it.second}" })
-
-    /** {"n": bundles, "s": [fingerprint per bundle]} from chapter (id -> "hash/length") pairs. */
-    private fun textInfoPairs(entries: List<Pair<String, String>>): JSONObject {
-        val withText = entries.filter { it.second.isNotEmpty() && !it.second.endsWith("/0") }
-        val n = bucketCount(withText.size)
-        val groups = withText.groupBy { bucketOf(it.first, n) }
-        val s = JSONArray()
-        for (i in 0 until n) s.put(bucketStamp(groups[i].orEmpty()))
-        return JSONObject().put("n", n).put("s", s)
-    }
-
-    private fun textFileName(bookId: String, n: Int, i: Int) =
-        "text_" + com.example.util.ContentHash.of(bookId).take(16) + "_${n}_$i.json"
-
-    // Per novel and store: "rtext" = bundles the other device announced, "tpull" = bundles
-    // copied in from it, "tpush" = bundles this device uploaded. Each is {"n": .., "s": [..]}
-    // and is saved after every single bundle, so an interrupted copy picks up where it stopped.
-    private fun textRecord(kind: String, storeId: String, bookId: String): JSONObject =
-        runCatching { JSONObject(syncPrefs.getString("${kind}_${storeId}_$bookId", "{}")!!) }.getOrDefault(JSONObject())
-
-    private fun saveTextRecord(kind: String, storeId: String, bookId: String, rec: JSONObject) =
-        syncPrefs.edit().putString("${kind}_${storeId}_$bookId", rec.toString()).apply()
-
-    /** [rec] with bundle [i] set to [stamp], starting a fresh record when the layout ([n]) differs. */
-    private fun withBundle(rec: JSONObject, n: Int, i: Int, stamp: String): JSONObject {
-        val out = if (rec.optInt("n") == n) JSONObject(rec.toString())
-        else JSONObject().put("n", n).put("s", JSONArray().apply { repeat(n) { put("") } })
-        out.getJSONArray("s").put(i, stamp)
-        return out
-    }
-
-    private fun stampAt(rec: JSONObject, n: Int, i: Int): String =
-        if (rec.optInt("n") == n) rec.optJSONArray("s")?.optString(i).orEmpty() else ""
+    // ---------------- chapter text (delegated to ChapterTextSync) ----------------
 
     data class TextStatus(val running: Boolean, val message: String, val error: String?)
 
@@ -1177,8 +1061,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     @Volatile private var cancelTextSync = false
 
     /**
-     * Copies chapter text both ways, one bundle at a time: downloads the other device's bundles
-     * this device hasn't applied, then uploads this device's bundles the other hasn't got.
+     * Copies chapter text both ways via [ChapterTextSync], one bundle at a time.
      * Safe to stop at any point; the next run continues. Returns chapters filled in here.
      */
     suspend fun syncText(): Result<Int> = withContext(Dispatchers.IO) {
@@ -1187,141 +1070,21 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             if (!isEnabled || cancelTextSync) return@withLock Result.success(0)
             runCatching {
                 val dir = openStore()
-                val books = repository.getAllBooks()
-                var filled = 0
-                var uploaded = 0
-                val spaceSavedMap = readMap(KEY_LOCAL_SPACE_SAVED)
-                books.forEachIndexed { bi, b ->
-                    if (cancelTextSync || !isEnabled) return@runCatching filled
-                    setTextStatus(true, "Copying chapters: novel ${bi + 1} of ${books.size} (${b.title.take(40)})")
-
-                    // Download what the other device has.
-                    val remote = textRecord("rtext", dir.id, b.id)
-                    val rn = remote.optInt("n")
-                    val rs = remote.optJSONArray("s")
-                    var pulledRec = textRecord("tpull", dir.id, b.id)
-                    if (rn > 0 && rs != null) for (i in 0 until rn) {
-                        if (cancelTextSync || !isEnabled) return@runCatching filled
-                        val want = rs.optString(i)
-                        if (want.isEmpty() || stampAt(pulledRec, rn, i) == want) continue
-                        val bundle = dir.read(textFileName(b.id, rn, i)) ?: continue // not uploaded yet
-                        val items = bundle.optJSONArray("chapters") ?: continue
-                        val list = (0 until items.length()).map { items.getJSONObject(it) }
-                        val bundleActualStamp = bucketStamp(list.map { it.getString("id") to it.getString("h") })
-                        val exactMatch = bundleActualStamp == want
-                        val seenCloudText = HashMap<String, Pair<String, Long>>()
-                        for (o in list) {
-                            val cid = o.getString("id")
-                            val hSig = o.optString("h")
-                            val at = o.optLong("at")
-                            if (hSig.isNotEmpty() && !hSig.endsWith("/0")) {
-                                seenCloudText[cid] = hSig to at
-                            }
-                            val local = repository.getChapter(cid) ?: continue
-                            if (local.isDeleted) continue
-                            val content = o.getString("c")
-                            val remoteHash = o.optString("hash")
-                            val exactLen = content.codePointCount(0, content.length)
-                            val savedAt = spaceSavedMap.optLong(local.id, 0L)
-                            // Respect local Space Saver unless the chapter was edited more recently (at > savedAt).
-                            if (local.content.isBlank() && savedAt > 0L && at <= savedAt) continue
-                            if ((exactMatch && local.content.isBlank()) || (at > local.downloadedAt && local.content != content)) {
-                                withContext(NovelRepository.SuppressSyncTracking) {
-                                    repository.setChapterText(local.id, content, remoteHash, at)
-                                }
-                                if (savedAt > 0L) clearLocalSpaceSaved(listOf(local.id))
-                                filled++
-                            } else if (exactMatch && local.content == content && (local.contentLength != exactLen || (remoteHash.isNotEmpty() && local.hash != remoteHash))) {
-                                withContext(NovelRepository.SuppressSyncTracking) {
-                                    repository.setChapterText(local.id, content, remoteHash.ifEmpty { local.hash }, maxOf(local.downloadedAt, at))
-                                }
-                            }
-                        }
-                        if (seenCloudText.isNotEmpty()) mergeCloudText(b.id, seenCloudText)
-                        if (exactMatch) {
-                            pulledRec = withBundle(pulledRec, rn, i, want)
-                            saveTextRecord("tpull", dir.id, b.id, pulledRec)
-                        }
-                    }
-
-                    // Upload what the other device hasn't got (merging with existing cloud bundle if Space Saver cleared some chapters locally).
-                    val allRows = repository.getChapterSyncRows(b.id)
-                    val localById = allRows.associateBy { it.id }
-                    val resolved = resolvedTextEntries(b.id, allRows)
-                    val resolvedPairs = resolved.entries.map { it.key to it.value.first }
-                    val targetInfo = textInfoPairs(resolvedPairs)
-                    val n = targetInfo.getInt("n")
-                    val ls = targetInfo.getJSONArray("s")
-                    var pushedRec = textRecord("tpush", dir.id, b.id)
-                    val groups = resolvedPairs.groupBy { bucketOf(it.first, n) }
-                    for (i in 0 until n) {
-                        if (cancelTextSync || !isEnabled) return@runCatching filled
-                        val have = ls.getString(i)
-                        if (have.isEmpty() || stampAt(pushedRec, n, i) == have) continue
-                        // We already verified and pulled this exact bundle from the cloud: no need to re-upload it.
-                        if (stampAt(pulledRec, n, i) == have) {
-                            pushedRec = withBundle(pushedRec, n, i, have); saveTextRecord("tpush", dir.id, b.id, pushedRec); continue
-                        }
-                        val bucketEntries = groups[i].orEmpty()
-                        var hasLocalWinning = false
-                        var needsExistingRemote = false
-                        for ((cid, winSig) in bucketEntries) {
-                            val lr = localById[cid]
-                            if (lr != null && !lr.hash.endsWith("/0") && lr.hash == winSig) {
-                                hasLocalWinning = true
-                            } else {
-                                needsExistingRemote = true
-                            }
-                        }
-                        if (!hasLocalWinning) continue
-
-                        // Check existing remote bundle when merging Space-Saver-cleared chapters or simultaneous bucket edits.
-                        val existingRemoteItems = HashMap<String, JSONObject>()
-                        var existingRemoteStamp = ""
-                        if (needsExistingRemote || stampAt(remote, n, i) == have) {
-                            dir.read(textFileName(b.id, n, i))?.optJSONArray("chapters")?.let { arr ->
-                                val remPairs = ArrayList<Pair<String, String>>(arr.length())
-                                for (k in 0 until arr.length()) {
-                                    val obj = arr.getJSONObject(k)
-                                    existingRemoteItems[obj.getString("id")] = obj
-                                    remPairs += obj.getString("id") to obj.optString("h")
-                                }
-                                existingRemoteStamp = bucketStamp(remPairs)
-                            }
-                        }
-                        if (existingRemoteStamp == have) {
-                            pushedRec = withBundle(pushedRec, n, i, have); saveTextRecord("tpush", dir.id, b.id, pushedRec); continue
-                        }
-
-                        val out = JSONArray()
-                        val builtPairs = ArrayList<Pair<String, String>>(bucketEntries.size)
-                        for ((cid, winSig) in bucketEntries) {
-                            val lr = localById[cid]
-                            val remObj = existingRemoteItems[cid]
-                            if (lr != null && !lr.hash.endsWith("/0") && lr.hash == winSig) {
-                                val full = repository.getChapter(cid) ?: continue
-                                out.put(JSONObject().put("id", full.id).put("c", full.content).put("hash", full.hash).put("h", lr.hash).put("at", full.downloadedAt))
-                                builtPairs += cid to lr.hash
-                            } else if (remObj != null) {
-                                out.put(remObj)
-                                builtPairs += cid to remObj.optString("h")
-                            } else if (lr != null && !lr.hash.endsWith("/0")) {
-                                val full = repository.getChapter(cid) ?: continue
-                                out.put(JSONObject().put("id", full.id).put("c", full.content).put("hash", full.hash).put("h", lr.hash).put("at", full.downloadedAt))
-                                builtPairs += cid to lr.hash
-                            }
-                        }
-                        val actualStamp = bucketStamp(builtPairs)
-                        if (actualStamp.isEmpty() || actualStamp == existingRemoteStamp || stampAt(pushedRec, n, i) == actualStamp) {
-                            continue
-                        }
-                        if (cancelTextSync || !isEnabled) return@runCatching filled
-                        dir.write(textFileName(b.id, n, i), JSONObject().put("chapters", out).toString())
-                        uploaded++
-                        pushedRec = withBundle(pushedRec, n, i, actualStamp)
-                        saveTextRecord("tpush", dir.id, b.id, pushedRec)
-                    }
+                val textStore = object : ChapterTextSync.TextStore {
+                    override val id: String = dir.id
+                    override fun read(name: String): JSONObject? = dir.read(name)
+                    override fun write(name: String, text: String) = dir.write(name, text)
                 }
+                val spaceSavedMap = readSpaceSavedMap()
+                val engine = ChapterTextSync(
+                    repository = repository,
+                    syncPrefs = syncPrefs,
+                    spaceSavedTimestamp = { cid -> spaceSavedMap.optLong(cid, 0L) },
+                    clearSpaceSaved = { ids -> clearLocalSpaceSaved(ids) },
+                    setStatus = { running, msg -> setTextStatus(running, msg) },
+                    isCancelled = { cancelTextSync || !isEnabled }
+                )
+                val filled = engine.syncAll(textStore, repository.getAllBooks())
                 setTextStatus(false, "All chapters copied" + if (filled > 0) " (received $filled)" else "")
                 syncPrefs.edit().remove(KEY_TEXT_ERROR).putLong(KEY_TEXT_LAST, System.currentTimeMillis()).apply()
                 filled
@@ -1376,7 +1139,10 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
     // ---------------- merge ----------------
 
-    internal suspend fun merge(remote: JSONObject): Summary = withContext(NovelRepository.SuppressSyncTracking) {
+    internal suspend fun merge(
+        remote: JSONObject,
+        needsPush: MutableSet<String> = mutableSetOf()
+    ): Summary = withContext(NovelRepository.SuppressSyncTracking) {
         var added = 0
         var positions = 0
         var marked = 0
@@ -1427,6 +1193,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             if (remAt > 0L && remAt >= maxOf(remoteProgressAt, resAt)) continue
 
             var local = repository.getBook(id)
+            var localNewer = false
             val remoteChapters = rb.optJSONArray("chapters") ?: JSONArray()
             val remoteFieldAtObj = rb.optJSONObject("fieldAt")
             val remoteLegacyMetaAt = rb.optLong("metaAt", 0L)
@@ -1464,30 +1231,39 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 var newCategory = local.category
 
                 val rTitleAt = remoteTsFor("title")
-                if (rTitleAt > bookFieldAt(id, "title")) {
+                val lTitleAt = bookFieldAt(id, "title")
+                if (rTitleAt > lTitleAt) {
                     newTitle = rb.optString("title").ifBlank { local.title }
                     winningFields.put(bookFieldKey(id, "title"), rTitleAt)
-                }
+                } else if (lTitleAt > rTitleAt) localNewer = true
+
                 val rAuthorAt = remoteTsFor("author")
-                if (rAuthorAt > bookFieldAt(id, "author")) {
+                val lAuthorAt = bookFieldAt(id, "author")
+                if (rAuthorAt > lAuthorAt) {
                     newAuthor = rb.optString("author").ifBlank { local.author }
                     winningFields.put(bookFieldKey(id, "author"), rAuthorAt)
-                }
+                } else if (lAuthorAt > rAuthorAt) localNewer = true
+
                 val rSynopsisAt = remoteTsFor("synopsis")
-                if (rSynopsisAt > bookFieldAt(id, "synopsis")) {
+                val lSynopsisAt = bookFieldAt(id, "synopsis")
+                if (rSynopsisAt > lSynopsisAt) {
                     newSynopsis = rb.optString("synopsis").ifBlank { local.synopsis }
                     winningFields.put(bookFieldKey(id, "synopsis"), rSynopsisAt)
-                }
+                } else if (lSynopsisAt > rSynopsisAt) localNewer = true
+
                 val rCoverAt = remoteTsFor("coverUrl")
-                if (rCoverAt > bookFieldAt(id, "coverUrl")) {
+                val lCoverAt = bookFieldAt(id, "coverUrl")
+                if (rCoverAt > lCoverAt) {
                     newCoverUrl = rb.optString("coverUrl").ifBlank { null } ?: local.coverUrl
                     winningFields.put(bookFieldKey(id, "coverUrl"), rCoverAt)
-                }
+                } else if (lCoverAt > rCoverAt) localNewer = true
+
                 val rCategoryAt = remoteTsFor("category")
-                if (rCategoryAt > bookFieldAt(id, "category")) {
+                val lCategoryAt = bookFieldAt(id, "category")
+                if (rCategoryAt > lCategoryAt) {
                     newCategory = rb.optString("category").ifBlank { local.category }
                     winningFields.put(bookFieldKey(id, "category"), rCategoryAt)
-                }
+                } else if (lCategoryAt > rCategoryAt) localNewer = true
 
                 if (newTitle != local.title || newAuthor != local.author ||
                     newSynopsis != local.synopsis || newCoverUrl != local.coverUrl ||
@@ -1505,7 +1281,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 if (winningFields.length() > 0) mergeMapAtomic(KEY_BOOK_FIELD_AT, winningFields)
             }
 
-            // Chapters: add missing (non-deleted) chapters, reconcile read/unread, manual hide/unhide, titles, text metadata, and deletions.
+            // Chapters: add missing (non-deleted) chapters, reconcile read/unread, manual hide/unhide, titles, order, and deletions.
             val localChapters = repository.getAllChaptersIncludingHidden(id).associateBy { it.id }
             val liveUnread = readMap(KEY_UNREAD_MARKS)
             val liveReadMarks = readMap(KEY_READ_MARKS)
@@ -1514,6 +1290,10 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             val liveDelCh = readMap(KEY_DELETED_CHAPTERS)
             val liveResCh = readMap(KEY_RESTORED_CHAPTERS)
             val liveTitleAt = readMap(KEY_CHAPTER_TITLE_AT)
+            val rOrderAt = remoteTsFor("chapterOrder")
+            val lOrderAt = bookFieldAt(id, "chapterOrder")
+            val applyRemoteOrder = rOrderAt > lOrderAt
+            if (lOrderAt > rOrderAt) localNewer = true
             val newOnes = ArrayList<ChapterEntity>()
             val toMarkUnread = ArrayList<String>()
             val toHide = ArrayList<String>()
@@ -1521,8 +1301,12 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             val toSoftDelete = ArrayList<String>()
             val toRestoreCh = ArrayList<String>()
             val toRename = ArrayList<Pair<String, String>>()
+            val toRenumber = ArrayList<Pair<String, Int>>()
             val winningTitleAt = JSONObject()
-            val incomingCloudText = HashMap<String, Pair<String, Long>>()
+            val remoteChapterIds = HashSet<String>()
+            val remoteUsedNums = HashSet<Int>()
+            val localUsedNums = localChapters.values.filter { !it.isDeleted }.map { it.chapterNumber }.toMutableSet()
+            var orderConflictResolved = false
 
             for (j in 0 until remoteChapters.length()) {
                 val rc = remoteChapters.getJSONObject(j)
@@ -1538,10 +1322,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 if (lc != null && lc.isDeleted && chResAt > chDelAt) {
                     toRestoreCh += cid
                 }
-                val rTextSig = rc.optString("textSig")
-                if (rTextSig.isNotEmpty() && !rTextSig.endsWith("/0")) {
-                    incomingCloudText[cid] = rTextSig to rc.optLong("textAt", 0L)
-                }
+                val remoteNum = rc.optInt("n")
+                remoteChapterIds += cid
+                if (remoteNum > 0) remoteUsedNums += remoteNum
                 val remoteTitle = rc.optString("title")
                 val remoteTitleAt = rc.optLong("titleAt", 0L)
                 val remoteRead = rc.optBoolean("read")
@@ -1560,10 +1343,16 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                         visibleAt > hiddenAt -> false
                         else -> remoteHidden
                     }
+                    val assignedNum = if (!applyRemoteOrder && remoteNum > 0 && remoteNum in localUsedNums) {
+                        orderConflictResolved = true
+                        ((localUsedNums.maxOrNull() ?: 0) + 1).also { localUsedNums += it }
+                    } else {
+                        remoteNum.also { if (it > 0) localUsedNums += it }
+                    }
                     newOnes += ChapterEntity(
                         id = cid, bookId = id, chapterId = rc.optString("chapterId"),
-                        chapterNumber = rc.optInt("n"), title = remoteTitle, url = rc.optString("url"),
-                        content = "", hash = "", isRead = finalRead,
+                        chapterNumber = assignedNum, title = remoteTitle, url = rc.optString("url"),
+                        content = "", hash = "", downloadedAt = 0L, isRead = finalRead,
                         readAt = if (finalRead) effectiveReadAt.takeIf { it > 0 } else null,
                         isArchived = finalArchived
                     )
@@ -1580,17 +1369,25 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     } else if (remoteRead && !lc.isRead && (unreadAt == 0L || maxOf(remoteReadAt, readMarkAt) > unreadAt)) {
                         repository.updateChapterReadStatus(cid, true, remoteReadAt.takeIf { it > 0 } ?: System.currentTimeMillis())
                         marked++
+                    } else if (lc.isRead && !remoteRead && latestReadAt > unreadAt) {
+                        localNewer = true
                     }
 
-                    // Reconcile chapter title by LWW timestamp (deterministic tie-break prevents ping-pong).
+                    // Reconcile chapter title by timestamp: preserve pre-117 un-timestamped (0L == 0L)
+                    // custom renames while deterministically converging same-ms Build 118+ edits.
                     val localTitleAt = liveTitleAt.optLong(cid, 0L)
-                    if (remoteTitle.isNotBlank() && remoteTitle != lc.title && (
-                            remoteTitleAt > localTitleAt ||
-                                (remoteTitleAt == localTitleAt && remoteTitle > lc.title)
-                            )
-                    ) {
+                    val remoteTitleWins = remoteTitleAt > localTitleAt ||
+                        (remoteTitleAt > 0L && remoteTitleAt == localTitleAt && remoteTitle > lc.title)
+                    if (remoteTitle.isNotBlank() && remoteTitle != lc.title && remoteTitleWins) {
                         toRename += cid to remoteTitle
-                        if (remoteTitleAt > localTitleAt) winningTitleAt.put(cid, remoteTitleAt)
+                        winningTitleAt.put(cid, remoteTitleAt)
+                    } else if (localTitleAt > remoteTitleAt && lc.title != remoteTitle) {
+                        localNewer = true
+                    }
+
+                    // Reconcile chapter order when another phone moved chapters or inserted in the middle.
+                    if (applyRemoteOrder && remoteNum > 0 && remoteNum != lc.chapterNumber) {
+                        toRenumber += cid to remoteNum
                     }
 
                     // Reconcile ONLY explicit manual hide / unhide timestamps on existing chapters
@@ -1598,6 +1395,33 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     if (hiddenAt > visibleAt && !lc.isArchived) toHide += cid
                     else if (visibleAt > hiddenAt && lc.isArchived) toUnhide += cid
                 }
+            }
+            if (localChapters.values.any { lc ->
+                    !lc.isDeleted && lc.id !in remoteChapterIds && run {
+                        val d = liveDelCh.optLong(lc.id, 0L)
+                        !(d > 0L && d >= liveResCh.optLong(lc.id, 0L))
+                    }
+                }
+            ) {
+                localNewer = true
+            }
+            if (applyRemoteOrder) {
+                var nextFree = (remoteUsedNums.maxOrNull() ?: 0) + 1
+                for (lc in localChapters.values.sortedBy { it.chapterNumber }) {
+                    if (!lc.isDeleted && lc.id !in remoteChapterIds && lc.chapterNumber in remoteUsedNums) {
+                        toRenumber += lc.id to nextFree
+                        remoteUsedNums += nextFree
+                        nextFree++
+                    }
+                }
+                for ((cid, newNum) in toRenumber) {
+                    repository.updateChapterNumber(cid, newNum)
+                }
+                mergeMapAtomic(KEY_BOOK_FIELD_AT, JSONObject().put(bookFieldKey(id, "chapterOrder"), rOrderAt))
+            } else if (orderConflictResolved) {
+                val resolvedTs = maxOf(lOrderAt, rOrderAt, System.currentTimeMillis()) + 1L
+                mergeMapAtomic(KEY_BOOK_FIELD_AT, JSONObject().put(bookFieldKey(id, "chapterOrder"), resolvedTs))
+                localNewer = true
             }
             if (newOnes.isNotEmpty()) {
                 repository.insertChapters(newOnes)
@@ -1612,7 +1436,6 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 repository.updateChapterTitle(cid, newTitle)
             }
             if (winningTitleAt.length() > 0) mergeMapAtomic(KEY_CHAPTER_TITLE_AT, winningTitleAt)
-            if (incomingCloudText.isNotEmpty()) mergeCloudText(id, incomingCloudText)
 
             // Reading position: whichever device read most recently wins.
             val remoteAt = rb.optLong("progressAt")
@@ -1620,7 +1443,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             val remotePara = rb.optInt("para")
             val prevChapterId = progressPrefs.getString("progress_chapter_$id", null) ?: local.lastReadChapterId
             val prevPara = prevChapterId?.let { progressPrefs.getInt("progress_para_${id}_$it", 0) } ?: 0
-            val remoteIsNewer = remoteAt > progressAt(id)
+            val localProgressAt = progressAt(id)
+            val remoteIsNewer = remoteAt > localProgressAt
+            if (localProgressAt > remoteAt) localNewer = true
             if (remoteIsNewer && chapterId.isNotBlank()) {
                 val fresh = repository.getBook(id) ?: local
                 val syncedChapterNum = repository.getChapter(chapterId)?.chapterNumber
@@ -1664,19 +1489,21 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 val existingByOrig = repository.getGlossary(id)
                     .associateBy { it.originalText.trim().lowercase() }
                     .toMutableMap()
+                val remoteGlossKeys = HashSet<String>()
                 val updatedTimestamps = JSONObject()
                 for (gIdx in 0 until arr.length()) {
                     val go = arr.optJSONObject(gIdx) ?: continue
                     val orig = go.optString("o").trim()
                     val repl = go.optString("r").trim()
                     if (orig.isEmpty()) continue
+                    val lower = orig.lowercase()
+                    remoteGlossKeys += lower
                     val gKey = glossaryKey(id, orig)
                     val remoteGlossAt = go.optLong("at", 0L)
                     // Check LIVE timestamps right before applying so concurrent deletes are never resurrected.
                     val liveDelAt = glossaryDeletedAt(id, orig)
                     val liveUpdAt = glossaryUpdatedAt(id, orig)
                     if (liveDelAt > 0L && liveDelAt >= remoteGlossAt) continue
-                    val lower = orig.lowercase()
                     val cur = existingByOrig[lower]
                     if (cur == null) {
                         val entity = com.example.data.local.GlossaryEntity(
@@ -1692,7 +1519,19 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                         repository.insertGlossary(updated)
                         existingByOrig[lower] = updated
                         updatedTimestamps.put(gKey, remoteGlossAt)
+                    } else if (cur.replacementText != repl && liveUpdAt > remoteGlossAt) {
+                        localNewer = true
                     }
+                }
+                if (existingByOrig.values.any { g ->
+                        val lower = g.originalText.trim().lowercase()
+                        lower !in remoteGlossKeys && run {
+                            val d = glossaryDeletedAt(id, g.originalText)
+                            !(d > 0L && d >= glossaryUpdatedAt(id, g.originalText))
+                        }
+                    }
+                ) {
+                    localNewer = true
                 }
                 if (updatedTimestamps.length() > 0) {
                     mergeMapAtomic(KEY_GLOSSARY_UPDATED, updatedTimestamps)
@@ -1722,6 +1561,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 }
                 if (changedTts) ed.apply()
             }
+            if (localNewer) needsPush += id
         }
 
         // 3. Final LIVE sweep across ALL local books (picks up BOTH remote deletes/unreads/hides AND
@@ -1950,15 +1790,16 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     companion object {
         const val LEGACY_FILE_NAME = "NovelHoarder-sync.json"
         const val SUBFOLDER = "Inkvault-sync"
-        private const val TEXT_PER_BUCKET = 50
         private const val KEY_TEXT_RUNNING = "text_running"
         private const val KEY_TEXT_MSG = "text_message"
         private const val KEY_TEXT_ERROR = "text_error"
         private const val KEY_TEXT_LAST = "text_last"
         private const val KEY_TEXT_V2 = "text_v2_reset"
         private const val KEY_RULES_V1 = "rules_sync_v1_reset"
+        private const val KEY_CTEXT_CLEANUP_V1 = "ctext_cleanup_v1"
         private const val MANIFEST = "manifest.json"
         private const val KEY_PULLED = "pulled_stamps"
+        private const val KEY_LOCAL_STAMPS = "local_book_stamps"
         private const val KEY_LEGACY_DONE = "legacy_imported"
         private const val KEY_CLOUD = "cloud_crypto"
         private const val KEY_SERVICE_URL = "service_url"
@@ -1966,7 +1807,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         /** The Inkvault sync service (sync-server/ in the repo), on the owner's Cloudflare account. */
         const val DEFAULT_SERVICE_URL = "https://inkvault-sync.ahmeddahirgutale.workers.dev"
 
-        val BOOK_META_FIELDS = listOf("title", "author", "synopsis", "coverUrl", "category")
+        val BOOK_META_FIELDS = listOf("title", "author", "synopsis", "coverUrl", "category", "chapterOrder")
 
         /** Book ids can hold any character, so files are named by a fingerprint of the id. */
         fun bookFileName(id: String) = "book_" + com.example.util.ContentHash.of(id) + ".json"

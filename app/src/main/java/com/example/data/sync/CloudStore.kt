@@ -8,6 +8,19 @@ import java.net.URL
 class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
 
     class WrongPasswordException : Exception("This sync password is already used with different data")
+    class SpaceLockedException(val spaceId: String) : Exception(
+        "This sync server is locked to a different Sync Space ID (your password's ID is $spaceId). " +
+            "Use your existing sync password, or re-deploy the sync server with ALLOWED_SPACES including $spaceId."
+    )
+
+    private fun forbiddenException(c: HttpURLConnection): Exception {
+        val body = runCatching { c.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty().trim()
+        return if (body.equals("forbidden", ignoreCase = true) || body.contains("not allowed", ignoreCase = true)) {
+            SpaceLockedException(crypto.space)
+        } else {
+            WrongPasswordException()
+        }
+    }
 
     private fun open(name: String, method: String): HttpURLConnection =
         (URL("${baseUrl.trimEnd('/')}/v1/${crypto.space}/$name").openConnection() as HttpURLConnection).apply {
@@ -24,7 +37,7 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
             return when (c.responseCode) {
                 200 -> crypto.decrypt(c.inputStream.bufferedReader().use { it.readText() })
                 404 -> null
-                403 -> throw WrongPasswordException()
+                403 -> throw forbiddenException(c)
                 else -> throw java.io.IOException("Sync service answered ${c.responseCode}")
             }
         } finally { c.disconnect() }
@@ -38,7 +51,7 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
             c.outputStream.use { it.write(crypto.encrypt(text).toByteArray(Charsets.UTF_8)) }
             when (c.responseCode) {
                 in 200..299 -> {}
-                403 -> throw WrongPasswordException()
+                403 -> throw forbiddenException(c)
                 413 -> {
                     val detail = runCatching { c.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
                     throw java.io.IOException(detail.ifBlank { "Cloud storage limit reached (413)" })
@@ -72,7 +85,7 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
                         totalDeleted += json.optInt("deleted", 0)
                         if (json.optBoolean("complete", true)) return
                     }
-                    403 -> throw WrongPasswordException()
+                    403 -> throw forbiddenException(c)
                     404, 405 -> throw java.io.IOException("Sync server does not support cloud deletion yet — update and deploy sync-server first")
                     429 -> throw java.io.IOException(
                         if (totalDeleted > 0) "Deleted $totalDeleted files so far; server rate or daily limit reached — tap Delete cloud data again later to finish."

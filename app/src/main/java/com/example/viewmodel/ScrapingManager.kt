@@ -1488,8 +1488,11 @@ class ScrapingManager(
 
                 // Trashed chapters move out of the way so numbers never repeat.
                 val top = (plan.numbers.values + plan.added.map { it.second }).maxOrNull() ?: 0
-                all.filter { it.isDeleted }.forEachIndexed { i, c -> repository.updateChapterNumber(c.id, top + 1 + i) }
-                plan.numbers.forEach { (id, n) -> repository.updateChapterNumber(id, n) }
+                val renumberBatch = buildList {
+                    all.filter { it.isDeleted }.forEachIndexed { i, c -> add(c.id to (top + 1 + i)) }
+                    plan.numbers.forEach { (id, n) -> add(id to n) }
+                }
+                repository.updateChapterNumbers(bookId, renumberBatch)
                 plan.titles.forEach { (id, t) -> repository.updateChapterTitle(id, t) }
                 val added = plan.added.map { (t, n) ->
                     val chapId = scraper.parseChapterId(t.url) ?: "ch_$n"
