@@ -72,11 +72,29 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
     }
 
     /**
+     * Deleting one (non-existent) file is answered with 204 by servers that also know the legacy-only
+     * cleanup, and with 405 by every older one. Harmless on both.
+     */
+    private fun supportsSingleFileDelete(): Boolean {
+        val c = open("text_capability_check.json", "DELETE")
+        return try {
+            when (c.responseCode) {
+                204 -> true
+                403 -> throw forbiddenException(c)
+                429 -> throw rateLimitException(c)
+                else -> false
+            }
+        } finally { c.disconnect() }
+    }
+
+    /**
      * Deletes orphaned pre-118 chapter bundles (`text_<hash16>_<n>_<i>.json`) from the cloud space
      * so they don't consume the 250 MB / 2,500-key quota after migrating to v2 indexed bundles.
      * Returns the number of legacy files removed, or -1 if the server doesn't support cleanup yet.
      */
     fun deleteLegacyTextFiles(): Int {
+        // A server older than Build 119 ignores "?legacyText=1" and deletes the WHOLE space, so ask first.
+        if (!supportsSingleFileDelete()) return -1
         var totalDeleted = 0
         for (batch in 1..200) {
             val c = (URL("${baseUrl.trimEnd('/')}/v1/${crypto.space}?legacyText=1").openConnection() as HttpURLConnection).apply {

@@ -312,14 +312,19 @@ internal class CloudSyncMerger(
                     localNewer = true
                 }
 
-                // Preserve pre-117 un-timestamped (0L == 0L) custom renames while converging same-ms Build 118+ edits.
+                // Renames made before Build 117 carry no time. A bare "Chapter 12" says nothing the number
+                // doesn't, so a real title beats it on both phones; two real titles are left as they are.
                 val localTitleAt = liveTitleAt.optLong(cid, 0L)
+                val undated = remoteTitleAt == 0L && localTitleAt == 0L
                 val remoteTitleWins = remoteTitleAt > localTitleAt ||
-                    (remoteTitleAt > 0L && remoteTitleAt == localTitleAt && remoteTitle > lc.title)
+                    (remoteTitleAt > 0L && remoteTitleAt == localTitleAt && remoteTitle > lc.title) ||
+                    (undated && isPlainChapterTitle(lc.title) && !isPlainChapterTitle(remoteTitle))
                 if (remoteTitle.isNotBlank() && remoteTitle != lc.title && remoteTitleWins) {
                     toRename += cid to remoteTitle
-                    winningTitleAt.put(cid, remoteTitleAt)
-                } else if (localTitleAt > remoteTitleAt && lc.title != remoteTitle) {
+                    if (remoteTitleAt > 0L) winningTitleAt.put(cid, remoteTitleAt)
+                } else if (lc.title != remoteTitle && (localTitleAt > remoteTitleAt ||
+                        (undated && isPlainChapterTitle(remoteTitle) && !isPlainChapterTitle(lc.title)))
+                ) {
                     localNewer = true
                 }
 
@@ -774,5 +779,13 @@ internal class CloudSyncMerger(
                 if (delAt > 0L && delAt >= localBm.timestamp) repository.deleteBookmark(localBm.id)
             }
         }
+    }
+
+    companion object {
+        private val PLAIN_CHAPTER_TITLE = Regex("""(?:(?:chapter|chap|ch|c|episode|ep)\b?)?[\s.#:_-]*\d+(?:\.\d+)?[\s.:-]*""", RegexOption.IGNORE_CASE)
+
+        /** "Chapter 12", "Ch. 12", "12": a title that only repeats the chapter's number. */
+        internal fun isPlainChapterTitle(title: String): Boolean =
+            title.isBlank() || PLAIN_CHAPTER_TITLE.matches(title.trim())
     }
 }

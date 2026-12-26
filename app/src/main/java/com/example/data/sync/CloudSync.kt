@@ -234,6 +234,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             if (key.startsWith("tpush_cloud_") ||
                 key.startsWith("tpull_cloud_") ||
                 key.startsWith("tstate_cloud_") ||
+                key.startsWith("tstate2_cloud_") ||
+                key.startsWith("twait_cloud_") ||
+                key.startsWith("tunpub_cloud_") ||
                 key.startsWith("rtext_cloud_") ||
                 key.startsWith(KEY_CLOUD_TEXT_PREFIX)
             ) {
@@ -1087,6 +1090,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     private val textMutex = Mutex()
     @Volatile private var cancelTextSync = false
 
+    /** Replaced in tests so they don't have to wait out [ChapterTextSync.SETTLE_DELAY_MS]. */
+    internal var textSyncClock: () -> Long = System::currentTimeMillis
+
     /**
      * Copies chapter text both ways via [ChapterTextSync], one bundle at a time.
      * Safe to stop at any point; the next run continues. Returns chapters filled in here.
@@ -1116,9 +1122,11 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                         recordChapterContentEdited(cid, at)
                     },
                     setStatus = { running, msg -> setTextStatus(running, msg) },
-                    isCancelled = { cancelTextSync || !isEnabled }
+                    isCancelled = { cancelTextSync || !isEnabled },
+                    now = textSyncClock
                 )
                 val filled = engine.syncAll(textStore, repository.getAllBooks())
+                if (engine.recheckNeeded) runCatching { com.example.background.TextSyncWorker.runAgainSoon(context) }
                 setTextStatus(false, "All chapters copied" + if (filled > 0) " (received $filled)" else "")
                 syncPrefs.edit().remove(KEY_TEXT_ERROR).putLong(KEY_TEXT_LAST, System.currentTimeMillis()).apply()
                 filled

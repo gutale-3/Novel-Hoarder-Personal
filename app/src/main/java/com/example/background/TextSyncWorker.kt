@@ -13,6 +13,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.NovelHoarderApp
+import com.example.data.sync.ChapterTextSync
 import java.util.concurrent.TimeUnit
 
 /**
@@ -28,6 +29,7 @@ class TextSyncWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
     companion object {
         private const val NOW = "text_sync_now"
+        private const val RECHECK = "text_sync_recheck"
         private const val PERIODIC = "text_sync_periodic"
         private val online = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
@@ -40,6 +42,15 @@ class TextSyncWorker(context: Context, params: WorkerParameters) : CoroutineWork
             WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.APPEND_OR_REPLACE, req)
         }
 
+        /** One more run once a file that looked out of date has had time to settle on the server. */
+        fun runAgainSoon(context: Context) {
+            val req = OneTimeWorkRequestBuilder<TextSyncWorker>()
+                .setConstraints(online)
+                .setInitialDelay(ChapterTextSync.SETTLE_DELAY_MS + 60_000L, TimeUnit.MILLISECONDS)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(RECHECK, ExistingWorkPolicy.KEEP, req)
+        }
+
         fun schedule(context: Context) {
             val req = PeriodicWorkRequestBuilder<TextSyncWorker>(1, TimeUnit.HOURS).setConstraints(online).build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, req)
@@ -47,6 +58,7 @@ class TextSyncWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
         fun cancelNow(context: Context) {
             runCatching { WorkManager.getInstance(context).cancelUniqueWork(NOW) }
+            runCatching { WorkManager.getInstance(context).cancelUniqueWork(RECHECK) }
         }
     }
 }
