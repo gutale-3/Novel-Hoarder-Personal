@@ -1077,7 +1077,7 @@ private fun ChapterList(
 private fun ChapterToolDialogs(state: ChapterDrawerState) = with(state) {
     if (showQuality) {
         val qualityBook by remember(bookId) { viewModel.novels.book(bookId) }.collectAsState(null)
-        qualityBook?.let { ChapterQualityDialog(it) { showQuality = false } }
+        qualityBook?.let { ChapterQualityDialog(it, viewModel) { showQuality = false } }
     }
     if (showStructure) ChapterStructureDialog(bookId, viewModel) { showStructure = false }
     if (showDuplicates) {

@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import android.app.Application
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,20 +11,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.NovelHoarderApp
 import com.example.data.local.BookEntity
 import com.example.util.ChapterQualityChecker
+import com.example.viewmodel.MainViewModel
 
 /** Scans a novel for bad chapters and re-downloads them in one tap. */
 @Composable
-fun ChapterQualityDialog(book: BookEntity, onDismiss: () -> Unit) {
+fun ChapterQualityDialog(book: BookEntity, viewModel: MainViewModel, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val container = remember { NovelHoarderApp.getContainer(context.applicationContext as Application) }
     var report by remember { mutableStateOf<ChapterQualityChecker.Report?>(null) }
     var working by remember { mutableStateOf(false) }
 
     LaunchedEffect(book.id) {
-        report = ChapterQualityChecker.check(container.repository.getChapters(book.id))
+        report = ChapterQualityChecker.check(viewModel.novels.allChapters(book.id))
     }
 
     AlertDialog(
@@ -80,7 +78,7 @@ fun ChapterQualityDialog(book: BookEntity, onDismiss: () -> Unit) {
                     enabled = !working,
                     onClick = {
                         working = true
-                        container.scraping.rescrapeBatchChapters(bad) { ok, msg ->
+                        viewModel.scraping.rescrapeBatchChapters(bad) { ok, msg ->
                             working = false
                             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                             if (ok) onDismiss()

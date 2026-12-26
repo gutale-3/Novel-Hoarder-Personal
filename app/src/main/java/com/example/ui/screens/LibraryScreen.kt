@@ -299,6 +299,7 @@ private fun LibraryRow(
         onFixStructure = { structureBookId = book.id },
         shelves = shelves,
         book = book,
+        viewModel = viewModel,
         onRead = { onOpenBook(book.id) },
         onListen = { viewModel.progress.startTtsForBook(book) },
         onGlossary = { activeGlossaryBook = book },

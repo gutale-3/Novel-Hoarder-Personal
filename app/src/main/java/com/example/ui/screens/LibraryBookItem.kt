@@ -61,6 +61,7 @@ import com.example.ui.theme.AppTheme
 @Composable
 fun LibraryBookItem(
     book: BookEntity,
+    viewModel: com.example.viewmodel.MainViewModel,
     onRead: () -> Unit,
     onListen: () -> Unit,
     onGlossary: () -> Unit,
@@ -89,7 +90,7 @@ fun LibraryBookItem(
     var expandedMenu by remember { mutableStateOf(false) }
     var showQualityCheck by remember { mutableStateOf(false) }
     if (showQualityCheck) {
-        com.example.ui.components.ChapterQualityDialog(book) { showQualityCheck = false }
+        com.example.ui.components.ChapterQualityDialog(book, viewModel) { showQualityCheck = false }
     }
 
     // Title formatted up to 15 words, displaying across up to two lines

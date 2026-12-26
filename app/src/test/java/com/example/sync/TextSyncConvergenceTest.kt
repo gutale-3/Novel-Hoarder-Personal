@@ -242,7 +242,7 @@ class TextSyncConvergenceTest {
         // What Build 119 left behind: the entry is gone and A believes everything is done.
         server.files[name] = old
         val prefs = a.getSharedPreferences("cloud_sync", 0)
-        prefs.edit().apply { prefs.all.keys.filter { it.startsWith("tstate2_") }.forEach { remove(it) } }.commit()
+        prefs.edit().apply { prefs.all.keys.filter { it.startsWith("tstate3_") }.forEach { remove(it) } }.commit()
         keepSyncing(3)
         assertEquals("A edit", b.text("x_1"))
     }

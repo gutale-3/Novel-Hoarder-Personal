@@ -225,6 +225,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     private fun clearCloudSyncCache(editor: android.content.SharedPreferences.Editor) {
         editor.remove(KEY_PULLED + "_cloud")
             .remove(KEY_LOCAL_STAMPS + "_cloud")
+            .remove(KEY_BOOK_WAITS)
             .remove("legacy_text_cleaned_cloud")
             .remove(KEY_TEXT_RUNNING)
             .remove(KEY_TEXT_MSG)
@@ -233,8 +234,10 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         for (key in syncPrefs.all.keys) {
             if (key.startsWith("tpush_cloud_") ||
                 key.startsWith("tpull_cloud_") ||
+                key.startsWith("tpull2_cloud_") ||
                 key.startsWith("tstate_cloud_") ||
                 key.startsWith("tstate2_cloud_") ||
+                key.startsWith("tstate3_cloud_") ||
                 key.startsWith("twait_cloud_") ||
                 key.startsWith("tunpub_cloud_") ||
                 key.startsWith("rtext_cloud_") ||
@@ -822,21 +825,39 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
                 // Pull: only novels whose fingerprint differs from what was last seen here.
                 val manifest = dir.read(MANIFEST) ?: JSONObject()
-                val remoteStamps = manifest.optJSONObject("books") ?: JSONObject()
+                val stampsAtStart = manifest.optJSONObject("books") ?: JSONObject()
+                // What the store really holds: the manifest's stamps, corrected below where they are wrong.
+                val remoteStamps = JSONObject(stampsAtStart.toString())
+                val waits = stamps(KEY_BOOK_WAITS)
                 val pulled = stamps(pulledKey)
                 val lastLocalStamps = stamps(localStampsKey)
                 val changed = JSONArray()
                 val changedStamps = HashMap<String, String>()
-                for (id in remoteStamps.keys()) {
-                    val stamp = remoteStamps.getString(id)
-                    if (pulled.optString(id) == stamp) continue
-                    // Not there yet, or an older copy still being served (the cloud store and
-                    // Drive can lag a little)? Leave it for the next sync.
-                    val raw = dir.readRaw(bookFileName(id)) ?: continue
-                    if (com.example.util.ContentHash.of(raw) != stamp) continue
-                    val book = runCatching { JSONObject(raw) }.getOrNull() ?: continue
+                for (id in stampsAtStart.keys()) {
+                    val stamp = stampsAtStart.getString(id)
+                    if (pulled.optString(id) == stamp) {
+                        waits.remove(id)
+                        continue
+                    }
+                    val raw = dir.readRaw(bookFileName(id))
+                    val actual = raw?.let { com.example.util.ContentHash.of(it) }.orEmpty()
+                    if (actual != stamp) {
+                        // Not there yet, or an older copy still being served (the cloud store and Drive can
+                        // lag a little)? Leave it for the next sync. If it stays like this, two phones saved
+                        // at the same moment and the manifest is wrong: go by the file itself.
+                        if (!mismatchSettled(waits, id, "$stamp|$actual")) continue
+                        if (raw == null) {
+                            remoteStamps.remove(id)
+                            continue
+                        }
+                        // Not forgotten yet: if this correction gets overwritten, the next sync repeats it at once.
+                    } else {
+                        waits.remove(id)
+                    }
+                    val book = raw?.let { runCatching { JSONObject(it) }.getOrNull() } ?: continue
+                    remoteStamps.put(id, actual)
                     changed.put(book)
-                    changedStamps[id] = stamp
+                    changedStamps[id] = actual
                 }
                 val needsPush = HashSet<String>()
                 total += merge(
@@ -871,6 +892,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 // since the previous sync, OR merge() saw strictly newer local data than what is on
                 // the server (heals concurrent-sync clobbers without ping-ponging legacy ties).
                 val newStamps = JSONObject()
+                val written = HashSet<String>()
                 for (b in repository.getAllBooks()) {
                     val json = bookJson(b).toString()
                     val localStamp = com.example.util.ContentHash.of(json)
@@ -878,6 +900,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     val prevLocalStamp = lastLocalStamps.optString(b.id)
                     if (remoteStamp.isEmpty() || (localStamp != remoteStamp && (localStamp != prevLocalStamp || b.id in needsPush))) {
                         dir.write(bookFileName(b.id), json)
+                        written += b.id
                         newStamps.put(b.id, localStamp)
                         pulled.put(b.id, localStamp)
                     } else {
@@ -910,11 +933,19 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     .put("audioQueueDeleted", com.example.util.AudioQueueManager.deletedMap(context))
                 val oldComparable = JSONObject(manifest.toString()).apply { remove("savedAt") }.toString()
                 if (newManifest.toString() != oldComparable) {
+                    // Another phone may have saved novels since the manifest was read: keep its stamps.
+                    dir.read(MANIFEST)?.optJSONObject("books")?.let { latest ->
+                        for (id in latest.keys()) {
+                            val st = latest.getString(id)
+                            if (id !in written && st != stampsAtStart.optString(id)) newStamps.put(id, st)
+                        }
+                    }
                     dir.write(MANIFEST, JSONObject(newManifest.toString()).put("savedAt", System.currentTimeMillis()).toString())
                 }
                 syncPrefs.edit()
                     .putString(pulledKey, pulled.toString())
                     .putString(localStampsKey, lastLocalStamps.toString())
+                    .putString(KEY_BOOK_WAITS, waits.toString())
                     .putLong(KEY_LAST, System.currentTimeMillis()).remove(KEY_ERROR).apply()
                 runCatching { com.example.background.TextSyncWorker.runNow(context) }
                 total
@@ -928,6 +959,16 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         booksAdded + o.booksAdded, positionsUpdated + o.positionsUpdated,
         chaptersMarkedRead + o.chaptersMarkedRead, removed + o.removed, chaptersFilled + o.chaptersFilled
     )
+
+    /** True once the same mismatch ([signature]) of novel [id] has been seen for long enough to be real. */
+    private fun mismatchSettled(waits: JSONObject, id: String, signature: String): Boolean {
+        val t = textSyncClock()
+        val seen = waits.optJSONObject(id)
+        val since = seen?.optLong("t", t) ?: t
+        if (seen?.optString("s") == signature && since <= t) return t - since >= ChapterTextSync.SETTLE_DELAY_MS
+        waits.put(id, JSONObject().put("s", signature).put("t", t))
+        return false
+    }
 
     private fun stamps(key: String): JSONObject =
         runCatching { JSONObject(syncPrefs.getString(key, "{}")!!) }.getOrDefault(JSONObject())
@@ -1217,6 +1258,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         private const val KEY_CTEXT_CLEANUP_V1 = "ctext_cleanup_v1"
         private const val MANIFEST = "manifest.json"
         private const val KEY_PULLED = "pulled_stamps"
+        private const val KEY_BOOK_WAITS = "book_stamp_waits"
         private const val KEY_LOCAL_STAMPS = "local_book_stamps"
         private const val KEY_LEGACY_DONE = "legacy_imported"
         private const val KEY_CLOUD = "cloud_crypto"

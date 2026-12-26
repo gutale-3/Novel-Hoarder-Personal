@@ -122,7 +122,7 @@ internal class ChapterTextSync(
                 }
 
                 val hasLocalText = initialRows.any { !it.hash.endsWith("/0") }
-                val hadLegacyPull = syncPrefs.contains(pullKey(store.id, book.id))
+                val hadLegacyPull = syncPrefs.contains(pullKey(store.id, book.id)) || syncPrefs.contains(oldPullKey(store.id, book.id))
                 // Nothing on cloud (according to manifest, or fresh pre-manifest space) and nothing local to upload.
                 if (remoteIdxStamp.isEmpty() && !hasLocalText && (manifestExisted || !hadLegacyPull)) {
                     if (savedState.idxStamp.isNotEmpty() || savedState.localStamp != initialLocalStamp) {
@@ -245,6 +245,8 @@ internal class ChapterTextSync(
         var localMutated = false
         var indexDirty = false
         val writtenBundles = LinkedHashMap<Int, String>()
+        // Written bundles that also hold another phone's chapters this phone hasn't received yet.
+        val notFullyReceived = HashSet<Int>()
 
         fun commitIndex() {
             if (!indexDirty) return
@@ -252,7 +254,9 @@ internal class ChapterTextSync(
             store.write(idxName, serialized)
             currentIdxStamp = ContentHash.of(serialized)
             // Mark pulled so this phone does not re-download what it just uploaded.
-            for ((bId, stamp) in writtenBundles) pulled.put(bId.toString(), stamp)
+            for ((bId, stamp) in writtenBundles) {
+                if (bId in notFullyReceived) pulled.remove(bId.toString()) else pulled.put(bId.toString(), stamp)
+            }
             writtenBundles.clear()
             syncPrefs.edit()
                 .putString(pullKey(store.id, book.id), pulled.toString())
@@ -357,6 +361,7 @@ internal class ChapterTextSync(
                     }
                     if (list.isEmpty()) bundles.remove(bId) else bundles[bId] = BundleMeta(actualStamp, list.size)
                     writtenBundles[bId] = actualStamp
+                    if (list.any { it.getString("id") !in localById }) notFullyReceived += bId
                     indexDirty = true
                     continue
                 }
@@ -421,12 +426,17 @@ internal class ChapterTextSync(
                 if (isCancelled()) break
                 var bId = plannedId
                 val mergedItems = LinkedHashMap<String, JSONObject>()
+                var hadAllBefore = false
 
                 // Preserve all previously uploaded chapters in this bundle (including any freed locally by Space Saver).
                 if (bundles.containsKey(bId)) {
-                    for (obj in readBundle(store, book.id, bId)) {
+                    val stored = readBundle(store, book.id, bId)
+                    for (obj in stored) {
                         if (obj.optString("c").isNotBlank()) mergedItems[obj.getString("id")] = obj
                     }
+                    // Compare what is stored, not what is listed: another phone may have just added to it.
+                    hadAllBefore = pulled.optString(bId.toString()) ==
+                        bucketStamp(stored.map { it.getString("id") to it.optString("h") })
                     val holdsEverythingListed = chapters.all { (cid, meta) ->
                         meta.bundle != bId || mergedItems[cid]?.optString("h") == meta.sig
                     }
@@ -471,6 +481,7 @@ internal class ChapterTextSync(
                     chapters[cid] = ChapterMeta(bId, obj.optString("h"), obj.optLong("at", 0L), obj.optLong("e", 0L))
                 }
                 val newStamp = bucketStamp(mergedItems.map { (cid, obj) -> cid to obj.optString("h") })
+                if (!hadAllBefore && mergedItems.keys.any { it !in dirtyIds }) notFullyReceived += bId else notFullyReceived -= bId
                 bundles[bId] = BundleMeta(newStamp, mergedItems.size)
                 writtenBundles[bId] = newStamp
                 indexDirty = true
@@ -583,10 +594,12 @@ internal class ChapterTextSync(
             .put("chapters", cObj)
     }
 
-    private fun pullKey(storeId: String, bookId: String) = "tpull_${storeId}_$bookId"
-    // "tstate2_": Build 119's "tstate_" entries could record a lost update as finished, so they are not trusted.
-    private fun stateKey(storeId: String, bookId: String) = "tstate2_${storeId}_$bookId"
-    private fun oldStateKey(storeId: String, bookId: String) = "tstate_${storeId}_$bookId"
+    // "tpull2_" and "tstate3_": up to Build 120 the older entries could list chapters as received that never
+    // were, so they are not trusted and every novel is checked once more.
+    private fun pullKey(storeId: String, bookId: String) = "tpull2_${storeId}_$bookId"
+    private fun oldPullKey(storeId: String, bookId: String) = "tpull_${storeId}_$bookId"
+    private fun stateKey(storeId: String, bookId: String) = "tstate3_${storeId}_$bookId"
+    private fun oldStateKeys(storeId: String, bookId: String) = listOf("tstate_${storeId}_$bookId", "tstate2_${storeId}_$bookId")
     private fun waitKey(storeId: String, bookId: String) = "twait_${storeId}_$bookId"
     private fun unpublishedKey(storeId: String, bookId: String) = "tunpub_${storeId}_$bookId"
     private fun legacyCleanedKey(storeId: String) = "legacy_text_cleaned_$storeId"
@@ -613,7 +626,8 @@ internal class ChapterTextSync(
 
     private fun putBookState(ed: SharedPreferences.Editor, storeId: String, bookId: String, st: BookSyncState) {
         ed.putString(stateKey(storeId, bookId), serializeBookState(st))
-            .remove(oldStateKey(storeId, bookId))
+            .remove(oldPullKey(storeId, bookId))
+            .also { e -> oldStateKeys(storeId, bookId).forEach { e.remove(it) } }
             .remove(waitKey(storeId, bookId))
             .remove(unpublishedKey(storeId, bookId))
     }

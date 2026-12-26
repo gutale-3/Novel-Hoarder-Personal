@@ -52,6 +52,7 @@ class NovelDataManager(
     fun chapters(bookId: String): Flow<List<ChapterEntity>> = repository.getChapterOutlineFlow(bookId)
     fun hiddenChapters(bookId: String): Flow<List<ChapterEntity>> = repository.getArchivedChapterOutlineFlow(bookId)
     fun chapter(chapterId: String): Flow<ChapterEntity?> = repository.getChapterFlow(chapterId)
+    suspend fun allChapters(bookId: String): List<ChapterEntity> = repository.getChapters(bookId)
     suspend fun getChapter(chapterId: String): ChapterEntity? = repository.getChapter(chapterId)
     suspend fun searchInNovel(bookId: String, text: String): List<ChapterEntity> = repository.searchChaptersInBook(bookId, text)
     suspend fun savedRecap(chapterId: String): String? = repository.getChapterRecap(chapterId)?.summary
