@@ -365,7 +365,7 @@ class LibraryManager(
     ) {
         coroutineScope.launch(Dispatchers.IO) {
             val allChapters = repository.getChapters(bookId).sortedBy { it.chapterNumber }
-            
+
             val newChId = "${bookId}_ch_manual_${System.currentTimeMillis()}"
             val newChapter = ChapterEntity(
                 id = newChId,
@@ -380,10 +380,10 @@ class LibraryManager(
                 isArchived = false,
                 isDeleted = false
             )
-            
+
             // Insert at requested position, shifting existing chapters down and tracking chapterOrder for sync
             repository.insertChapterAt(newChapter)
-            
+
             // Update book total count
             val totalCount = repository.getChapterCount(bookId)
             repository.getBook(bookId)?.let { currentBook ->
@@ -391,7 +391,7 @@ class LibraryManager(
                     repository.insertBook(currentBook.copy(totalChapters = totalCount))
                 }
             }
-            
+
             withContext(Dispatchers.Main) {
                 onComplete()
             }
@@ -408,7 +408,7 @@ class LibraryManager(
             val activeChapters = repository.getChapters(bookId)
             val archivedChapters = repository.getArchivedChapters(bookId)
             val allChapters = (activeChapters + archivedChapters).sortedBy { it.chapterNumber }
-            
+
             var currentNum = startNumber
             val numberUpdates = ArrayList<Pair<String, Int>>(allChapters.size)
             for (ch in allChapters) {
@@ -424,7 +424,7 @@ class LibraryManager(
                 currentNum++
             }
             repository.updateChapterNumbers(bookId, numberUpdates)
-            
+
             withContext(Dispatchers.Main) {
                 onComplete(allChapters.size)
             }
@@ -517,7 +517,7 @@ class LibraryManager(
                 )
                 val backupFile = java.io.File(context.cacheDir, "novel_hoarder_library_backup.json")
                 backupFile.writeText(jsonString)
-                
+
                 withContext(Dispatchers.Main) {
                     onResult(true, backupFile.absolutePath)
                 }
@@ -548,14 +548,14 @@ class LibraryManager(
     fun importLocalFile(context: Context, uri: Uri, isEpub: Boolean, customUrl: String? = null, onResult: (Boolean, String) -> Unit) {
         coroutineScope.launch(Dispatchers.IO) {
             val importRes = com.example.util.EpubImporter.import(context, uri)
-            
+
             if (importRes != null) {
                 val bookWithCover = com.example.util.EpubImporter.saveCoverAndBuildBook(context, importRes.book, importRes.coverBytes)
                 val finalUrl = if (!customUrl.isNullOrBlank()) customUrl.trim() else bookWithCover.url
                 val updatedBook = bookWithCover.copy(url = finalUrl)
-                
+
                 repository.insertBookAndChapters(updatedBook, importRes.chapters)
-                
+
                 val warnText = if (importRes.warnings.isNotEmpty()) "\nWarnings:\n" + importRes.warnings.joinToString("\n") else ""
                 withContext(Dispatchers.Main) {
                     onResult(true, "Imported \"${updatedBook.title}\" with ${importRes.chapters.size} chapters!$warnText")

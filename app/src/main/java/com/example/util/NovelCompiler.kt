@@ -260,7 +260,7 @@ object NovelCompiler {
 
             // 9. OEBPS/content.opf (Book manifest & packaging metadata)
             zipStream.putNextEntry(ZipEntry("OEBPS/content.opf"))
-            
+
             val manifestItems = chapters.mapIndexed { i, _ ->
                 """<item id="chap_${i + 1}" href="chapter_${i + 1}.xhtml" media-type="application/xhtml+xml"/>"""
             }.joinToString("\n                    ")
@@ -375,7 +375,7 @@ object NovelCompiler {
                     val targetHeight = bitmap.height * scale
                     val left = margin + (contentWidth - targetWidth) / 2f
                     val top = margin + 40f
-                    
+
                     canvas.drawBitmap(bitmap, null, android.graphics.RectF(left, top, left + targetWidth, top + targetHeight), null)
                     bitmap.recycle()
 

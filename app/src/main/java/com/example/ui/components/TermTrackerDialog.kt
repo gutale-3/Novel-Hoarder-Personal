@@ -444,7 +444,7 @@ private fun MentionTotals(r: CharacterTermTracker.Report) {
             modifier = Modifier.weight(1f)
         ) {
             Column(Modifier.padding(10.dp)) {
-                Text("${r.chapterCount}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.secondary)
+                Text("${r.chapterCount}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer)
                 Text("Chapters", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
             }
         }

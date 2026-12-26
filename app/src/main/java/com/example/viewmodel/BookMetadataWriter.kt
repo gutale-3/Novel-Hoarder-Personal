@@ -34,7 +34,7 @@ internal object BookMetadataWriter {
                 }
                 conn.connectTimeout = 10000
                 conn.readTimeout = 10000
-                
+
                 val responseCode = conn.responseCode
                 if (responseCode == java.net.HttpURLConnection.HTTP_OK) {
                     conn.inputStream.use { input ->

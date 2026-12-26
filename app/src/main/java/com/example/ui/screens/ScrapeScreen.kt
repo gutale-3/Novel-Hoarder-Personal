@@ -171,6 +171,7 @@ private fun OpenBrowserCard(viewModel: MainViewModel) {
                     )
                 }
             }
+            Spacer(Modifier.width(8.dp))
             Button(
                 onClick = { viewModel.scraping.launchInteractiveBrowser() },
                 shape = RoundedCornerShape(12.dp),
@@ -585,7 +586,8 @@ private fun DownloadControls(viewModel: MainViewModel) {
                     Button(
                         onClick = { viewModel.scraping.resumeScraping() },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.tertiary
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                         ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
@@ -601,7 +603,8 @@ private fun DownloadControls(viewModel: MainViewModel) {
                     Button(
                         onClick = { viewModel.scraping.pauseScraping() },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.secondary
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                         ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier

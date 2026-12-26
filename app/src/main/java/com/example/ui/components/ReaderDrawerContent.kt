@@ -369,7 +369,7 @@ private fun BookmarkCard(
                         imageVector = Icons.Default.Note,
                         contentDescription = null,
                         modifier = Modifier.size(14.dp).padding(top = 2.dp),
-                        tint = MaterialTheme.colorScheme.secondary
+                        tint = MaterialTheme.colorScheme.primary
                     )
                     Text(
                         text = b.note,
@@ -525,8 +525,8 @@ private fun VisibilityTabs(
     ) {
         Tab(
             selected = chapterSubTab == 0,
-            onClick = { 
-                chapterSubTab = 0 
+            onClick = {
+                chapterSubTab = 0
                 isMultiSelectMode = false
                 selectedChapters = emptySet()
             },
@@ -534,8 +534,8 @@ private fun VisibilityTabs(
         )
         Tab(
             selected = chapterSubTab == 1,
-            onClick = { 
-                chapterSubTab = 1 
+            onClick = {
+                chapterSubTab = 1
                 isMultiSelectMode = false
                 selectedChapters = emptySet()
             },
@@ -1340,7 +1340,7 @@ private fun ChapterDrawerRowItem(
                         Icon(
                             imageVector = if (ch.isRead) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                             contentDescription = if (ch.isRead) "Read" else "Unread",
-                            tint = if (ch.isRead) MaterialTheme.colorScheme.primary.copy(alpha = 0.8f) 
+                            tint = if (ch.isRead) MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                             modifier = Modifier.size(20.dp).clickable {
                                 viewModel.progress.updateChaptersReadStatus(listOf(ch.id), !ch.isRead)
@@ -1357,7 +1357,7 @@ private fun ChapterDrawerRowItem(
                         )
                     }
                 }
-                
+
                 val isStub = ch.content.isBlank()
                 val chTags = viewModel.chapterTags.getTagsForChapter(ch.id)
                 Column(

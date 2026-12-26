@@ -165,8 +165,8 @@ private fun NavigationModeChooser(viewModel: MainViewModel) {
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
-                        Icons.Default.UnfoldMore, 
-                        contentDescription = null, 
+                        Icons.Default.UnfoldMore,
+                        contentDescription = null,
                         tint = if (isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
@@ -202,8 +202,8 @@ private fun NavigationModeChooser(viewModel: MainViewModel) {
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
-                        Icons.Default.TouchApp, 
-                        contentDescription = null, 
+                        Icons.Default.TouchApp,
+                        contentDescription = null,
                         tint = if (!isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(

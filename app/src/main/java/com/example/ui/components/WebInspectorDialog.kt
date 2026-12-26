@@ -435,7 +435,7 @@ fun WebInspectorDialog(
                                                     ) {
                                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                             Text("<${item.tag}>", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, fontSize = 14.sp)
-                                                            if (item.className.isNotBlank()) Text(".${item.className.take(30)}", fontSize = 14.sp, color = MaterialTheme.colorScheme.secondary)
+                                                            if (item.className.isNotBlank()) Text(".${item.className.take(30)}", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
                                                             if (item.id.isNotBlank()) Text("#${item.id}", fontSize = 14.sp, color = MaterialTheme.colorScheme.tertiary)
                                                         }
                                                         if (item.text.isNotBlank()) {

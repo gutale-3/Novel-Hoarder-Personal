@@ -316,7 +316,7 @@ class ScrapingManager(
                     if (elapsed >= 180_000L) {
                         addLog("[WATCHDOG] Scraper progress stalled in limbo for ${elapsed / 1000}s (>180s)! Triggering automatic stop-clear-restart cycle...")
                         lastProgressTimestamp = System.currentTimeMillis()
-                        
+
                         // In its own job: stopScraping() cancels this watchdog, which would
                         // otherwise kill the restart before it happens.
                         coroutineScope.launch(Dispatchers.Main) {
@@ -462,7 +462,7 @@ class ScrapingManager(
         missingChaptersSummary = ""
         clearLogs()
         addLog("Starting search for missing chapters...")
-        
+
         coroutineScope.launch(Dispatchers.IO) {
             val scraper = SourceManager.getSourceForUrl(url, pluginManager)
             addLog("Using source: ${scraper.sourceName}")
@@ -523,7 +523,7 @@ class ScrapingManager(
                 }
 
                 addLog("TOC loaded: ${chapterUrls.size} chapters found.")
-                
+
                 // Fetch local chapters (including archived/hidden ones, excluding trashed) so
                 // archiving every chapter doesn't make the whole novel look "new".
                 val localChapters = repository.getAllChaptersIncludingHidden(bookId).filter { !it.isDeleted }
@@ -810,7 +810,7 @@ class ScrapingManager(
             addLog("ERROR: Could not determine Novel ID from URL.")
             return
         }
-        
+
         isScraping = true
         isScrapePaused = false
         shouldSkipCurrentChapter = false
@@ -832,13 +832,13 @@ class ScrapingManager(
                 val existingChapters = repository.getChapters(bookId).filter { it.content.isNotBlank() }
                 val maxChapterNum = existingChapters.maxOfOrNull { it.chapterNumber } ?: 0
                 addLog("Last downloaded chapter number: $maxChapterNum")
-                
+
                 withContext(Dispatchers.Main) {
                     fromChapterInput = (maxChapterNum + 1).toString()
                     toChapterInput = "" // all remaining
                     addLog("Resuming scrape from Chapter ${maxChapterNum + 1}")
                 }
-                
+
                 runScraperLoop(url, scrapeBookName.trim())
             } catch (e: CancellationException) {
                 scrapingStatus = "● Cancelled"

@@ -19,6 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -34,7 +35,6 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import kotlinx.coroutines.launch
 import com.example.ui.screens.*
-import com.example.ui.theme.AppTheme
 import com.example.ui.theme.NovelHoarderTheme
 import com.example.viewmodel.MainViewModel
 
@@ -272,55 +272,7 @@ class MainActivity : ComponentActivity() {
                                             tint = MaterialTheme.colorScheme.primary
                                         )
                                     }
-                                    IconButton(onClick = { navController.navigate("plugins") { launchSingleTop = true } }) {
-                                        Icon(
-                                            imageVector = Icons.Default.Extension,
-                                            contentDescription = "Sites & Add-ons Studio",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-
-                                    IconButton(onClick = { navController.navigate("settings") { launchSingleTop = true } }) {
-                                        Icon(
-                                            imageVector = Icons.Default.Settings,
-                                            contentDescription = "Settings",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-
-                                    var showThemeMenu by remember { mutableStateOf(false) }
-                                    Box {
-                                        IconButton(onClick = { showThemeMenu = true }) {
-                                            Icon(
-                                                imageVector = Icons.Default.Palette,
-                                                contentDescription = "Toggle Themes",
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = showThemeMenu,
-                                            onDismissRequest = { showThemeMenu = false }
-                                        ) {
-                                            AppTheme.values().forEach { theme ->
-                                                DropdownMenuItem(
-                                                    text = { Text(theme.displayName) },
-                                                    onClick = {
-                                                        viewModel.settings.updateTheme(theme)
-                                                        showThemeMenu = false
-                                                    },
-                                                    leadingIcon = {
-                                                        if (viewModel.currentTheme == theme) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Check,
-                                                                contentDescription = "Selected",
-                                                                tint = MaterialTheme.colorScheme.primary
-                                                            )
-                                                        }
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
+                                    MainMenu(viewModel) { route -> navController.navigate(route) { launchSingleTop = true } }
                                 },
                                 colors = TopAppBarDefaults.topAppBarColors(
                                     containerColor = MaterialTheme.colorScheme.surface
@@ -562,3 +514,28 @@ class MainActivity : ComponentActivity() {
 
 private const val READER_ROUTE = "reader/{bookId}?chapterId={chapterId}&paraIndex={paraIndex}"
 private val TAB_ROUTES = setOf("home", "scrape", "updates", "library")
+
+@Composable
+private fun MainMenu(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var choosingTheme by remember { mutableStateOf(false) }
+
+    @Composable
+    fun Entry(label: String, icon: ImageVector, action: () -> Unit) = DropdownMenuItem(
+        text = { Text(label) },
+        leadingIcon = { Icon(icon, contentDescription = null) },
+        onClick = { open = false; action() }
+    )
+
+    Box {
+        IconButton(onClick = { open = true }, modifier = Modifier.testTag("main_menu")) {
+            Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = MaterialTheme.colorScheme.primary)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Entry("Sites & Add-ons", Icons.Default.Extension) { onNavigate("plugins") }
+            Entry("Theme", Icons.Default.Palette) { choosingTheme = true }
+            Entry("Settings", Icons.Default.Settings) { onNavigate("settings") }
+        }
+        com.example.ui.components.ThemeMenu(viewModel, expanded = choosingTheme) { choosingTheme = false }
+    }
+}

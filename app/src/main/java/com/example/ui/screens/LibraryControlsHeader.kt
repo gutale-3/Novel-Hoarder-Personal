@@ -24,7 +24,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.BookEntity
-import com.example.ui.theme.AppTheme
 import com.example.viewmodel.MainViewModel
 import java.io.File
 
@@ -247,7 +246,10 @@ internal fun LibraryControlsHeader(
                         onClick = { showBatchCategoryMenu = true },
                         enabled = selectedBookIds.isNotEmpty(),
                         shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
                     ) {
                         Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -384,19 +386,6 @@ private fun LibraryMenu(
             Entry("Theme", Icons.Default.Palette) { choosingTheme = true }
             Entry("Settings", Icons.Default.Settings, onNavigateToSettings)
         }
-        DropdownMenu(expanded = choosingTheme, onDismissRequest = { choosingTheme = false }) {
-            AppTheme.values().forEach { theme ->
-                DropdownMenuItem(
-                    text = { Text(theme.displayName) },
-                    leadingIcon = {
-                        if (viewModel.currentTheme == theme) Icon(Icons.Default.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
-                    },
-                    onClick = {
-                        viewModel.settings.updateTheme(theme)
-                        choosingTheme = false
-                    }
-                )
-            }
-        }
+        com.example.ui.components.ThemeMenu(viewModel, expanded = choosingTheme) { choosingTheme = false }
     }
 }

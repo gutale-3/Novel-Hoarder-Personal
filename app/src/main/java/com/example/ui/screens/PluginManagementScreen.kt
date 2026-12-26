@@ -422,7 +422,7 @@ private fun InstalledSites(state: SitesScreenState, plugins: List<PluginConfig>,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
-            placeholder = { Text("Search installed sites by name or domain...") },
+            placeholder = { Text("Search your sites") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {

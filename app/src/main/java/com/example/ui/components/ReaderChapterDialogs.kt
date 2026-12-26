@@ -45,7 +45,7 @@ fun AutoArchiveSettingsDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                
+
                 val options = listOf(
                     0 to "Never (Disable)",
                     1 to "1 Hour",
@@ -55,7 +55,7 @@ fun AutoArchiveSettingsDialog(
                     10 to "10 Hours",
                     24 to "1 Day"
                 )
-                
+
                 options.forEach { (hours, label) ->
                     Row(
                         modifier = Modifier
@@ -250,7 +250,7 @@ fun ResequenceChaptersDialog(
     val startNum = resequenceStartNumberStr.toIntOrNull() ?: 1
     val previewTitle1 = if (resequencePrefix.trim().isEmpty()) "$startNum" else "${resequencePrefix.trim()} $startNum"
     val previewTitle2 = if (resequencePrefix.trim().isEmpty()) "${startNum + 1}" else "${resequencePrefix.trim()} ${startNum + 1}"
-    
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -392,7 +392,7 @@ fun ParagraphBookmarkActionDialog(
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
                         .padding(8.dp)
                 )
-                
+
                 // Quick Action Buttons
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -403,13 +403,13 @@ fun ParagraphBookmarkActionDialog(
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.primary
                     )
-                    
+
                     // Action 1: Set Reading Position
                     ActionRow(
                         icon = Icons.Default.MenuBook,
                         title = "Start Reading from Here",
                         description = "Scroll and resume reading visually from here",
-                        iconColor = MaterialTheme.colorScheme.secondary,
+                        iconColor = MaterialTheme.colorScheme.onSecondaryContainer,
                         textColor = MaterialTheme.colorScheme.onSecondaryContainer,
                         background = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f)
                     ) {

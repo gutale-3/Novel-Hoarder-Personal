@@ -107,8 +107,8 @@ private fun ReadingDialogs(
     }
 
     if (showBookmarkDialog && selectedParaIndexForBookmark != null) {
-        val existingBookmark = bookmarks.find { 
-            it.chapterId == currentChapterId && it.paragraphIndex == selectedParaIndexForBookmark 
+        val existingBookmark = bookmarks.find {
+            it.chapterId == currentChapterId && it.paragraphIndex == selectedParaIndexForBookmark
         }
         ParagraphBookmarkActionDialog(
             bookId = bookId,

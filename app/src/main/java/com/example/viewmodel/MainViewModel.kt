@@ -376,9 +376,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val prompt = """
                 $basePrompt
-                
+
                 Chapter Title: ${chapter.title}
-                
+
                 Chapter Content:
                 ${recapExcerpt(chapter.content)}
             """.trimIndent()

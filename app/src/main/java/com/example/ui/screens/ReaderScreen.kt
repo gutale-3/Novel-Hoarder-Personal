@@ -261,7 +261,7 @@ private fun ThemeFollowsRoomLight(viewModel: MainViewModel, context: Context) {
         if (viewModel.readerAmbientSyncEnabled) {
             val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
             val lightSensor = sensorManager.getDefaultSensor(android.hardware.Sensor.TYPE_LIGHT)
-            
+
             val listener = object : android.hardware.SensorEventListener {
                 override fun onSensorChanged(event: android.hardware.SensorEvent?) {
                     event?.let {
@@ -283,11 +283,11 @@ private fun ThemeFollowsRoomLight(viewModel: MainViewModel, context: Context) {
                 }
                 override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) {}
             }
-            
+
             lightSensor?.let {
                 sensorManager.registerListener(listener, it, android.hardware.SensorManager.SENSOR_DELAY_UI)
             }
-            
+
             onDispose {
                 sensorManager.unregisterListener(listener)
             }

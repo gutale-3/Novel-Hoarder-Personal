@@ -149,7 +149,7 @@ fun TapZonesConfigDialog(
                                                 fontSize = 14.sp
                                             ),
                                             textAlign = TextAlign.Center,
-                                            color = if (action == "TOGGLE_CONTROLS") MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                            color = if (action == "TOGGLE_CONTROLS") MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                                             maxLines = 2
                                         )
                                     }

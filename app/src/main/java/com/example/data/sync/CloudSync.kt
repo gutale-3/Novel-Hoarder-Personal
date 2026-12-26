@@ -592,9 +592,6 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         }
     }
 
-    fun chapterArchiveVisibleAt(chapterId: String): Long =
-        readMap(KEY_ARCHIVE_VISIBLE_AT).optLong(chapterId, 0L)
-
     /** Parses manually-unhidden chapter IDs once in O(N) for fast auto-archive checks. */
     fun chapterArchiveVisibleIds(): Set<String> {
         val map = readMap(KEY_ARCHIVE_VISIBLE_AT)

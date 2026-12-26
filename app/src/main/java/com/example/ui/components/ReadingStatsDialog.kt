@@ -136,7 +136,7 @@ fun ReadingStatsDialog(
                             Text(
                                 text = todayTimeStr,
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.secondary
+                                color = MaterialTheme.colorScheme.primary
                             )
                             Text(
                                 text = "Today's Time",

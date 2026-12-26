@@ -250,11 +250,11 @@ object EpubImporter {
                     .filter { it.extension.lowercase() in listOf("html", "xhtml", "htm", "txt") }
                     .sortedWith(Comparator { f1, f2 -> naturalCompare(f1.name, f2.name) })
                     .toList()
-                
+
                 if (htmlFiles.isEmpty()) {
                     return@withContext null
                 }
-                
+
                 val bookTitle = fallbackFilenameTitle.ifEmpty { "Imported Zip" }
                 // Unique per import: two files with the same name used to overwrite each other.
                 val bookId = "epub_${bookTitle.hashCode()}_${System.currentTimeMillis()}"
@@ -269,7 +269,7 @@ object EpubImporter {
                     lastReadChapterId = null,
                     totalChapters = htmlFiles.size
                 )
-                
+
                 val chapters = htmlFiles.mapIndexed { index, file ->
                     val rawText = file.readText()
                     val cleanText = if (file.extension.lowercase() in listOf("html", "xhtml", "htm")) {
@@ -293,7 +293,7 @@ object EpubImporter {
                         hash = md5(normalized)
                     )
                 }
-                
+
                 return@withContext ImportResult(book, chapters, coverBytes = null, warnings = warnings)
             }
 
