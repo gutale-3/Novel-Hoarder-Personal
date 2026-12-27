@@ -113,7 +113,7 @@ object AppUpdater {
             require("arm64-v8a" in Build.SUPPORTED_ABIS && release.sizeBytes > 0)
             dir.listFiles()?.filter { it.extension == "apk" }?.forEach { it.delete() }
             val out = File(dir, "update-${release.versionCode}.apk")
-            val part = File.createTempFile("download", ".part", dir)
+            val part = File.createTempFile("download", ".apk", dir)
             val conn = URL(release.apkUrl).openConnection() as HttpURLConnection
             try {
                 conn.instanceFollowRedirects = true

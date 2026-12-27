@@ -127,8 +127,7 @@ internal fun ScrapingManager.continueScrapingImpl() {
     scrapeJob = coroutineScope.launch(Dispatchers.IO) {
         try {
             // Empty placeholders (from a table-of-contents refresh or update check) don't count.
-            val existingChapters = repository.getChapters(bookId).filter { it.content.isNotBlank() }
-            val maxChapterNum = existingChapters.maxOfOrNull { it.chapterNumber } ?: 0
+            val maxChapterNum = repository.latestDownload(bookId)
             addLog("Last downloaded chapter number: $maxChapterNum")
 
             withContext(Dispatchers.Main) {
@@ -198,6 +197,7 @@ internal suspend fun ScrapingManager.runScraperLoop(
         var existingCount = 0
         var skipped = 0
         val failures = mutableListOf<MissingChapter>()
+        val savedIds = mutableListOf<String>()
         fun complete(index: Int) {
             scrapeProgress = (index + 1).toFloat() / totalChaptersToScrape
             ScrapeService.update(application.applicationContext, index + 1, "Processed")
@@ -272,6 +272,7 @@ internal suspend fun ScrapingManager.runScraperLoop(
                 }
             }
 
+            if (downloadSuccess) savedIds += fullChapId
             if (!downloadSuccess && !shouldSkipCurrentChapter) {
                 failures.add(item)
                 saveRetry(url, bookName, failures)
@@ -291,7 +292,7 @@ internal suspend fun ScrapingManager.runScraperLoop(
 
         if (!isScraping) return
         saveRetry(url, bookName, failures)
-        val export = finalizeAndCompileOutputs(currentBookState, sessionDownloadedCount, chapterUrls.isNotEmpty())
+        val export = finalizeAndCompileOutputs(currentBookState, savedIds, chapterUrls.isNotEmpty())
         val available = sessionDownloadedCount + existingCount
         scrapingStatus = "$available/$totalChaptersToScrape available · $sessionDownloadedCount saved · " +
             "$existingCount existing · $skipped skipped · ${failures.size} failed$export"
@@ -574,26 +575,25 @@ private suspend fun ScrapingManager.paceBetweenChapters(
 
 private suspend fun ScrapingManager.finalizeAndCompileOutputs(
     bookState: BookEntity,
-    sessionDownloadedCount: Int,
+    savedIds: List<String>,
     hasChapterUrls: Boolean
 ): String {
     val results = StringBuilder()
-    if (sessionDownloadedCount > 0) {
-        val report = com.example.util.ChapterQualityChecker.check(repository.getChapters(bookState.id))
+    // Check newly written chapters in small groups. The manual checker still compares the full book.
+    for (batch in savedIds.chunked(100)) {
+        val report = com.example.util.ChapterQualityChecker.check(repository.chaptersByIds(batch))
         if (report.issues.isNotEmpty()) {
-            addLog("Quality check: ${report.issues.size} suspicious chapter(s) " +
-                report.issues.take(8).joinToString { "#${it.chapter.chapterNumber} (${it.problem.label})" } +
-                ". Re-download them from the novel's menu → Check Chapter Quality.")
+            addLog("Check Chapter Quality: " + report.issues.take(8).joinToString {
+                "#${it.chapter.chapterNumber} (${it.problem.label})"
+            })
         }
     }
-
-    if (sessionDownloadedCount <= 0 && !hasChapterUrls) return " · No output"
-
-    val allLocalChapters = repository.getChapters(bookState.id)
-    val freshBook = repository.getBook(bookState.id) ?: bookState
-    val updatedBook = freshBook.copy(totalChapters = maxOf(freshBook.totalChapters, allLocalChapters.size))
+    if (savedIds.isEmpty() && !hasChapterUrls) return " · No output"
+    val freshBook = repository.getBook(bookState.id) ?: return " · Book removed"
+    val updatedBook = freshBook.copy(totalChapters = maxOf(freshBook.totalChapters, repository.getChapterCount(bookState.id)))
     repository.updateBook(updatedBook)
-
+    if (selectedFormat !in setOf("EPUB", "PDF", "Both")) return ""
+    val allLocalChapters = repository.getChapters(bookState.id)
     val context = application.applicationContext
     val outputFolder = File(context.filesDir, updatedBook.id)
     if (!outputFolder.exists()) outputFolder.mkdirs()
@@ -621,7 +621,7 @@ private suspend fun ScrapingManager.finalizeAndCompileOutputs(
 }
 
 private suspend fun ScrapingManager.storeDownloaded(incoming: ChapterEntity) {
-    check(usableChapter(incoming.content)) { "Chapter contains an error page or repeated content" }
+    check(usableChapter(incoming.content)) { "Chapter contains an error page or empty content" }
     val old = repository.getChapter(incoming.id)
     if (old != null) {
         check(!old.isDeleted && old.bookId == incoming.bookId) { "Chapter was removed or changed" }
@@ -634,9 +634,8 @@ private suspend fun ScrapingManager.storeDownloaded(incoming: ChapterEntity) {
     ))
 }
 
-private fun usableChapter(text: String) = text.isNotBlank() &&
-    !com.example.util.ChapterQualityChecker.looksLikeErrorPage(text) &&
-    com.example.util.ChapterQualityChecker.repeatedShare(text) == null
+internal fun usableChapter(text: String) =
+    text.isNotBlank() && !com.example.util.ChapterQualityChecker.looksLikeErrorPage(text)
 
 internal fun selectDownloads(urls: List<String>, original: String, from: String, to: String, limit: String): List<MissingChapter> {
     fun parse(input: String, fallback: Int): Int = if (input.isBlank()) fallback else

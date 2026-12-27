@@ -42,12 +42,11 @@ jobs:
         run: node sync-server/test.mjs
 
       - name: Run unit tests (PR)
-        id: unit_tests
         if: github.event_name == 'pull_request'
         run: ./gradlew :app:testDebugUnitTest --no-configuration-cache
 
       - name: Check Android lint and compile instrumentation (PR)
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: |
           ./gradlew :app:lintDebug :app:assembleDebugAndroidTest --continue --no-configuration-cache || {
             find app/build -name lint-results-debug.txt -exec grep -E 'Error:|errors,.*warnings' {} +
@@ -55,11 +54,11 @@ jobs:
           }
 
       - name: Allow emulator access to KVM
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.unit_tests.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: sudo chown "$(id -un)" /dev/kvm
 
       - name: Run launch smoke test (PR)
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.unit_tests.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35

@@ -14,6 +14,13 @@ class DownloadSelectionTest {
         assertTrue(enqueueSpeech { 0 })
     }
 
+    @Test fun proseIsNotAChallengePage() {
+        assertTrue(usableChapter("“Just a moment,” she said."))
+        assertFalse(usableChapter("Just a moment..."))
+        assertFalse(usableChapter("Please log in to continue " + " ".repeat(800)))
+        assertFalse(usableChapter("  "))
+    }
+
     @Test fun rangesAreInclusiveAndBounded() {
         assertEquals(100, selectDownloads(links, "book", "", "", "").size)
         assertEquals(listOf(99, 100), selectDownloads(links, "book", "99", "100", "4").map { it.chapterNumber })

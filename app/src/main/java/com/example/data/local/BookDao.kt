@@ -9,10 +9,13 @@ interface BookDao {
     suspend fun restoreAtomically(block: suspend () -> Int): Int = block()
 
     @Query("SELECT * FROM chapters WHERE id IN (:ids)")
-    suspend fun restoreRows(ids: List<String>): List<ChapterEntity>
+    suspend fun chaptersByIds(ids: List<String>): List<ChapterEntity>
 
     @Query("SELECT * FROM chapters WHERE bookId = :bookId AND (:after IS NULL OR id > :after) ORDER BY id LIMIT 300")
     suspend fun backupPage(bookId: String, after: String?): List<ChapterEntity>
+
+    @Query("SELECT COALESCE(MAX(chapterNumber),0) FROM chapters WHERE bookId = :bookId AND isDeleted = 0 AND isArchived = 0 AND contentLength > 0")
+    suspend fun latestDownload(bookId: String): Int
 
     @Query("SELECT id, url, chapterId, chapterNumber, isDeleted FROM chapters WHERE bookId = :bookId")
     suspend fun downloadIndex(bookId: String): List<DownloadRow>

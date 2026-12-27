@@ -110,7 +110,7 @@ internal class LibraryState(val viewModel: MainViewModel, val context: Context, 
     fun triggerExport(book: BookEntity, fmt: String, mime: String) {
         scope.launch {
             val downloaded = viewModel.novels.downloadedChapterCount(book.id)
-            val missing = book.totalChapters - downloaded
+            val missing = maxOf(book.totalChapters - downloaded, viewModel.novels.pendingDownloadCount(book.id))
             if (missing > 0) {
                 pendingExportBook = book
                 pendingExportFormat = fmt

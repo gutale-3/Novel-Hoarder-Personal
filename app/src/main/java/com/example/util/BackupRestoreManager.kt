@@ -76,7 +76,7 @@ object BackupRestoreManager {
         val byBook = incoming.groupBy { it.bookId }
         val merged = ArrayList<ChapterEntity>(incoming.size)
         for ((bookId, list) in byBook) {
-            val localById = list.map { it.id }.chunked(300).flatMap { repository.restoreRows(it) }.associateBy { it.id }
+            val localById = list.map { it.id }.chunked(300).flatMap { repository.chaptersByIds(it) }.associateBy { it.id }
             require(localById.values.all { it.bookId == bookId }) { "Conflicting chapter ID" }
             for (inc in list) {
                 val existing = localById[inc.id]

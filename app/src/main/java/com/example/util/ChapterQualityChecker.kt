@@ -33,14 +33,14 @@ object ChapterQualityChecker {
         "login to", "log in to continue", "sign in to", "limit exceeded", "rate limit",
         "too many requests", "access denied", "unauthorized", "create an account", "please register",
         "sign in with", "this chapter is locked", "chapter is not available", "unlock this chapter",
-        "purchase this chapter", "coins to unlock", "verify you are human", "just a moment"
+        "purchase this chapter", "coins to unlock", "verify you are human"
     )
 
     fun looksLikeErrorPage(text: String): Boolean {
         if (CloudflareDetector.isChallengeText(text)) return true
         if (text.length >= 2500) return false
         val lower = text.lowercase()
-        return ERROR_MARKERS.any { lower.contains(it) }
+        return lower.trim().trimEnd('.', '…') == "just a moment" || ERROR_MARKERS.any { lower.contains(it) }
     }
 
     /**
@@ -117,7 +117,7 @@ object ChapterQualityChecker {
 
         val numbers = live.map { it.chapterNumber }.filter { it > 0 }.toSortedSet()
         val missing = if (numbers.size >= 2) {
-            (numbers.first()..numbers.last()).filter { it !in numbers }
+            (numbers.first()..numbers.last()).asSequence().filter { it !in numbers }.take(10000).toList()
         } else emptyList()
 
         return Report(issues.sortedBy { it.chapter.chapterNumber }, missing, downloaded.size)
