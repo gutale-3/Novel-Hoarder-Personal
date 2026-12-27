@@ -115,6 +115,24 @@ for (const [key, body] of [["manifest.json","123456"], ["book_a.json","123456"],
   assert.equal((await put("book_2.json")).status, 204);
 }
 
+// A stalled upload must not hold up another phone, and progress is saved even when list() is refused.
+{
+  const env = { SYNC: makeKv() };
+  const space = "d".repeat(32);
+  const stalled = new Request(`https://sync.test/v1/${space}/book_1.json`, {
+    method: "PUT", headers: { "X-Sync-Token": "1".repeat(32) }, body: new ReadableStream({}), duplex: "half",
+  });
+  worker.fetch(stalled, env);
+  const other = call(env, "PUT", `/v1/${space}/book_2.json`, "1".repeat(32), "abc");
+  const result = await Promise.race([other, new Promise((r) => setTimeout(r, 1000, null))]);
+  assert.equal(result?.status, 204);
+}
+{
+  const env = { SYNC: makeKv() };
+  env.SYNC.list = async () => { throw new Error("list limit"); };
+  assert.equal((await call(env, "PUT", "/v1/" + "e".repeat(32) + "/manifest.json", "1".repeat(32), "abc")).status, 204);
+}
+
 // 1. Auth, read/write, and 10 rapid back-to-back uploads (MUST NOT hit CF KV 1-write/sec hot key
 //    and MUST perform only 1 KV write per blob after initial __auth write!).
 {

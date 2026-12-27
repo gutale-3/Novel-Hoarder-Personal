@@ -6,8 +6,8 @@
  * service only ever sees random-looking ids and encrypted bytes.
  *
  *   GET    /v1/<space>/<name>   -> the blob, or 404
- *   PUT    /v1/<space>/<name>   -> stores the blob (1 KV write only — no hot-key quota writes,
- *                                  and ZERO KV list() calls on manifest or existing book updates!)
+ *   PUT    /v1/<space>/<name>   -> stores the blob (1 KV write only; sizes come from one
+ *                                  cached list() per 5 minutes)
  *   DELETE /v1/<space>          -> paginated delete (<=40 keys/req to stay under CF's 50-subrequest
  *                                  Free-plan cap). Deletes all data blobs FIRST, then __auth LAST.
  *                                  Returns 200 {"complete":false,"deleted":N} while more remain,
@@ -105,13 +105,17 @@ async function loadSpaceUsage(env, space, now = Date.now()) {
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
 
+  // Another upload may have finished the same scan first: share its entry, with the space it reserved.
+  const raced = cache.get(space);
+  if (raced && raced !== hit) return raced;
+
   const entry = { textKeys, metaKeys, totalBytes, keys, checkedAt: now };
   if (cache.size > 200) cache.clear();
   cache.set(space, entry);
   return entry;
 }
 
-function updateCachedUsageAfterPut(env, space, name, bodyLength) {
+function reserveSpace(env, space, name, bodyLength) {
   const cache = getSpaceCache(env);
   const entry = cache.get(space);
   if (!entry) return;
@@ -128,7 +132,14 @@ function updateCachedUsageAfterPut(env, space, name, bodyLength) {
 // All stored objects share a byte budget. Use one inventory per cache window.
 async function checkSpaceQuota(env, space, name, bodyLength, maxTextKeys, maxMetaKeys, maxSpaceBytes) {
   const isText = name.startsWith("text_");
-  const usage = await loadSpaceUsage(env, space);
+  let usage;
+  try {
+    usage = await loadSpaceUsage(env, space);
+  } catch (e) {
+    // The daily list() allowance can run out: reading progress must still be saved then.
+    if (isText) throw e;
+    return null;
+  }
   if (!isText && !usage.keys.has(name) && usage.metaKeys >= maxMetaKeys) {
     return "novel metadata key limit reached";
   }
@@ -138,32 +149,14 @@ async function checkSpaceQuota(env, space, name, bodyLength, maxTextKeys, maxMet
   const nextTotalBytes = usage.totalBytes - existingBytes + bodyLength;
   if (isText && !exists && nextTextKeys > maxTextKeys) return "chapter text storage key limit reached";
   if (nextTotalBytes > maxSpaceBytes && bodyLength > existingBytes) return "space storage byte limit reached";
+  // Reserved before anything else runs, so two uploads can't both use the last of the space. Uploads never
+  // wait for each other: one stalled phone would hold up all the others.
+  reserveSpace(env, space, name, bodyLength);
   return null;
-}
-
-// Prevent concurrent writes in one isolate from spending the same remaining space.
-// Independent KV replicas still require server-side reconciliation for strict global limits.
-const pending = new WeakMap();
-async function serialized(env, space, action) {
-  let queues = pending.get(env.SYNC);
-  if (!queues) pending.set(env.SYNC, queues = new Map());
-  const prior = queues.get(space) || Promise.resolve();
-  const current = prior.catch(() => {}).then(action);
-  queues.set(space, current);
-  try { return await current; }
-  finally { if (queues.get(space) === current) queues.delete(space); }
 }
 
 export default {
   async fetch(request, env) {
-    const space = new URL(request.url).pathname.split("/")[2];
-    if (space && (request.method === "PUT" || request.method === "DELETE")) {
-      return serialized(env, space, () => this.handle(request, env));
-    }
-    return this.handle(request, env);
-  },
-
-  async handle(request, env) {
     if (!checkRateLimit(request)) {
       return new Response("rate limit exceeded", { status: 429, headers: { "Retry-After": "60" } });
     }
@@ -282,9 +275,13 @@ export default {
       );
       if (quotaErr) return new Response(quotaErr, { status: 413 });
 
-      if (!stored) await env.SYNC.put(authKey, tokenHash);
-      await env.SYNC.put(`${space}/${name}`, body, { metadata: { bytes: byteLength } });
-      updateCachedUsageAfterPut(env, space, name, byteLength);
+      try {
+        if (!stored) await env.SYNC.put(authKey, tokenHash);
+        await env.SYNC.put(`${space}/${name}`, body, { metadata: { bytes: byteLength } });
+      } catch (e) {
+        getSpaceCache(env).delete(space); // the reserved space was not used
+        throw e;
+      }
       return new Response(null, { status: 204 });
     }
 
