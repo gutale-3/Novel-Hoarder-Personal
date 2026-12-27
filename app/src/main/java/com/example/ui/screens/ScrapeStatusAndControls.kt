@@ -88,7 +88,8 @@ internal fun SmartSyncCard(viewModel: MainViewModel) {
                     shape = DesignTokens.ShapeMd,
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("btn_search_missing")
+                        .testTag("btn_search_missing"),
+                    contentPadding = PaddingValues(horizontal = 8.dp)
                 ) {
                     if (viewModel.isSearchingMissing) {
                         CircularProgressIndicator(
@@ -234,7 +235,8 @@ internal fun DownloadControls(viewModel: MainViewModel) {
                     modifier = Modifier
                         .weight(1.6f)
                         .height(50.dp)
-                        .testTag("scrape_start_btn")
+                        .testTag("scrape_start_btn"),
+                    contentPadding = PaddingValues(horizontal = 8.dp)
                 ) {
                     Icon(imageVector = Icons.Default.Download, contentDescription = "Start Download")
                     Spacer(modifier = Modifier.width(8.dp))
@@ -247,11 +249,12 @@ internal fun DownloadControls(viewModel: MainViewModel) {
                     modifier = Modifier
                         .weight(1f)
                         .height(50.dp)
-                        .testTag("scrape_clear_logs_btn")
+                        .testTag("scrape_clear_logs_btn"),
+                    contentPadding = PaddingValues(horizontal = 8.dp)
                 ) {
-                    Icon(imageVector = Icons.Default.DeleteOutline, contentDescription = "Clear logs")
+                    Icon(imageVector = Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Clear Log", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    Text("Clear log", fontWeight = FontWeight.SemiBold)
                 }
             }
         }

@@ -9,8 +9,8 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Everything the cloud sync needs is derived from the sync password, on the phone:
- *  - [space]: which mailbox on the server (same password = same mailbox on every phone)
+ * Everything the cloud sync needs is derived from the username and password, on the phone:
+ *  - [space]: which mailbox on the server (a fingerprint of the username)
  *  - [token]: proves to the server that this phone knows the password
  *  - [key]: encrypts everything before it leaves the phone (AES-256-GCM)
  * The password itself is never stored or sent.
@@ -37,10 +37,44 @@ class SyncCrypto private constructor(val space: String, val token: String, priva
     companion object {
         private const val ITERATIONS = 120_000
 
+        private const val ACCOUNT_ITERATIONS = 300_000
+        private const val ACCOUNT_SALT = "inkvault-account-v1|"
+        private val USERNAME = Regex("[a-z0-9._-]{3,30}")
+
+        private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+        private fun derive(password: String, salt: String, iterations: Int, bits: Int): ByteArray =
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(PBEKeySpec(password.trim().toCharArray(), salt.toByteArray(), iterations, bits)).encoded
+
+        /** "Admin " and "admin" are the same person. */
+        fun cleanUsername(username: String): String = username.trim().lowercase(java.util.Locale.ROOT)
+
+        /** What is wrong with [username], or null when it can be used. */
+        fun usernameProblem(username: String): String? =
+            if (USERNAME.matches(cleanUsername(username))) null
+            else "Usernames are 3 to 30 letters, numbers, dots, dashes or underscores"
+
+        fun passwordProblem(password: String): String? =
+            if (password.trim().length >= 8) null else "The password needs at least 8 characters"
+
+        /**
+         * The mailbox depends on the username only, so the server can tell a wrong password from a new
+         * account. The password never leaves the phone and the server can't read what it stores.
+         */
+        fun fromAccount(username: String, password: String): SyncCrypto {
+            val name = cleanUsername(username)
+            val bytes = derive(password, ACCOUNT_SALT + name, ACCOUNT_ITERATIONS, 384)
+            val mailbox = java.security.MessageDigest.getInstance("SHA-256").digest((ACCOUNT_SALT + name).toByteArray())
+            return SyncCrypto(
+                space = hex(mailbox.copyOf(16)),
+                token = hex(bytes.copyOfRange(32, 48)),
+                key = bytes.copyOfRange(0, 32)
+            )
+        }
+
+        /** Phones set up before usernames: everything, the mailbox too, comes from the password. */
         fun fromPassword(password: String): SyncCrypto {
-            val spec = PBEKeySpec(password.trim().toCharArray(), "inkvault-sync-v1".toByteArray(), ITERATIONS, 512)
-            val bytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-            fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+            val bytes = derive(password, "inkvault-sync-v1", ITERATIONS, 512)
             return SyncCrypto(
                 space = hex(bytes.copyOfRange(32, 48)),
                 token = hex(bytes.copyOfRange(48, 64)),

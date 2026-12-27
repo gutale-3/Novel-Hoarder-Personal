@@ -4,13 +4,12 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** The Inkvault sync service: encrypted named blobs in the password's mailbox. */
+/** The Inkvault sync service: encrypted named blobs in the account's mailbox. */
 class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
 
-    class WrongPasswordException : Exception("This sync password is already used with different data")
+    class WrongPasswordException : Exception("Wrong password")
     class SpaceLockedException(val spaceId: String) : Exception(
-        "This sync server is locked to a different Sync Space ID (your password's ID is $spaceId). " +
-            "Use your existing sync password, or re-deploy the sync server with ALLOWED_SPACES including $spaceId."
+        "This sync server is locked and doesn't know this account (ID $spaceId). Sign in with a username, or create an account."
     )
     class RateLimitException(val retryAfterSeconds: Int) : java.io.IOException(
         "Sync server rate limit reached (429) — will resume automatically in ${retryAfterSeconds}s"
@@ -37,6 +36,30 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
             readTimeout = 30_000
             setRequestProperty("X-Sync-Token", crypto.token)
         }
+
+    /** Checks the username and password, or with [create] registers them. Throws with a message for the person. */
+    fun signIn(create: Boolean) {
+        val c = (URL("${baseUrl.trimEnd('/')}/v1/${crypto.space}").openConnection() as HttpURLConnection).apply {
+            requestMethod = if (create) "PUT" else "GET"
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            setRequestProperty("X-Sync-Token", crypto.token)
+            if (create) { doOutput = true; setFixedLengthStreamingMode(0) }
+        }
+        try {
+            if (create) c.outputStream.close()
+            when (c.responseCode) {
+                201, 204 -> {}
+                403 -> throw WrongPasswordException()
+                404 -> throw java.io.IOException("There is no account with that username. Check the spelling. If you just created it, wait a minute and try again.")
+                409 -> throw java.io.IOException("That username is taken. If it is yours, sign in instead.")
+                429 -> throw java.io.IOException("Too many tries. Wait a minute, then try again.")
+                507 -> throw java.io.IOException("This sync server has no room for more accounts.")
+                405 -> throw java.io.IOException("This sync server is too old for usernames and needs updating.")
+                else -> throw java.io.IOException("Sync service answered ${c.responseCode}")
+            }
+        } finally { c.disconnect() }
+    }
 
     /** The decrypted text, or null when nothing is stored under [name] yet. */
     fun read(name: String): String? {

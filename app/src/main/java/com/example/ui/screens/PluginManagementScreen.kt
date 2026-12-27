@@ -292,7 +292,7 @@ private fun SitesTopBar(state: SitesScreenState, onBack: () -> Unit) = with(stat
     TopAppBar(
         title = {
             Text(
-                if (activeTopTab == 2) "Site Diagnostics" else "Sites & Add-ons",
+                if (activeTopTab == 2) "Site Diagnostics" else "Sites",
                 maxLines = 1,
                 overflow = TextDefaults.OVERFLOW
             )

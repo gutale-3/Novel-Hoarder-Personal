@@ -13,8 +13,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,14 +20,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /**
- * "Sync between phones": type the same sync password on each phone and your library, read
+ * "Sync between phones": sign in with the same username and password on each phone and your library, read
  * marks, bookmarks and where you are keep in step automatically, like a watch history.
  */
 @Composable
@@ -42,9 +38,8 @@ fun PhoneSyncCard() {
     val spaceId = remember(refresh) { sync.spaceId() }
     val last = remember(refresh) { sync.lastSync() }
     val error = remember(refresh) { sync.lastError() }
-    var alreadyInUse by remember { mutableStateOf(false) }
-    var password by remember { mutableStateOf("") }
-    var show by remember { mutableStateOf(false) }
+    val username = remember(refresh) { sync.username() }
+    var switching by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var serviceUrl by remember { mutableStateOf(sync.serviceUrl()) }
@@ -61,6 +56,25 @@ fun PhoneSyncCard() {
         )
     }
 
+    fun connect(login: SyncLogin) {
+        working = true
+        message = if (login is SyncLogin.Create) "Creating your account…" else "Signing in…"
+        scope.launch {
+            val r = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                when (login) {
+                    is SyncLogin.SignIn -> sync.signIn(login.username, login.password, create = false)
+                    is SyncLogin.Create -> sync.signIn(login.username, login.password, create = true)
+                    is SyncLogin.OldPassword -> sync.setPassword(login.password).onFailure { sync.signOut() }
+                }
+            }
+            if (r.isSuccess || sync.username() != username) switching = false
+            report(r)
+            working = false
+            refresh++
+            if (sync.hasPassword()) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { sync.syncText() }
+        }
+    }
+
     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -70,7 +84,7 @@ fun PhoneSyncCard() {
                 if (on) Text("On", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
             }
             Text(
-                "Keep your library, chapters, and reading spot in sync across phones with one password. " +
+                "Keep your library, chapters, and reading spot in sync on every device where you sign in. " +
                     "Everything is end-to-end encrypted before it leaves your phone.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -87,63 +101,21 @@ fun PhoneSyncCard() {
             }
 
             if (!on) {
-                val trimmedPw = password.trim()
-                val pwStrength = when {
-                    trimmedPw.length < 8 -> null
-                    trimmedPw.length < 12 -> "Too short — a new sync password needs 12+ characters"
-                    trimmedPw.any { it.isDigit() } && trimmedPw.any { it.isLetter() } && trimmedPw.length >= 14 -> "Strong password"
-                    else -> "Good — 14+ characters with numbers/symbols is even safer"
-                }
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("Sync password (12+ characters)") },
-                    singleLine = true,
-                    visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { show = !show }) {
-                            Icon(if (show) Icons.Default.VisibilityOff else Icons.Default.Visibility, "Show password")
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (pwStrength != null) {
-                    Text(
-                        pwStrength,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (trimmedPw.length < 12) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                    )
-                }
-                // Phones set up before the longer minimum must still be able to add another one.
-                if (trimmedPw.length in 8..11) {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { alreadyInUse = !alreadyInUse },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(checked = alreadyInUse, onCheckedChange = { alreadyInUse = it })
-                        Text("My other phone already uses this password", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                Text(
-                    "Use the same long, unique passphrase on your other phone. It can't be recovered, so save it somewhere safe.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Button(
-                    enabled = !working && (trimmedPw.length >= 12 || trimmedPw.length >= 8 && alreadyInUse) && sync.serviceUrl().isNotBlank(),
-                    onClick = {
-                        working = true
-                        message = "Connecting…"
-                        scope.launch {
-                            val r = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { sync.setPassword(password) }
-                            report(r)
-                            if (r.isFailure) sync.signOut() else password = ""
-                            working = false
-                            refresh++
-                        }
-                    }
-                ) { Text(if (working) "Connecting…" else "Turn on sync") }
+                SyncAccountForm(working, allowOldPassword = true, onSubmit = ::connect)
             } else {
+                if (username != null) {
+                    Text("Signed in as $username", fontWeight = FontWeight.SemiBold)
+                } else if (switching) {
+                    Text(
+                        "Create an account here, then sign in with it on your other devices. Your novels stay on this phone.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    SyncAccountForm(working, allowOldPassword = false, onSubmit = ::connect)
+                    TextButton(enabled = !working, onClick = { switching = false }) { Text("Not now") }
+                } else {
+                    Text("This phone still uses an old sync password.", style = MaterialTheme.typography.bodySmall)
+                    Button(enabled = !working, onClick = { switching = true }) { Text("Use a username instead") }
+                }
                 Text(
                     when {
                         error != null -> "Last sync failed: $error"
@@ -153,7 +125,7 @@ fun PhoneSyncCard() {
                     style = MaterialTheme.typography.bodySmall,
                     color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (!spaceId.isNullOrBlank()) {
+                if (username == null && !spaceId.isNullOrBlank()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -234,7 +206,7 @@ fun PhoneSyncCard() {
                             Text(
                                 "This removes your encrypted copy from the sync server and signs out on this phone. " +
                                     "Novels saved on this phone are NOT deleted.\n\n" +
-                                    "Important: Turn off sync on any other phone first — otherwise its next sync will upload its library back to the server."
+                                    "Important: Sign out on any other phone first — otherwise its next sync will upload its library back to the server."
                             )
                         },
                         confirmButton = {
@@ -276,7 +248,7 @@ fun PhoneSyncCard() {
                         }
                     }) { Text("Sync now") }
                     TextButton(enabled = !working, onClick = { sync.signOut(); message = null; refresh++ }) {
-                        Text("Turn off on this phone")
+                        Text("Sign out")
                     }
                 }
                 TextButton(

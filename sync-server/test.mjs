@@ -245,6 +245,34 @@ for (const [key, body] of [["text_a.json","123456"], ["text_b.json","漢字"]]) 
   }
 }
 
+// 4b. Accounts: create, sign in, wrong password, taken username, and only a few on a locked server.
+{
+  const env = { SYNC: makeKv(), ALLOWED_SPACES: "c".repeat(32) };
+  const [me, tok, other] = ["1a".repeat(16), "5".repeat(32), "6".repeat(32)];
+  const go = async (method, space, token, body, ip) => (await call(env, method, `/v1/${space}`, token, body, ip)).status;
+  assert.equal(await go("GET", me, tok), 404);
+  assert.equal(await go("PUT", me, tok), 201);
+  assert.equal(await go("PUT", me, tok), 204, "creating it again with the same password just signs in");
+  assert.equal(await go("PUT", me, other), 409);
+  assert.equal(await go("GET", me, tok), 204);
+  assert.equal(await go("GET", me, other), 403);
+  assert.equal((await call(env, "PUT", `/v1/${me}/manifest.json`, tok, "mine")).status, 204);
+  assert.equal(await (await call(env, "GET", `/v1/${me}/manifest.json`, tok)).text(), "mine");
+  assert.equal((await call(env, "GET", `/v1/${me}/manifest.json`, other)).status, 403);
+
+  const pause = () => new Promise((r) => setTimeout(r, 1050)); // one write a second to the account list
+  await pause(); assert.equal(await go("PUT", "2a".repeat(16), other), 201);
+  await pause(); assert.equal(await go("PUT", "3a".repeat(16), other), 201);
+  await pause(); assert.equal(await go("PUT", "4a".repeat(16), other), 507);
+  assert.equal((await call(env, "PUT", `/v1/${"4a".repeat(16)}/manifest.json`, other, "x")).status, 403);
+  assert.equal(await go("DELETE", me, tok), 204);
+  await pause(); assert.equal(await go("PUT", "4a".repeat(16), other), 201, "a deleted account makes room");
+
+  for (let i = 0; i < 10; i++) assert.equal(await go("GET", "2a".repeat(16), tok, undefined, "10.9.9.9"), 403);
+  assert.equal(await go("GET", "2a".repeat(16), other, undefined, "10.9.9.9"), 429, "guessing is stopped");
+  assert.equal(await go("GET", "2a".repeat(16), other, undefined, "10.9.9.8"), 204);
+}
+
 // 5. Paginated DELETE of 2,800 files under Cloudflare Workers' strict 50-subrequest Free-plan cap!
 {
   const kv = makeKv({ maxSubrequestsPerFetch: 50 });

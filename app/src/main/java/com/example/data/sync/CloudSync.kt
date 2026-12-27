@@ -59,7 +59,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     val handoffOffer: kotlinx.coroutines.flow.StateFlow<HandoffOffer?> get() = state.handoffOffer
     fun dismissHandoff() = state.dismissHandoff()
 
-    /** On when a sync password is set (cloud), or when folder sync is switched on. */
+    /** On when signed in (cloud), or when folder sync is switched on. */
     val isEnabled: Boolean get() = isCloud || (syncPrefs.getBoolean(KEY_ENABLED, false) && folder() != null)
     fun setEnabled(on: Boolean) = syncPrefs.edit().putBoolean(KEY_ENABLED, on).apply()
 
@@ -71,7 +71,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     private fun cloudCrypto(): SyncCrypto? = SyncCrypto.import(syncPrefs.getString(KEY_CLOUD, null))
     val isCloud: Boolean get() = cloudCrypto() != null && serviceUrl().isNotBlank()
     fun hasPassword(): Boolean = cloudCrypto() != null
-    /** 32-hex cloud space ID derived from the sync password (used for ALLOWED_SPACES on private servers). */
+    /** Null when signed out, or when signed in with an old password without a username. */
+    fun username(): String? = syncPrefs.getString(KEY_USERNAME, null)?.takeIf { hasPassword() }
+    /** 32-hex cloud space ID of this account (used for ALLOWED_SPACES on private servers). */
     fun spaceId(): String? = cloudCrypto()?.space
 
     fun serviceUrl(): String = syncPrefs.getString(KEY_SERVICE_URL, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_SERVICE_URL
@@ -80,13 +82,54 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     fun lastSync(): Long = syncPrefs.getLong(KEY_LAST, 0L)
     fun lastError(): String? = syncPrefs.getString(KEY_ERROR, null)
 
-    /** Turns on cloud sync with [password] (the same on every phone) and syncs right away. */
+    /**
+     * Connects this phone to an account, creating it first with [create], and syncs right away. Until the
+     * server has accepted the username and password nothing changes, so an earlier sign-in keeps working.
+     */
+    suspend fun signIn(username: String, password: String, create: Boolean): Result<Summary> {
+        val crypto = try {
+            SyncCrypto.usernameProblem(username)?.let { throw IllegalArgumentException(it) }
+            if (create) SyncCrypto.passwordProblem(password)?.let { throw IllegalArgumentException(it) }
+            withContext(Dispatchers.Default) { SyncCrypto.fromAccount(username, password) }
+                .also { withContext(Dispatchers.IO) { CloudStore(serviceUrl(), it).signIn(create) } }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        // A chapter copy still running for the previous account must not write its notes into this one.
+        cancelTextSync = true
+        try {
+            mutex.withLock {
+                textMutex.withLock {
+                    syncPrefs.edit().apply {
+                        state.clearCloudSyncCache(this)
+                        putString(KEY_CLOUD, crypto.export())
+                        putString(KEY_USERNAME, SyncCrypto.cleanUsername(username))
+                    }.apply()
+                }
+            }
+        } finally {
+            cancelTextSync = false
+        }
+        // The server can take up to a minute to know a brand-new account everywhere.
+        var result = syncNow()
+        for (seconds in ACCOUNT_RETRY_SECONDS) {
+            if (result.exceptionOrNull() !is CloudStore.SpaceLockedException) break
+            kotlinx.coroutines.delay(seconds * 1000L)
+            result = syncNow()
+        }
+        return result
+    }
+
+    /** For phones set up before usernames. Turns on cloud sync with [password] (the same on every phone) and syncs right away. */
     suspend fun setPassword(password: String): Result<Summary> {
         cancelTextSync = false
         val crypto = withContext(Dispatchers.Default) { SyncCrypto.fromPassword(password) }
         syncPrefs.edit().apply {
             state.clearCloudSyncCache(this)
             putString(KEY_CLOUD, crypto.export())
+            remove(KEY_USERNAME)
         }.apply()
         return syncNow()
     }
@@ -95,6 +138,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         runCatching { com.example.background.TextSyncWorker.cancelNow(context) }
         syncPrefs.edit().apply {
             remove(KEY_CLOUD)
+            remove(KEY_USERNAME)
             state.clearCloudSyncCache(this)
         }.apply()
     }
@@ -511,7 +555,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 override fun deleteLegacyTextFiles() = cloud.deleteLegacyTextFiles()
             }
         }
-        val tree = folder() ?: throw IllegalStateException("Set a sync password (or choose a backup folder) first")
+        val tree = folder() ?: throw IllegalStateException("Sign in to sync (or choose a backup folder) first")
         val dir = SyncFolder(tree)
         return object : Store {
             override val id = "folder"
@@ -620,6 +664,8 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         internal const val KEY_LOCAL_STAMPS = "local_book_stamps"
         private const val KEY_LEGACY_DONE = "legacy_imported"
         private const val KEY_CLOUD = "cloud_crypto"
+        private const val KEY_USERNAME = "cloud_username"
+        private val ACCOUNT_RETRY_SECONDS = listOf(3, 7, 15, 20, 20)
         private const val KEY_SERVICE_URL = "service_url"
         internal const val KEY_HANDOFF = "handoff_offer"
         /** The Inkvault sync service (sync-server/ in the repo), on the owner's Cloudflare account. */

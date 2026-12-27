@@ -8,16 +8,21 @@
  *   GET    /v1/<space>/<name>   -> the blob, or 404
  *   PUT    /v1/<space>/<name>   -> stores the blob (1 KV write; no list() for the manifest or
  *                                  an existing novel, one cached scan for the rest)
+ *   GET    /v1/<space>          -> signs in: 204, 404 (no such account) or 403 (wrong password)
+ *   PUT    /v1/<space>          -> creates an account: 201, 409 (username taken) or 507 (no room for more)
  *   DELETE /v1/<space>          -> paginated delete (<=40 keys/req to stay under CF's 50-subrequest
  *                                  Free-plan cap). Deletes all data blobs FIRST, then __auth LAST.
  *                                  Returns 200 {"complete":false,"deleted":N} while more remain,
  *                                  and 204 once everything including __auth is gone.
+ *
+ * <space> is a fingerprint of the username (or, for phones set up before usernames, of the password).
  *
  * Every request carries X-Sync-Token (also derived from the password). The first write to a
  * space records a hash of it; afterwards only requests with the same token are accepted.
  *
  * Optional Cloudflare Worker env vars:
  *   - ALLOWED_SPACES: comma-separated 32-hex space IDs allowed to access this Worker (blocks strangers).
+ *   - MAX_ACCOUNTS: on a locked Worker, how many accounts can be created besides ALLOWED_SPACES (default 3).
  *   - MAX_SPACE_KEYS: max chapter text bundles (text_*) per space (default 2500).
  *   - MAX_META_KEYS: max novel metadata keys (non-text_*) per space (default 1000).
  *   - MAX_SPACE_BYTES: max total stored bytes per space via KV key metadata (default 250 MB).
@@ -31,6 +36,9 @@ const DEFAULT_MAX_SPACE_BYTES = 250 * 1024 * 1024;
 const DEFAULT_MAX_DELETES_PER_REQUEST = 40;
 const MAX_REQUESTS_PER_MINUTE = 240;
 const RATE_WINDOW_MS = 60_000;
+const DEFAULT_MAX_ACCOUNTS = 3;
+const ACCOUNTS_KEY = "__accounts"; // spaces created with a username on a locked Worker
+const MAX_WRONG_PASSWORDS_PER_MINUTE = 10;
 const QUOTA_CACHE_TTL_MS = 5 * 60_000;
 const ITEM_PATH = /^\/v1\/([0-9a-f]{32})\/([A-Za-z0-9._-]{1,100})$/;
 const SPACE_PATH = /^\/v1\/([0-9a-f]{32})$/;
@@ -54,7 +62,7 @@ function checkRateLimit(request, now = Date.now()) {
   const ip = request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "unknown";
   let bucket = ipHits.get(ip);
   if (!bucket || now - bucket.start >= RATE_WINDOW_MS) {
-    bucket = { start: now, count: 0 };
+    bucket = { start: now, count: 0, wrong: 0 };
     ipHits.set(ip, bucket);
   }
   bucket.count += 1;
@@ -63,7 +71,39 @@ function checkRateLimit(request, now = Date.now()) {
       if (now - v.start >= RATE_WINDOW_MS) ipHits.delete(k);
     }
   }
-  return bucket.count <= MAX_REQUESTS_PER_MINUTE;
+  return bucket.count <= MAX_REQUESTS_PER_MINUTE && bucket.wrong < MAX_WRONG_PASSWORDS_PER_MINUTE;
+}
+
+/** Counted, so a password can't be guessed by trying many. */
+function wrongPassword(request) {
+  const ip = request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "unknown";
+  const bucket = ipHits.get(ip);
+  if (bucket) bucket.wrong += 1;
+  return new Response("wrong password", { status: 403 });
+}
+
+async function readAccounts(env) {
+  try { return JSON.parse((await env.SYNC.get(ACCOUNTS_KEY)) || "[]"); } catch { return []; }
+}
+
+async function createAccount(env, space, tokenHash) {
+  if (!isSpaceAllowed(env, space)) {
+    const accounts = await readAccounts(env);
+    if (!accounts.includes(space)) {
+      if (accounts.length >= (Number(env.MAX_ACCOUNTS) || DEFAULT_MAX_ACCOUNTS)) {
+        return new Response("no room for more accounts", { status: 507 });
+      }
+      await env.SYNC.put(ACCOUNTS_KEY, JSON.stringify([...accounts, space]));
+    }
+  }
+  await env.SYNC.put(`${space}/__auth`, tokenHash);
+  return new Response(null, { status: 201 });
+}
+
+/** A deleted account makes room for a new one. */
+async function forgetAccount(env, space) {
+  const accounts = await readAccounts(env);
+  if (accounts.includes(space)) await env.SYNC.put(ACCOUNTS_KEY, JSON.stringify(accounts.filter((s) => s !== space)));
 }
 
 function isSpaceAllowed(env, space) {
@@ -188,13 +228,21 @@ export default {
     // invocation to stay under Cloudflare Workers' 50-subrequest Free-plan limit.
     const spaceMatch = url.pathname.match(SPACE_PATH);
     if (spaceMatch) {
-      if (request.method !== "DELETE") return new Response("method not allowed", { status: 405 });
       const [, space] = spaceMatch;
-      if (!isSpaceAllowed(env, space)) return new Response("forbidden", { status: 403 });
       const authKey = `${space}/__auth`;
       const stored = await env.SYNC.get(authKey);
+      if (request.method === "GET") {
+        if (!stored) return new Response("no such account", { status: 404 });
+        return stored === tokenHash ? new Response(null, { status: 204 }) : wrongPassword(request);
+      }
+      if (request.method === "PUT") {
+        if (!stored) return createAccount(env, space, tokenHash);
+        return stored === tokenHash ? new Response(null, { status: 204 }) : new Response("username taken", { status: 409 });
+      }
+      if (request.method !== "DELETE") return new Response("method not allowed", { status: 405 });
+      if (!stored && !isSpaceAllowed(env, space)) return new Response("forbidden", { status: 403 });
       if (!stored) return new Response(null, { status: 204 });
-      if (stored !== tokenHash) return new Response("wrong password", { status: 403 });
+      if (stored !== tokenHash) return wrongPassword(request);
 
       getSpaceCache(env).delete(space);
 
@@ -243,6 +291,7 @@ export default {
           );
         }
         await env.SYNC.delete(authKey);
+        await forgetAccount(env, space);
       } else if (!legacyOnly && typeof env.SYNC.delete === "function") {
         await env.SYNC.delete(authKey);
       }
@@ -253,14 +302,14 @@ export default {
     if (!m) return new Response("not found", { status: 404 });
     const [, space, name] = m;
     if (name.startsWith("__")) return new Response("reserved name", { status: 400 });
-    if (!isSpaceAllowed(env, space)) return new Response("forbidden", { status: 403 });
-
     const authKey = `${space}/__auth`;
     const stored = await env.SYNC.get(authKey);
+    // An account exists only if it was let in when it was created.
+    if (!stored && !isSpaceAllowed(env, space)) return new Response("forbidden", { status: 403 });
 
     if (request.method === "GET") {
       if (!stored) return new Response(null, { status: 404 });
-      if (stored !== tokenHash) return new Response("wrong password", { status: 403 });
+      if (stored !== tokenHash) return wrongPassword(request);
       const val = await env.SYNC.get(`${space}/${name}`);
       if (val === null) return new Response(null, { status: 404 });
       return new Response(val, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
@@ -268,7 +317,7 @@ export default {
 
     if (request.method === "DELETE") {
       if (!stored) return new Response(null, { status: 204 });
-      if (stored !== tokenHash) return new Response("wrong password", { status: 403 });
+      if (stored !== tokenHash) return wrongPassword(request);
       if (typeof env.SYNC.delete === "function") {
         await env.SYNC.delete(`${space}/${name}`);
       }
@@ -277,7 +326,7 @@ export default {
     }
 
     if (request.method === "PUT") {
-      if (stored && stored !== tokenHash) return new Response("wrong password", { status: 403 });
+      if (stored && stored !== tokenHash) return wrongPassword(request);
       const body = await request.text();
       const byteLength = new TextEncoder().encode(body).byteLength;
       const maxBlob = Number(env.MAX_BYTES) || MAX_BYTES;

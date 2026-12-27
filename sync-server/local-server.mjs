@@ -5,6 +5,7 @@ import worker from "./worker.js";
 
 const kv = new Map(); // key -> { value, metadata }
 const env = {
+  ALLOWED_SPACES: process.env.ALLOWED_SPACES,
   SYNC: {
     get: async (k) => (kv.has(k) ? kv.get(k).value : null),
     put: async (k, v, opts = {}) => void kv.set(k, { value: v, metadata: opts.metadata ?? null }),
@@ -36,4 +37,4 @@ http.createServer(async (req, res) => {
   );
   res.writeHead(r.status, Object.fromEntries(r.headers));
   res.end(Buffer.from(await r.arrayBuffer()));
-}).listen(port, () => console.log("listening " + port));
+}).listen(port, function () { console.log("listening " + this.address().port); });

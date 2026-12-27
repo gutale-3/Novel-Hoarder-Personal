@@ -10,6 +10,7 @@
 #                           If omitted on re-deploy, any existing ALLOWED_SPACES binding on the
 #                           Worker is preserved automatically so re-running deploy.sh never wipes it.
 #                           Set ALLOWED_SPACES=none to explicitly open access to all passwords.
+#   MAX_ACCOUNTS          - Accounts that can be created besides ALLOWED_SPACES (default 3)
 #   MAX_SPACE_KEYS        - Override max chapter text bundles per space (default 2500)
 #   MAX_META_KEYS         - Override max metadata files per space (default 1000)
 #   MAX_SPACE_BYTES       - Override max total bytes per space (default 262144000 = 250 MB)
@@ -64,6 +65,7 @@ import json, os
 bindings = [{"type": "kv_namespace", "name": "SYNC", "namespace_id": os.environ["KV_ID"]}]
 for name, val in [
     ("ALLOWED_SPACES", os.environ.get("FINAL_ALLOWED", "")),
+    ("MAX_ACCOUNTS", os.environ.get("MAX_ACCOUNTS", "")),
     ("MAX_SPACE_KEYS", os.environ.get("MAX_SPACE_KEYS", "")),
     ("MAX_META_KEYS", os.environ.get("MAX_META_KEYS", "")),
     ("MAX_SPACE_BYTES", os.environ.get("MAX_SPACE_BYTES", "")),

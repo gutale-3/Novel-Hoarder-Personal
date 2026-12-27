@@ -80,42 +80,42 @@ fun UpdatesScreen(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        if (lastChecked == null) "Not checked yet"
-                        else "Checked ${DateUtils.getRelativeTimeSpanString(lastChecked)}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        if (withNew.isEmpty()) "Checks follow your Wi-Fi & quiet-hours rules"
-                        else "${withNew.size} novel(s) have new chapters",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                TextButton(onClick = { showLimits = true }) { Text("Limits") }
-                FilledTonalButton(
-                    onClick = { ChapterUpdateWorker.checkNow(context) },
-                    enabled = !isChecking && !isWaiting
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Text(
+                    if (lastChecked == null) "Not checked yet"
+                    else "Checked ${DateUtils.getRelativeTimeSpanString(lastChecked)}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    if (withNew.isEmpty()) "Checks follow your Wi-Fi & quiet-hours rules"
+                    else "${withNew.size} novel(s) have new chapters",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (isWaiting) {
-                        Text("Waiting")
-                    } else if (isChecking) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Checking…")
-                    } else {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Check now")
+                    TextButton(onClick = { showLimits = true }) { Text("Limits") }
+                    Spacer(Modifier.width(8.dp))
+                    FilledTonalButton(
+                        onClick = { ChapterUpdateWorker.checkNow(context) },
+                        enabled = !isChecking && !isWaiting
+                    ) {
+                        if (isWaiting) {
+                            Text("Waiting")
+                        } else if (isChecking) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Checking…")
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Check now")
+                        }
                     }
                 }
             }
