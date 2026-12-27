@@ -125,17 +125,24 @@ internal object BackupArchive {
             }
             require(chapters.size == files.keys.count { it.startsWith("chapters/") })
             val covers = File(context.filesDir, "covers").apply { mkdirs() }
-            repeat(books.length()) { i ->
+            val copied = mutableListOf<File>()
+            try {
+              repeat(books.length()) { i ->
                 val b = books.getJSONObject(i)
                 val old = File(b.optString("coverLocalPath")).name
                 val cover = files["covers/$old"]
                 if (cover != null) {
                     val dest = File.createTempFile("restored-", ".img", covers)
+                    copied += dest
                     cover.copyTo(dest, overwrite = true)
                     b.put("coverLocalPath", dest.absolutePath)
                 } else b.remove("coverLocalPath")
+              }
+              return apply(root, chapters)
+            } catch (e: Throwable) {
+                copied.forEach { it.delete() }
+                throw e
             }
-            return apply(root, chapters)
         } finally { temp.deleteRecursively() }
     }
 }

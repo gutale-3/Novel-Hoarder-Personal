@@ -64,14 +64,8 @@ internal fun TtsPlaybackManager.scheduleExactSleepAlarm(triggerElapsedRealtime: 
                     pendingIntent
                 )
             }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            alarmManager.setExactAndAllowWhileIdle(
-                AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                triggerElapsedRealtime,
-                pendingIntent
-            )
         } else {
-            alarmManager.setExact(
+            alarmManager.setExactAndAllowWhileIdle(
                 AlarmManager.ELAPSED_REALTIME_WAKEUP,
                 triggerElapsedRealtime,
                 pendingIntent

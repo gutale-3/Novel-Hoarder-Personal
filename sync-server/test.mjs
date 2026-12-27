@@ -98,8 +98,7 @@ const call = (env, method, path, token, body, ip = `10.0.0.${(ipCounter++ % 200)
   );
 };
 
-for (const [key, body] of [["manifest.json","123456"], ["book_a.json","123456"],
-                           ["text_a.json","123456"], ["text_b.json","漢字"]]) {
+for (const [key, body] of [["text_a.json","123456"], ["text_b.json","漢字"]]) {
   const env = { SYNC: makeKv(), MAX_SPACE_BYTES: 5, MAX_BYTES: 20 };
   assert.equal((await call(env, "PUT", "/v1/" + "a".repeat(32) + "/" + key, "1".repeat(32), body)).status, 413);
   assert.equal(env.SYNC.size, 0);
@@ -109,10 +108,10 @@ for (const [key, body] of [["manifest.json","123456"], ["book_a.json","123456"],
   const env = { SYNC: makeKv(), MAX_SPACE_BYTES: "5" };
   const path = "/v1/" + "c".repeat(32) + "/";
   const put = (key) => call(env, "PUT", path + key, "1".repeat(32), "abc");
-  const pair = await Promise.all([put("book_1.json"), put("book_2.json")]);
+  const pair = await Promise.all([put("text_1.json"), put("text_2.json")]);
   assert.deepEqual(pair.map(r => r.status).sort(), [204, 413]);
-  assert.equal((await call(env, "DELETE", path + "book_1.json", "1".repeat(32))).status, 204);
-  assert.equal((await put("book_2.json")).status, 204);
+  assert.equal((await call(env, "DELETE", path + "text_1.json", "1".repeat(32))).status, 204);
+  assert.equal((await put("text_2.json")).status, 204);
 }
 
 // A stalled upload must not hold up another phone, and progress is saved even when list() is refused.
@@ -160,7 +159,7 @@ for (const [key, body] of [["manifest.json","123456"], ["book_a.json","123456"],
 }
 
 // 2. Total byte quota AND non-text key cap enforced via KV metadata with ZERO extra writes,
-//    including manifest and book updates.
+//    while the manifest, existing novels and new novels ALWAYS keep syncing when full!
 {
   const kv = makeKv();
   const env = {
@@ -179,14 +178,19 @@ for (const [key, body] of [["manifest.json","123456"], ["book_a.json","123456"],
   // Text uploads up to byte quota (40 bytes) succeed; exceeding byte quota returns 413
   assert.equal((await call(env, "PUT", `/v1/${space}/text_x_1_0.json`, tok, "x".repeat(25))).status, 204);
   assert.equal((await call(env, "PUT", `/v1/${space}/text_x_1_1.json`, tok, "y".repeat(25))).status, 413);
-  // One update fits, the next would exceed the budget.
+  // Full or not, reading progress is still saved.
   await new Promise((r) => setTimeout(r, 1050)); // respect 1-write/sec on same key
   assert.equal((await call(env, "PUT", `/v1/${space}/manifest.json`, tok, "m2-progress")).status, 204);
-  assert.equal((await call(env, "PUT", `/v1/${space}/book_1.json`, tok, "b1-progress")).status, 413);
+  assert.equal((await call(env, "PUT", `/v1/${space}/book_1.json`, tok, "b1-progress".repeat(9))).status, 204);
+  env.MAX_META_KEYS = "9";
+  assert.equal((await call(env, "PUT", `/v1/${space}/book_2.json`, tok, "b2")).status, 204);
+  // Their size does count: freeing one text file is not enough room for another.
+  assert.equal((await call(env, "DELETE", `/v1/${space}/text_x_1_0.json`, tok)).status, 204);
+  assert.equal((await call(env, "PUT", `/v1/${space}/text_x_1_1.json`, tok, "y".repeat(25))).status, 413);
 }
 
 // 3. Big library (2,400 files) MUST NOT burn Cloudflare's 1,000 list()/day limit!
-//    - Updating existing book_*.json + manifest.json uses one cached inventory.
+//    - Updating existing book_*.json + manifest.json uses ZERO list() calls, even on a cold server.
 //    - Uploading 50 new text_* bundles uses only 1 cached list scan (3 list calls, not 150!).
 {
   const kv = makeKv({ maxListsTotal: 1000 });
@@ -198,9 +202,9 @@ for (const [key, body] of [["manifest.json","123456"], ["book_a.json","123456"],
   assert.equal((await call(env, "PUT", `/v1/${space}/manifest.json`, tok, "m0")).status, 204);
   for (let i = 0; i < 50; i++) kv.seed(`${space}/book_${i}.json`, "meta");
   for (let i = 0; i < 2350; i++) kv.seed(`${space}/text_t_${i}.json`, "body");
-  assert.equal(kv.listCount, 1);
+  assert.equal(kv.listCount, 0);
 
-  // 400 reading-progress saves across existing books -> MUST use one cached inventory!
+  // 400 reading-progress saves across existing books -> MUST use ZERO list() calls!
   for (let round = 0; round < 8; round++) {
     for (let i = 0; i < 50; i++) {
       // distinct keys per second, or wait only if reusing same key
@@ -211,7 +215,13 @@ for (const [key, body] of [["manifest.json","123456"], ["book_a.json","123456"],
       }
     }
   }
-  assert.equal(kv.listCount, 1, "updates should reuse inventory");
+  assert.equal(kv.listCount, 0, "saving reading progress must use 0 list() calls");
+  await new Promise((r) => setTimeout(r, 1050)); // respect 1-write/sec on same key
+  for (let i = 0; i < 10; i++) { // a new KV object is a cold server with an empty cache
+    const cold = { SYNC: Object.create(kv) };
+    assert.equal((await call(cold, "PUT", `/v1/${space}/book_${10 + i}.json`, tok, "cold")).status, 204);
+  }
+  assert.equal(kv.listCount, 0, "nor after a cold start");
 
   // Uploading 50 brand-new text bundles into a 2,400-file library must reuse cached list count!
   for (let i = 0; i < 50; i++) {

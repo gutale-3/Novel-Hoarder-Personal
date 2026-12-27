@@ -415,7 +415,8 @@ class SettingsManager(val application: Application) {
                 contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                     val nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
                     if (nameIndex != -1 && cursor.moveToFirst()) {
-                        displayName = cursor.getString(nameIndex)
+                        // Only the last part of the name: it comes from another app.
+                        displayName = File(cursor.getString(nameIndex).orEmpty()).name.ifBlank { displayName }
                     }
                 }
 

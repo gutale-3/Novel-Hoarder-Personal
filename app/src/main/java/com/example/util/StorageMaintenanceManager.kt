@@ -21,7 +21,7 @@ data class StorageBreakdown(
 
 object StorageMaintenanceManager {
 
-    private val RESERVED_FILES_DIRS = setOf("covers", "plugins", "plugins_remote", "backups", "fonts")
+    private val RESERVED_FILES_DIRS = setOf("covers", "plugins", "plugins_remote", "backups", "fonts", "restore_undo", "restore_undo.part")
 
     fun formatBytes(bytes: Long): String {
         if (bytes <= 0) return "0 B"
@@ -50,6 +50,7 @@ object StorageMaintenanceManager {
         if (backupsDir.exists() && backupsDir.isDirectory) {
             localBackupsSize += getFolderSize(backupsDir)
         }
+        localBackupsSize += getFolderSize(RestoreUndo.dir(context))
 
         var tempExportsSize = 0L
         var otherCacheSize = 0L

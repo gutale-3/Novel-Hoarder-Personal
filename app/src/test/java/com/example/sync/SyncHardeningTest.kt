@@ -303,6 +303,58 @@ class SyncHardeningTest {
         assertEquals(0, a.repo.clearReadChaptersContent("x"))
     }
 
+    /** The restored state reaches the other phone first; undoing it must still win on both, and stay. */
+    @Test fun undoneRestore_isNotBroughtBackByTheOtherPhone() = runBlocking {
+        fun place(p: Phone, chapter: Int, at: Long) = p.getSharedPreferences("novel_hoarder_prefs", 0).edit()
+            .putString("progress_chapter_x", "x_$chapter").putLong("progress_at_x", at).commit()
+        a.addNovel("x", 4)
+        a.repo.insertBook(a.repo.getBook("x")!!.copy(lastReadChapterId = "x_1", lastReadChapterNumber = 1))
+        place(a, 1, 1_000)
+        a.join(server.url); a.fullSync()
+        b.join(server.url); b.fullSync()
+
+        val backup = Phone(base, "backup${System.nanoTime()}") { time }
+        backup.addNovel("x", 4)
+        backup.repo.insertBook(backup.repo.getBook("x")!!.copy(title = "Backup name", lastReadChapterId = "x_4", lastReadChapterNumber = 4))
+        place(backup, 4, 5_000)
+        backup.repo.insertChapters(listOf(chapter("x", 2).copy(content = "backup text", hash = ContentHash.of("backup text"), isRead = true, downloadedAt = time + 60_000)))
+        val zip = com.example.util.BackupRestoreManager.createLocalAutoBackup(backup, backup.repo).getOrThrow()
+        com.example.util.BackupRestoreManager.withUndo(a, a.repo, { it.isSuccess }) {
+            com.example.util.BackupRestoreManager.restoreLocalBackup(a, a.repo, zip)
+        }.getOrThrow()
+        repeat(3) { minutesPass(4); a.fullSync(); b.fullSync() }
+        assertEquals("backup text", b.text("x_2"))
+        assertEquals("x_4", b.repo.getBook("x")!!.lastReadChapterId)
+
+        com.example.util.BackupRestoreManager.undoLastRestore(a, a.repo).getOrThrow()
+        repeat(4) { minutesPass(4); a.fullSync(); b.fullSync() }
+        for (p in listOf(a, b)) {
+            assertEquals("text 2", p.text("x_2"))
+            assertFalse(p.repo.getChapter("x_2")!!.isRead)
+            assertEquals("x_1", p.repo.getBook("x")!!.lastReadChapterId)
+            assertEquals("Novel x", p.repo.getBook("x")!!.title)
+        }
+        assertEquals(1, a.repo.getBook("x")!!.lastReadChapterNumber)
+        backup.db.close()
+    }
+
+    /** A phone that died between uploading a novel and the list: its changes are taken in, not overwritten. */
+    @Test fun novelUploadedWithoutTheList_isMergedInTheCloud() = runBlocking {
+        a.addNovel("x", 3)
+        a.join(server.url); a.fullSync()
+        b.join(server.url); b.fullSync()
+        val manifest = server.files.getValue(server.fileKey("/manifest"))
+        val key = server.fileKey("/manifest")
+        b.repo.updateChapterReadStatus("x_3", true)
+        b.sync.syncNow().getOrThrow()
+        server.files[key] = manifest // b's list never arrived
+
+        a.repo.updateChapterReadStatus("x_1", true)
+        a.sync.syncNow().getOrThrow()
+        assertTrue("b's change is kept", a.repo.getChapter("x_3")!!.isRead)
+        assertTrue(a.repo.getChapter("x_1")!!.isRead)
+    }
+
     @Test fun droppedNovelFromTextManifest_receiverFindsExistingIndexWhileSenderClosed() = runBlocking {
         a.addNovel("x", 3)
         a.join(server.url); a.fullSync()

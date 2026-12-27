@@ -263,7 +263,8 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     val remoteStamp = remoteStamps.optString(b.id)
                     val prevLocalStamp = lastLocalStamps.optString(b.id)
                     if (remoteStamp.isEmpty() || (localStamp != remoteStamp && (localStamp != prevLocalStamp || b.id in needsPush))) {
-                        if (dir.id == "folder") {
+                        // A novel new to the cloud can't have been changed there: skip the extra request on a first sync.
+                        if (dir.id == "folder" || remoteStamp.isNotEmpty()) {
                             // The other phone's file can be newer than the list: take its changes in before replacing it.
                             val before = dir.readRaw(bookFileName(b.id))
                             val stamp = before?.let { com.example.util.ContentHash.of(it) }.orEmpty()

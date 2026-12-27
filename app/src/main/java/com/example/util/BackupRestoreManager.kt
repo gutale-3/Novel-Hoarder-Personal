@@ -30,7 +30,7 @@ object BackupRestoreManager {
     private suspend fun backupBooks(repository: NovelRepository) =
         repository.getAllBooks() + repository.getDeletedBooks()
 
-    private fun chapterToJson(ch: ChapterEntity) = JSONObject().apply {
+    internal fun chapterToJson(ch: ChapterEntity) = JSONObject().apply {
         put("id", ch.id)
         put("bookId", ch.bookId)
         put("chapterId", ch.chapterId)
@@ -46,7 +46,7 @@ object BackupRestoreManager {
         put("downloadedAt", ch.downloadedAt)
     }
 
-    private fun chapterFromJson(c: JSONObject, index: Int) = ChapterEntity(
+    internal fun chapterFromJson(c: JSONObject, index: Int) = ChapterEntity(
         id = c.getString("id"),
         bookId = c.getString("bookId"),
         chapterId = c.optString("chapterId", "ch_$index"),
@@ -140,10 +140,12 @@ object BackupRestoreManager {
                 zipOut.closeEntry()
             }
 
+            // Only covers a novel still uses; leftovers would travel into every later backup.
+            val used = (0 until books.length()).map { File(books.getJSONObject(it).optString("coverLocalPath")).name }.toSet()
             val coversDir = File(context.filesDir, "covers")
             if (coversDir.exists() && coversDir.isDirectory) {
                 coversDir.listFiles()?.forEach { coverFile ->
-                    if (coverFile.isFile && coverFile.length() <= BackupArchive.MAX_COVER) {
+                    if (coverFile.name in used && coverFile.isFile && coverFile.length() <= BackupArchive.MAX_COVER) {
                         zipOut.putNextEntry(ZipEntry("covers/${coverFile.name}"))
                         coverFile.inputStream().use { it.copyTo(zipOut) }
                         zipOut.closeEntry()
@@ -674,61 +676,43 @@ object BackupRestoreManager {
         }
     }
 
-    // ---------------- Undo for the last restore ----------------
+    // ---------------- Undo for the last restore (see RestoreUndo) ----------------
 
-    private const val UNDO_DAYS = 7
-    private fun undoDir(context: Context) = File(context.filesDir, "restore_undo")
-    private fun undoRecord(context: Context) = File(undoDir(context), "added.json")
+    fun undoableRestoreAt(context: Context): Long? = RestoreUndo.availableSince(context)
 
-    /** When the last restore can still be undone: the time it ran. Older than [UNDO_DAYS] is cleaned up. */
-    fun undoableRestoreAt(context: Context): Long? {
-        val at = undoRecord(context).takeIf { it.exists() }?.lastModified() ?: return null
-        if (System.currentTimeMillis() - at <= UNDO_DAYS * 24L * 60 * 60 * 1000) return at
-        undoDir(context).deleteRecursively()
-        return null
-    }
-
-    /** Runs [restore] and remembers the library as it was, so [undoLastRestore] can bring it back. */
+    /** Runs [restore] and remembers what it changed, so [undoLastRestore] can put it back. */
     suspend fun <T> withUndo(
         context: Context, repository: NovelRepository, succeeded: (T) -> Boolean, restore: suspend () -> T
     ): T = withContext(Dispatchers.IO) {
-        val staged = File(context.filesDir, "restore_undo.part").apply { deleteRecursively(); mkdirs() }
+        val staged = RestoreUndo.stagingDir(context).apply { deleteRecursively(); mkdirs() }
         try {
-            val books = backupBooks(repository).map { it.id }.toSet()
-            val chapters = repository.allChapterIds().toHashSet()
-            // Without room for a copy the restore still runs; undo then only removes what it added.
-            runCatching { File(staged, "before.zip").outputStream().use { writeArchive(context, repository, it) } }
-                .onFailure { Log.w("BackupRestoreManager", "No copy for undo", it); File(staged, "before.zip").delete() }
+            val before = RestoreUndo.capture(context, repository)
+            // Without room for a copy the restore still runs, and undo says why it can't.
+            runCatching { RestoreUndo.copyChapters(repository, before, staged) }
+                .onFailure { Log.w("BackupRestoreManager", "No copy for undo", it); staged.listFiles()?.forEach(File::delete) }
             val result = restore()
             if (succeeded(result)) {
-                val newBooks = backupBooks(repository).map { it.id }.filter { it !in books }
-                File(staged, "added.json").writeText(
-                    JSONObject().put("books", JSONArray(newBooks))
-                        .put("chapters", JSONArray(repository.allChapterIds().filter { it !in chapters })).toString()
-                )
-                undoDir(context).deleteRecursively()
-                staged.renameTo(undoDir(context))
+                // The restore itself worked: never report it as failed because undo couldn't be prepared.
+                RestoreUndo.dir(context).deleteRecursively()
+                runCatching {
+                    val oldCovers = RestoreUndo.keepChanges(context, before, RestoreUndo.capture(context, repository), staged)
+                    check(staged.renameTo(RestoreUndo.dir(context)))
+                    oldCovers.forEach { it.delete() }
+                }.onFailure { Log.w("BackupRestoreManager", "Undo is not available for this restore", it) }
             }
             result
         } finally { staged.deleteRecursively() }
     }
 
-    /** Puts the library back as it was before the last restore. What the restore added goes to Trash. */
+    /** Puts back what the last restore changed. The novels and chapters it added go to Trash. */
     suspend fun undoLastRestore(context: Context, repository: NovelRepository): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val record = JSONObject(undoRecord(context).readText())
-            fun ids(key: String) = record.getJSONArray(key).let { a -> List(a.length()) { a.getString(it) } }
-            val before = File(undoDir(context), "before.zip")
-            if (before.exists()) restoreLocalBackup(context, repository, before).getOrThrow()
-            val books = ids("books").filter { repository.getBook(it)?.isDeleted == false }
-            books.forEach { repository.softDeleteBook(it) }
-            val inNewBooks = ids("books").toSet()
-            val chapters = ids("chapters").chunked(300).flatMap { repository.chaptersByIds(it) }
-                .filter { !it.isDeleted && it.bookId !in inNewBooks }.map { it.id }
-            repository.softDeleteChapters(chapters)
-            undoDir(context).deleteRecursively()
-            books.size
-        }.onFailure { Log.e("BackupRestoreManager", "Undoing the restore failed", it) }
+            val tracker = repository.syncTracker
+            val syncOn = com.example.data.sync.CloudSync(context, repository).isEnabled
+            repository.syncTracker = tracker
+            restoreLock.withLock { RestoreUndo.undo(context, repository, syncOn) }
+        }
+            .onFailure { Log.e("BackupRestoreManager", "Undoing the restore failed", it) }
     }
 
     fun listLocalBackups(context: Context): List<File> {

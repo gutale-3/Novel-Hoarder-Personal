@@ -185,7 +185,7 @@ internal fun SpeedAndSleepTab(
             ) {
                 Text("Speed", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                 Text(
-                    "${String.format("%.2f", viewModel.ttsSpeed).trimEnd('0').trimEnd('.')}x",
+                    "${String.format(java.util.Locale.US, "%.2f", viewModel.ttsSpeed).trimEnd('0').trimEnd('.')}x",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 )
             }
@@ -217,7 +217,7 @@ internal fun SpeedAndSleepTab(
             ) {
                 Text("Pitch", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                 Text(
-                    "${String.format("%.1f", viewModel.ttsPitch)}x",
+                    "${String.format(java.util.Locale.US, "%.1f", viewModel.ttsPitch)}x",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 )
             }

@@ -6,8 +6,8 @@
  * service only ever sees random-looking ids and encrypted bytes.
  *
  *   GET    /v1/<space>/<name>   -> the blob, or 404
- *   PUT    /v1/<space>/<name>   -> stores the blob (1 KV write only; sizes come from one
- *                                  cached list() per 5 minutes)
+ *   PUT    /v1/<space>/<name>   -> stores the blob (1 KV write; no list() for the manifest or
+ *                                  an existing novel, one cached scan for the rest)
  *   DELETE /v1/<space>          -> paginated delete (<=40 keys/req to stay under CF's 50-subrequest
  *                                  Free-plan cap). Deletes all data blobs FIRST, then __auth LAST.
  *                                  Returns 200 {"complete":false,"deleted":N} while more remain,
@@ -129,15 +129,31 @@ function reserveSpace(env, space, name, bodyLength) {
   }
 }
 
-// All stored objects share a byte budget. Use one inventory per cache window.
+function releaseSpace(env, space, name) {
+  const entry = getSpaceCache(env).get(space);
+  if (!entry || !entry.keys.has(name)) return;
+  entry.totalBytes = Math.max(0, entry.totalBytes - entry.keys.get(name));
+  entry.keys.delete(name);
+  if (name.startsWith("text_")) entry.textKeys -= 1;
+  else entry.metaKeys -= 1;
+}
+
+/**
+ * All stored files count toward the byte budget, but a full space only refuses chapter text: refusing a
+ * novel's details would stop the phone's whole sync, reading progress included. The manifest and existing
+ * novels need no list() call either (the free plan has 1,000 a day, and a scan takes one per 1,000 files).
+ */
 async function checkSpaceQuota(env, space, name, bodyLength, maxTextKeys, maxMetaKeys, maxSpaceBytes) {
   const isText = name.startsWith("text_");
+  if (name === "manifest.json" || (!isText && (await env.SYNC.get(`${space}/${name}`)) !== null)) {
+    reserveSpace(env, space, name, bodyLength);
+    return null;
+  }
   let usage;
   try {
     usage = await loadSpaceUsage(env, space);
   } catch (e) {
-    // The daily list() allowance can run out: reading progress must still be saved then.
-    if (isText) throw e;
+    if (isText) throw e; // the daily list() allowance can run out: a new novel is still accepted then
     return null;
   }
   if (!isText && !usage.keys.has(name) && usage.metaKeys >= maxMetaKeys) {
@@ -148,7 +164,7 @@ async function checkSpaceQuota(env, space, name, bodyLength, maxTextKeys, maxMet
   const nextTextKeys = usage.textKeys + (exists || !isText ? 0 : 1);
   const nextTotalBytes = usage.totalBytes - existingBytes + bodyLength;
   if (isText && !exists && nextTextKeys > maxTextKeys) return "chapter text storage key limit reached";
-  if (nextTotalBytes > maxSpaceBytes && bodyLength > existingBytes) return "space storage byte limit reached";
+  if (isText && nextTotalBytes > maxSpaceBytes && bodyLength > existingBytes) return "space storage byte limit reached";
   // Reserved before anything else runs, so two uploads can't both use the last of the space. Uploads never
   // wait for each other: one stalled phone would hold up all the others.
   reserveSpace(env, space, name, bodyLength);
@@ -256,7 +272,7 @@ export default {
       if (typeof env.SYNC.delete === "function") {
         await env.SYNC.delete(`${space}/${name}`);
       }
-      getSpaceCache(env).delete(space);
+      releaseSpace(env, space, name);
       return new Response(null, { status: 204 });
     }
 

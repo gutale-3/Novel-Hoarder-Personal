@@ -109,6 +109,7 @@ class NovelHoarderApp : Application() {
             runCatching { container.pluginManager.updateFromRemoteIfDue() }
                 .onFailure { Log.w("NovelHoarderApp", "Remote plugin update failed", it) }
             com.example.util.AppUpdater.checkIfDue(this@NovelHoarderApp)
+            com.example.util.BackupRestoreManager.undoableRestoreAt(this@NovelHoarderApp) // deletes an undo copy past its 7 days
             // Smart Space Saver: when enabled, prune old read chapters of online novels at most once every 24h.
             if (container.settings.autoPruneReadChaptersEnabled) {
                 val p = getSharedPreferences("novel_hoarder_prefs", MODE_PRIVATE)

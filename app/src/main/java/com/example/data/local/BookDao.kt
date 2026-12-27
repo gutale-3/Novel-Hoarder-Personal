@@ -17,8 +17,12 @@ interface BookDao {
     @Query("SELECT COALESCE(MAX(chapterNumber),0) FROM chapters WHERE bookId = :bookId AND isDeleted = 0 AND isArchived = 0 AND contentLength > 0")
     suspend fun latestDownload(bookId: String): Int
 
-    @Query("SELECT id FROM chapters")
-    suspend fun allChapterIds(): List<String>
+    /** Every chapter with everything but its text in one line, to see what a restore changed. */
+    @Query("SELECT id, title || '|' || url || '|' || chapterId || '|' || chapterNumber || '|' || hash || '|' || contentLength || '|' || isRead || '|' || COALESCE(readAt, 0) || '|' || isArchived || '|' || isDeleted || '|' || downloadedAt AS stamp FROM chapters")
+    suspend fun chapterStamps(): List<ChapterStamp>
+
+    @Query("DELETE FROM reading_sessions WHERE id IN (:ids)")
+    suspend fun deleteReadingSessions(ids: List<Long>)
 
     @Query("SELECT id, url, chapterId, chapterNumber, isDeleted FROM chapters WHERE bookId = :bookId")
     suspend fun downloadIndex(bookId: String): List<DownloadRow>
@@ -549,4 +553,5 @@ data class BookStats(
     val skippedCount: Int = 0
 )
 
+data class ChapterStamp(val id: String, val stamp: String)
 data class DownloadRow(val id: String, val url: String, val chapterId: String, val chapterNumber: Int, val isDeleted: Boolean)

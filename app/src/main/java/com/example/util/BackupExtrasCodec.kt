@@ -233,8 +233,11 @@ internal object BackupExtrasCodec {
             }
         }
 
-        // Refresh in-memory SettingsManager, TtsPlaybackManager, and PluginManager immediately so
-        // restored settings and custom site add-ons appear right away without restarting.
+        refreshRunningApp(context)
+    }
+
+    /** Makes changed settings and site add-ons show right away, without restarting. */
+    fun refreshRunningApp(context: Context) {
         runCatching {
             val app = context.applicationContext as? android.app.Application
             if (app != null) {
@@ -245,6 +248,11 @@ internal object BackupExtrasCodec {
             }
         }
     }
+
+    /** True for the saved values a backup carries: reading places, voices per novel and settings. */
+    fun isBackedUp(key: String): Boolean = key in BACKUP_SETTING_KEYS || key.startsWith("active_reading_") ||
+        key.startsWith("progress_chapter_") || key.startsWith("progress_para_") || key.startsWith("progress_at_") ||
+        key.startsWith("tts_speed_") || key.startsWith("tts_pitch_") || key.startsWith("tts_voice_")
 
     private val BACKUP_FLOAT_SETTING_KEYS = setOf(
         "reader_line_height", "reader_letter_spacing", "reader_word_spacing",
