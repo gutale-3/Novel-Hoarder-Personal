@@ -136,6 +136,7 @@ internal fun ScrapingManager.continueScrapingImpl() {
                 addLog("Resuming scrape from Chapter ${maxChapterNum + 1}")
             }
 
+            isContinuing = true
             runScraperLoop(url, scrapeBookName.trim())
         } catch (e: CancellationException) {
             scrapingStatus = "● Cancelled"
@@ -145,6 +146,7 @@ internal fun ScrapingManager.continueScrapingImpl() {
             addLog("CRITICAL ERROR: ${e.message}")
             Log.e("ScrapingManager", "Download of new chapters failed", e)
         } finally {
+            isContinuing = false
             markSessionEnded()
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
                 isScraping = false
@@ -187,6 +189,12 @@ internal suspend fun ScrapingManager.runScraperLoop(
         if (chapterUrls.isEmpty() && specificChapters == null) {
             scrapingStatus = "No chapter list found"
             pendingSingleLink = url
+            return
+        }
+        if (chaptersToProcess.isEmpty()) {
+            scrapingStatus = "You're up to date · no new chapters"
+            addLog(scrapingStatus)
+            fromChapterInput = ""
             return
         }
         totalChaptersToScrape = chaptersToProcess.size
@@ -404,6 +412,7 @@ private suspend fun ScrapingManager.resolveChaptersToProcess(
         addLog("TOC loaded: ${chapterUrls.size} chapters found.")
     }
 
+    if (isContinuing && nothingNew(chapterUrls, fromChapterInput)) return chapterUrls to emptyList()
     val chaptersToProcess = selectDownloads(chapterUrls, originalUrl, fromChapterInput, toChapterInput, maxChaptersInput)
     return chapterUrls to chaptersToProcess
 }
@@ -593,7 +602,9 @@ private suspend fun ScrapingManager.finalizeAndCompileOutputs(
     val updatedBook = freshBook.copy(totalChapters = maxOf(freshBook.totalChapters, repository.getChapterCount(bookState.id)))
     repository.updateBook(updatedBook)
     if (selectedFormat !in setOf("EPUB", "PDF", "Both")) return ""
-    val allLocalChapters = repository.getChapters(bookState.id)
+    // Chapters that aren't downloaded yet are left out of the file.
+    val allLocalChapters = repository.getChapters(bookState.id).filter { it.content.isNotBlank() }
+    if (allLocalChapters.isEmpty()) return " · Nothing to export yet"
     val context = application.applicationContext
     val outputFolder = File(context.filesDir, updatedBook.id)
     if (!outputFolder.exists()) outputFolder.mkdirs()
@@ -636,6 +647,10 @@ private suspend fun ScrapingManager.storeDownloaded(incoming: ChapterEntity) {
 
 internal fun usableChapter(text: String) =
     text.isNotBlank() && !com.example.util.ChapterQualityChecker.looksLikeErrorPage(text)
+
+/** "Continue" starts at the chapter after the last download; past the end of the list means none are new. */
+internal fun nothingNew(urls: List<String>, from: String): Boolean =
+    urls.isNotEmpty() && (from.trim().toIntOrNull() ?: 1) > urls.size
 
 internal fun selectDownloads(urls: List<String>, original: String, from: String, to: String, limit: String): List<MissingChapter> {
     fun parse(input: String, fallback: Int): Int = if (input.isBlank()) fallback else

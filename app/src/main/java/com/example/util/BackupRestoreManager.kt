@@ -143,7 +143,7 @@ object BackupRestoreManager {
             val coversDir = File(context.filesDir, "covers")
             if (coversDir.exists() && coversDir.isDirectory) {
                 coversDir.listFiles()?.forEach { coverFile ->
-                    if (coverFile.isFile) {
+                    if (coverFile.isFile && coverFile.length() <= BackupArchive.MAX_COVER) {
                         zipOut.putNextEntry(ZipEntry("covers/${coverFile.name}"))
                         coverFile.inputStream().use { it.copyTo(zipOut) }
                         zipOut.closeEntry()
@@ -672,6 +672,63 @@ object BackupRestoreManager {
             Log.e("BackupRestoreManager", "Local snapshot failed", e)
             Result.failure(e)
         }
+    }
+
+    // ---------------- Undo for the last restore ----------------
+
+    private const val UNDO_DAYS = 7
+    private fun undoDir(context: Context) = File(context.filesDir, "restore_undo")
+    private fun undoRecord(context: Context) = File(undoDir(context), "added.json")
+
+    /** When the last restore can still be undone: the time it ran. Older than [UNDO_DAYS] is cleaned up. */
+    fun undoableRestoreAt(context: Context): Long? {
+        val at = undoRecord(context).takeIf { it.exists() }?.lastModified() ?: return null
+        if (System.currentTimeMillis() - at <= UNDO_DAYS * 24L * 60 * 60 * 1000) return at
+        undoDir(context).deleteRecursively()
+        return null
+    }
+
+    /** Runs [restore] and remembers the library as it was, so [undoLastRestore] can bring it back. */
+    suspend fun <T> withUndo(
+        context: Context, repository: NovelRepository, succeeded: (T) -> Boolean, restore: suspend () -> T
+    ): T = withContext(Dispatchers.IO) {
+        val staged = File(context.filesDir, "restore_undo.part").apply { deleteRecursively(); mkdirs() }
+        try {
+            val books = backupBooks(repository).map { it.id }.toSet()
+            val chapters = repository.allChapterIds().toHashSet()
+            // Without room for a copy the restore still runs; undo then only removes what it added.
+            runCatching { File(staged, "before.zip").outputStream().use { writeArchive(context, repository, it) } }
+                .onFailure { Log.w("BackupRestoreManager", "No copy for undo", it); File(staged, "before.zip").delete() }
+            val result = restore()
+            if (succeeded(result)) {
+                val newBooks = backupBooks(repository).map { it.id }.filter { it !in books }
+                File(staged, "added.json").writeText(
+                    JSONObject().put("books", JSONArray(newBooks))
+                        .put("chapters", JSONArray(repository.allChapterIds().filter { it !in chapters })).toString()
+                )
+                undoDir(context).deleteRecursively()
+                staged.renameTo(undoDir(context))
+            }
+            result
+        } finally { staged.deleteRecursively() }
+    }
+
+    /** Puts the library back as it was before the last restore. What the restore added goes to Trash. */
+    suspend fun undoLastRestore(context: Context, repository: NovelRepository): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val record = JSONObject(undoRecord(context).readText())
+            fun ids(key: String) = record.getJSONArray(key).let { a -> List(a.length()) { a.getString(it) } }
+            val before = File(undoDir(context), "before.zip")
+            if (before.exists()) restoreLocalBackup(context, repository, before).getOrThrow()
+            val books = ids("books").filter { repository.getBook(it)?.isDeleted == false }
+            books.forEach { repository.softDeleteBook(it) }
+            val inNewBooks = ids("books").toSet()
+            val chapters = ids("chapters").chunked(300).flatMap { repository.chaptersByIds(it) }
+                .filter { !it.isDeleted && it.bookId !in inNewBooks }.map { it.id }
+            repository.softDeleteChapters(chapters)
+            undoDir(context).deleteRecursively()
+            books.size
+        }.onFailure { Log.e("BackupRestoreManager", "Undoing the restore failed", it) }
     }
 
     fun listLocalBackups(context: Context): List<File> {

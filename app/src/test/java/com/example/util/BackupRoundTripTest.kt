@@ -8,6 +8,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.BookEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.repository.NovelRepository
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -98,6 +99,56 @@ class BackupRoundTripTest {
         }
         assertTrue(result.isFailure)
         assertTrue(target.getAllBooks().isEmpty())
+    }
+
+    @Test
+    fun undoPutsTheLibraryBackAndTrashesWhatTheRestoreAdded(): Unit = runBlocking {
+        val other = NovelRepository(sourceDb.bookDao())
+        other.insertBookAndChapters(book("mine").copy(title = "Old name"), (1..3).map { ch("mine", it) })
+        other.insertBookAndChapters(book("extra"), listOf(ch("extra", 1)))
+        val backup = BackupRestoreManager.createLocalAutoBackup(context, other).getOrThrow()
+
+        val repo = NovelRepository(targetDb.bookDao())
+        repo.insertBookAndChapters(book("mine").copy(title = "My name"), (1..2).map { ch("mine", it) })
+        BackupRestoreManager.withUndo(context, repo, { it.isSuccess }) {
+            BackupRestoreManager.restoreLocalBackup(context, repo, backup)
+        }.getOrThrow()
+        assertEquals("Old name", repo.getBook("mine")!!.title)
+        assertEquals(3, repo.getChapters("mine").size)
+        assertTrue(BackupRestoreManager.undoableRestoreAt(context) != null)
+
+        assertEquals(1, BackupRestoreManager.undoLastRestore(context, repo).getOrThrow())
+        assertEquals(listOf("mine"), repo.getAllBooks().map { it.id })
+        assertEquals("My name", repo.getBook("mine")!!.title)
+        assertEquals(listOf(1, 2), repo.getChapters("mine").map { it.chapterNumber })
+        assertTrue("kept in Trash", repo.getBook("extra")!!.isDeleted)
+        assertEquals(null, BackupRestoreManager.undoableRestoreAt(context))
+        File(context.filesDir, "backups").deleteRecursively()
+    }
+
+    @Test
+    fun aFailedRestoreLeavesTheEarlierUndoAlone(): Unit = runBlocking {
+        val repo = NovelRepository(targetDb.bookDao())
+        repo.insertBook(book("keep"))
+        val bad = File.createTempFile("bad", ".zip", context.cacheDir).apply { writeText("PK broken") }
+        val r = BackupRestoreManager.withUndo(context, repo, { it.isSuccess }) {
+            BackupRestoreManager.restoreLocalBackup(context, repo, bad)
+        }
+        assertTrue(r.isFailure)
+        assertEquals(null, BackupRestoreManager.undoableRestoreAt(context))
+    }
+
+    @Test
+    fun startingMidwayIsCaughtUpAndOnlyDownloadedChaptersCountAsSkipped(): Unit = runBlocking {
+        val repo = NovelRepository(targetDb.bookDao())
+        repo.insertBookAndChapters(
+            book("a").copy(totalChapters = 100, lastReadChapterNumber = 100),
+            (1..100).map { ch("a", it).copy(isRead = it >= 90, content = if (it >= 85) "text" else "") }
+        )
+        val stats = repo.allBookStatsFlow.first().first()
+        val p = ReadingProgress.of(repo.getBook("a")!!, stats)
+        assertTrue(p.caughtUp)
+        assertEquals(5, p.skipped)
     }
 
     @Test

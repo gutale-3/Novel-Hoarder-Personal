@@ -106,6 +106,8 @@ class ScrapingManager(
     var pendingSingleLink by mutableStateOf<String?>(null)
         internal set
     internal var confirmedSingleLink: String? = null
+    /** True while "Continue" runs: finding nothing after the last chapter is then good news, not an error. */
+    internal var isContinuing = false
 
     fun confirmSingleLink(download: Boolean) {
         val link = pendingSingleLink ?: return

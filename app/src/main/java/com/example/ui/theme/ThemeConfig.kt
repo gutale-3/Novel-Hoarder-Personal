@@ -4,6 +4,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 
 enum class AppTheme(val displayName: String) {
     IMMERSIVE_UI("Immersive UI"),
@@ -22,6 +23,21 @@ enum class AppTheme(val displayName: String) {
  * so no default Material lilac leaks onto chips, banners, or tonal buttons.
  */
 object ThemeConfig {
+
+    /** Cards, menus, dialogs and sheets in the theme's own shades instead of Material's default lilac-grey. */
+    private fun ColorScheme.withOwnContainers(): ColorScheme = copy(
+        surfaceContainerLowest = background,
+        surfaceContainerLow = surface,
+        surfaceContainer = lerp(surface, surfaceVariant, 0.5f),
+        surfaceContainerHigh = surfaceVariant,
+        surfaceContainerHighest = lerp(surfaceVariant, outlineVariant, 0.3f),
+        surfaceBright = lerp(surfaceVariant, outlineVariant, 0.3f),
+        surfaceDim = background,
+        surfaceTint = primary,
+        inverseSurface = onSurface,
+        inverseOnSurface = surface,
+        inversePrimary = primaryContainer
+    )
 
     // 0. Immersive UI (Refined slate dark + soft sky blue & teal accents)
     val ImmersiveUiScheme = darkColorScheme(
@@ -49,7 +65,7 @@ object ThemeConfig {
         onSurfaceVariant = Color(0xFFA5AEBC),
         outline = Color(0xFF485260),
         outlineVariant = Color(0xFF2B323C)
-    )
+    ).withOwnContainers()
 
     // 1. Cosmic Slate (Deep teal-slate + emerald & glacier accents)
     val CosmicSlateScheme = darkColorScheme(
@@ -77,7 +93,7 @@ object ThemeConfig {
         onSurfaceVariant = Color(0xFF9EB4B4),
         outline = Color(0xFF44585B),
         outlineVariant = Color(0xFF273437)
-    )
+    ).withOwnContainers()
 
     // 2. Cyberpunk Gold (Charcoal obsidian + warm amber gold & crisp cyan; readable neutral text)
     val CyberpunkScheme = darkColorScheme(
@@ -105,7 +121,7 @@ object ThemeConfig {
         onSurfaceVariant = Color(0xFFB4AFA4),
         outline = Color(0xFF544E3F),
         outlineVariant = Color(0xFF2E2B24)
-    )
+    ).withOwnContainers()
 
     // 3. Sakura Twilight (Midnight plum + sakura rose & soft iris)
     val SakuraTwilightScheme = darkColorScheme(
@@ -133,7 +149,7 @@ object ThemeConfig {
         onSurfaceVariant = Color(0xFFC0ABC3),
         outline = Color(0xFF5D4861),
         outlineVariant = Color(0xFF362839)
-    )
+    ).withOwnContainers()
 
     // 4. Obsidian Abyss (True OLED pure black + crisp ice blue)
     val ObsidianAbyssScheme = darkColorScheme(
@@ -161,7 +177,7 @@ object ThemeConfig {
         onSurfaceVariant = Color(0xFFA4AFBC),
         outline = Color(0xFF454E5A),
         outlineVariant = Color(0xFF242A32)
-    )
+    ).withOwnContainers()
 
     // 5. Warm Sepia (Cozy dark espresso + amber parchment & sage accents)
     val WarmSepiaScheme = darkColorScheme(
@@ -189,7 +205,7 @@ object ThemeConfig {
         onSurfaceVariant = Color(0xFFC3B0A3),
         outline = Color(0xFF5E4B3F),
         outlineVariant = Color(0xFF3B2E26)
-    )
+    ).withOwnContainers()
 
     // 6. Pristine Paper (Editorial warm off-white book paper + deep ink & stone accents)
     val PristinePaperScheme = lightColorScheme(
@@ -217,7 +233,7 @@ object ThemeConfig {
         onSurfaceVariant = Color(0xFF4D4A43),
         outline = Color(0xFF7B766C),
         outlineVariant = Color(0xFFD2CEC4)
-    )
+    ).withOwnContainers()
 
     // 7. Classic Light (Clean modern light + cobalt blue & deep teal accents)
     val ClassicLightScheme = lightColorScheme(
@@ -245,7 +261,7 @@ object ThemeConfig {
         onSurfaceVariant = Color(0xFF464B55),
         outline = Color(0xFF747A86),
         outlineVariant = Color(0xFFD5DAE4)
-    )
+    ).withOwnContainers()
 
     fun getColorScheme(theme: AppTheme): ColorScheme {
         return when (theme) {

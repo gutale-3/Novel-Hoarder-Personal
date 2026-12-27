@@ -76,7 +76,8 @@ internal class CloudSyncSerializer(
 
     suspend fun buildManifest(bookStamps: JSONObject): JSONObject = JSONObject()
         .put("version", 2)
-        .put("books", bookStamps)
+        // In a fixed order: phones list novels differently, and must not rewrite the list over that.
+        .put("books", JSONObject().apply { for (id in bookStamps.keys().asSequence().sorted()) put(id, bookStamps.get(id)) })
         .put("bookmarks", bookmarksJson())
         .put("removed", state.readMap(CloudSync.KEY_REMOVED))
         .put("restored", state.readMap(CloudSync.KEY_RESTORED))

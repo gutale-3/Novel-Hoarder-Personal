@@ -532,7 +532,10 @@ class LibraryManager(
 
     fun restoreLibrary(context: Context, uri: Uri, onResult: (Boolean, String) -> Unit) {
         coroutineScope.launch(Dispatchers.IO) {
-            val result = com.example.util.BackupRestoreManager.restoreFullBackupZip(context, repository, uri)
+            val backups = com.example.util.BackupRestoreManager
+            val result = backups.withUndo(context, repository, { it.isSuccess }) {
+                backups.restoreFullBackupZip(context, repository, uri)
+            }
             withContext(Dispatchers.Main) {
                 if (result.isSuccess) {
                     val count = result.getOrDefault(0)

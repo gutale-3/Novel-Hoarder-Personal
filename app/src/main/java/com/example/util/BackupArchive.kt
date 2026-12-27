@@ -9,6 +9,7 @@ import java.util.zip.CRC32
 /** No live file is replaced during validation. Room references fresh immutable covers. */
 internal object BackupArchive {
     const val MAX_ROW = 4 * 1024 * 1024
+    const val MAX_COVER = 16L * 1024 * 1024
     private const val MB = 1024L * 1024
     private const val LIMIT = 2048L * MB
 
@@ -56,7 +57,7 @@ internal object BackupArchive {
             }
             var remaining = LIMIT
             for (e in zip.entries().asSequence()) {
-                if (e.name.startsWith("covers/")) require(e.size <= 16 * MB) { "Cover exceeds 16 MB" }
+                if (e.name.startsWith("covers/")) require(e.size <= MAX_COVER) { "Cover exceeds 16 MB" }
                 remaining -= zip.getInputStream(e).use { it.copyLimited(sink, remaining, e.crc) }
             }
             repeat(root.getJSONArray("books").length()) { require(zip.getEntry("chapters/$it.jsonl") != null) }
@@ -80,7 +81,7 @@ internal object BackupArchive {
                     val cap = when {
                         name == "backup_metadata.json" || name == "backup.json" -> 32 * MB
                         name.matches(Regex("chapters/[0-9]+[.]jsonl")) -> LIMIT
-                        name.startsWith("covers/") && name == "covers/" + File(name).name -> 16 * MB
+                        name.startsWith("covers/") && name == "covers/" + File(name).name -> MAX_COVER
                         else -> error("Unexpected backup entry $name")
                     }
                     require(name !in files && e.size in 0L..minOf(cap, remaining))

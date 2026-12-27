@@ -204,12 +204,10 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 }
 
                 // Pull: only novels whose fingerprint differs from what was last seen here.
-                val manifest = dir.read(MANIFEST)?.also {
-                    require(it.optJSONObject("books") != null) { "Invalid sync manifest. No changes uploaded." }
-                } ?: JSONObject()
+                val waits = stamps(KEY_BOOK_WAITS)
+                val manifest = readOrRepairManifest(dir, waits)
                 val stampsAtStart = manifest.optJSONObject("books") ?: JSONObject()
                 val remoteStamps = JSONObject(stampsAtStart.toString())
-                val waits = stamps(KEY_BOOK_WAITS)
                 val pulled = stamps(pulledKey)
                 val lastLocalStamps = stamps(localStampsKey)
                 val changed = JSONArray()
@@ -237,7 +235,13 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     } else {
                         waits.remove(id)
                     }
-                    val book = JSONObject(requireNotNull(raw))
+                    val book = parseBook(raw, id)
+                    if (book == null) {
+                        // Half-written file: drop it from the list, so a phone that has the novel uploads it again.
+                        remoteStamps.remove(id)
+                        pulled.remove(id)
+                        continue
+                    }
                     remoteStamps.put(id, actual)
                     changed.put(book)
                     changedStamps[id] = actual
@@ -254,16 +258,20 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 val newStamps = JSONObject()
                 val written = HashSet<String>()
                 for (b in repository.getAllBooks()) {
-                    val json = serializer.bookJson(b).toString()
-                    val localStamp = com.example.util.ContentHash.of(json)
+                    var json = serializer.bookJson(b).toString()
+                    var localStamp = com.example.util.ContentHash.of(json)
                     val remoteStamp = remoteStamps.optString(b.id)
                     val prevLocalStamp = lastLocalStamps.optString(b.id)
                     if (remoteStamp.isEmpty() || (localStamp != remoteStamp && (localStamp != prevLocalStamp || b.id in needsPush))) {
                         if (dir.id == "folder") {
+                            // The other phone's file can be newer than the list: take its changes in before replacing it.
                             val before = dir.readRaw(bookFileName(b.id))
                             val stamp = before?.let { com.example.util.ContentHash.of(it) }.orEmpty()
-                            check(stamp == remoteStamp || stamp == localStamp) {
-                                "A shared book changed while syncing. Retry after the folder updates."
+                            val newer = if (stamp == remoteStamp || stamp == localStamp) null else parseBook(before, b.id)
+                            if (newer != null) {
+                                total += merge(serializer.mergePayloadFromManifest(JSONObject(), JSONArray().put(newer)), needsPush)
+                                json = serializer.bookJson(repository.getBook(b.id) ?: b).toString()
+                                localStamp = com.example.util.ContentHash.of(json)
                             }
                         }
                         dir.write(bookFileName(b.id), json)
@@ -293,8 +301,8 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 // deletions, audio queue) first so concurrent syncNow() calls never wipe each other!
                 var newManifest = serializer.buildManifest(newStamps)
                 val oldComparable = comparableManifest(manifest)
-                if (newManifest.toString() != oldComparable) {
-                    val latest = dir.read(MANIFEST)
+                if (comparableManifest(newManifest) != oldComparable) {
+                    val latest = parseManifest(dir.readRaw(MANIFEST))
                     if (latest != null && comparableManifest(latest) != oldComparable) {
                         // Merge concurrent non-book manifest changes (bookmarks, rules, tombstones, queue) locally.
                         total += merge(serializer.mergePayloadFromManifest(latest), needsPush)
@@ -418,8 +426,43 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
     // ---------------- Internal Helpers & Transport ----------------
 
-    private fun comparableManifest(obj: JSONObject): String =
-        JSONObject(obj.toString()).apply { remove("savedAt") }.toString()
+    /** Same contents give the same text, whatever order the entries were listed in. */
+    private fun comparableManifest(obj: JSONObject): String = sorted(obj, skip = "savedAt").toString()
+
+    private fun sorted(obj: JSONObject, skip: String? = null): JSONObject = JSONObject().also { out ->
+        for (key in obj.keys().asSequence().filter { it != skip }.sorted()) {
+            out.put(key, obj.get(key).let { if (it is JSONObject) sorted(it) else it })
+        }
+    }
+
+    private fun parse(text: String?): JSONObject? = text?.let { runCatching { JSONObject(it) }.getOrNull() }
+    private fun parseBook(text: String?, id: String): JSONObject? = parse(text)?.takeIf { it.optString("id") == id }
+    private fun parseManifest(text: String?): JSONObject? = parse(text)?.takeIf { it.optJSONObject("books") != null }
+
+    /**
+     * The shared list. A damaged or missing list may still be uploading, so it is left alone until it has
+     * stayed that way for [ChapterTextSync.SETTLE_DELAY_MS]; then it is rebuilt from the novel files.
+     */
+    private fun readOrRepairManifest(dir: Store, waits: JSONObject): JSONObject {
+        val raw = dir.readRaw(MANIFEST)
+        val bookFiles = dir.bookFiles()
+        parseManifest(raw)?.let { waits.remove(MANIFEST_WAIT); return it }
+        if (raw == null && bookFiles.isEmpty()) return JSONObject()
+        if (!mismatchSettled(waits, MANIFEST_WAIT, raw?.let { com.example.util.ContentHash.of(it) } ?: "missing")) {
+            syncPrefs.edit().putString(KEY_BOOK_WAITS, waits.toString()).putBoolean(KEY_META_RECHECK, true).apply()
+            runCatching { com.example.background.TextSyncWorker.runAgainSoon(context) }
+            throw java.io.IOException("The shared list is damaged or still uploading. It will be repaired automatically in a few minutes.")
+        }
+        waits.remove(MANIFEST_WAIT)
+        val rebuilt = parseManifest(dir.readRaw(PREVIOUS_MANIFEST)) ?: JSONObject()
+        val books = JSONObject()
+        for (name in bookFiles) {
+            val text = dir.readRaw(name) ?: continue
+            val id = parse(text)?.optString("id").orEmpty()
+            if (id.isNotEmpty() && bookFileName(id) == name) books.put(id, com.example.util.ContentHash.of(text))
+        }
+        return rebuilt.put("books", books)
+    }
 
     private operator fun Summary.plus(o: Summary) = Summary(
         booksAdded + o.booksAdded, positionsUpdated + o.positionsUpdated,
@@ -445,7 +488,10 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         val id: String
         val supportsDelete: Boolean get() = false
         fun readRaw(name: String): String?
-        fun read(name: String): JSONObject? = readRaw(name)?.let { JSONObject(it) }
+        /** Names of the novel files, where the store can list them (used to repair a damaged list). */
+        fun bookFiles(): List<String> = emptyList()
+        /** Null when the file is missing or damaged; a store that can't be reached throws instead. */
+        fun read(name: String): JSONObject? = readRaw(name)?.let { runCatching { JSONObject(it) }.getOrNull() }
         fun write(name: String, text: String)
         fun deleteFile(name: String): Boolean = false
         fun deleteLegacyTextFiles(): Int = -1
@@ -470,7 +516,8 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             override val id = "folder"
             override fun readRaw(name: String) = dir.readChecked(name)
             override fun write(name: String, text: String) = dir.write(name, text)
-            override fun legacy() = dir.legacyFile()?.let { read(it) }
+            override fun bookFiles() = dir.bookFiles()
+            override fun legacy() = dir.legacyFile()?.let { parse(readText(it)) }
         }
     }
 
@@ -484,19 +531,13 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             ) ?: throw java.io.IOException("Could not create the $SUBFOLDER folder")
         private val folderId = DocumentsContract.getDocumentId(dirUri)
         private val files = list(folderId)
-        private val hadBooks = files.keys.any { it.startsWith("book_") }
         private val seen = mutableMapOf<String, String?>()
+
+        fun bookFiles(): List<String> = files.keys.filter { it.startsWith("book_") }.sorted()
 
         fun readChecked(name: String): String? {
             val doc = if (name == MANIFEST) list(folderId)[name] else files[name]
             val text = doc?.let { readText(it) }
-            if (text != null) {
-                val value = JSONObject(text)
-                if (name == MANIFEST) require(value.optJSONObject("books") != null)
-            }
-            if (name == MANIFEST && text == null && (hadBooks || seen[name] != null)) {
-                error("Sync manifest missing. Restore the shared folder before syncing.")
-            }
             seen[name] = text?.let { com.example.util.ContentHash.of(it) }
             return text
         }
@@ -505,14 +546,21 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             val out = HashMap<String, Uri>()
             resolver.query(
                 DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId),
-                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                ),
                 null, null, null
             )?.use { c ->
                 check(!c.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) { "Folder still loading" }
                 check(c.extras.getString(DocumentsContract.EXTRA_ERROR) == null) { "Folder unavailable" }
+                // Drive allows two files with one name: the newest is the live one.
+                val changedAt = HashMap<String, Long>()
                 while (c.moveToNext()) {
-                    val key = c.getString(1)
-                    check(key !in out) { "Duplicate shared folder item: $key" }
+                    val key = c.getString(1) ?: continue
+                    val at = if (c.isNull(2)) 0L else c.getLong(2)
+                    if (at < (changedAt[key] ?: Long.MIN_VALUE)) continue
+                    changedAt[key] = at
                     out[key] = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
                 }
             } ?: error("Could not read shared folder")
@@ -523,20 +571,20 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         fun legacyFile(): Uri? = childOf(rootId, LEGACY_FILE_NAME)
 
         fun write(name: String, text: String) {
-            val current = list(folderId)[name]
-            val previous = current?.let { readText(it) }
-            if (previous != null) JSONObject(previous)
+            // Only the list is written by every phone, so only it is worth looking up again.
+            val current = if (name == MANIFEST) list(folderId)[name] else files[name]
+            val previous = current?.takeIf { name in seen }?.let { readText(it) }
             if (name in seen) {
                 check(seen[name] == previous?.let { com.example.util.ContentHash.of(it) }) {
                     "Shared file changed during sync. Retry."
                 }
-            } else check(current == files[name]) { "Shared file changed. Retry." }
-            if (previous != null && name == MANIFEST) {
-                val backup = list(folderId)["previous-manifest.json"] ?: DocumentsContract.createDocument(
-                    resolver, dirUri, "application/json", "previous-manifest.json"
-                ) ?: error("Cannot retain previous manifest")
+            }
+            if (previous != null && name == MANIFEST && parseManifest(previous) != null) {
+                val backup = files[PREVIOUS_MANIFEST] ?: DocumentsContract.createDocument(
+                    resolver, dirUri, "application/json", PREVIOUS_MANIFEST
+                )?.also { files[PREVIOUS_MANIFEST] = it } ?: error("Cannot retain previous manifest")
                 checkNotNull(resolver.openOutputStream(backup, "wt")).use { it.write(previous.toByteArray()) }
-                check(readText(backup) == previous && readText(current!!) == previous)
+                check(readText(backup) == previous && readText(current) == previous)
             }
             val doc = current ?: DocumentsContract.createDocument(resolver, dirUri, "application/json", name)
                 ?.also { files[name] = it }
@@ -552,11 +600,11 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         checkNotNull(context.contentResolver.openInputStream(doc)) { "Cannot read shared file" }
             .bufferedReader().use { it.readText() }
 
-    private fun read(doc: Uri): JSONObject = JSONObject(readText(doc))
-
     companion object {
         const val LEGACY_FILE_NAME = "NovelHoarder-sync.json"
         const val SUBFOLDER = "Inkvault-sync"
+        private const val PREVIOUS_MANIFEST = "previous-manifest.json"
+        private const val MANIFEST_WAIT = "#manifest"
         internal const val KEY_TEXT_RUNNING = "text_running"
         internal const val KEY_TEXT_MSG = "text_message"
         internal const val KEY_TEXT_ERROR = "text_error"

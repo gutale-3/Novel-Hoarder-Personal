@@ -21,6 +21,20 @@ class DownloadSelectionTest {
         assertFalse(usableChapter("  "))
     }
 
+    @Test fun charactersMaySayAccessDenied() {
+        val story = "He ran down the long corridor and did not look back. ".repeat(12)
+        assertTrue(usableChapter("\"Access denied,\" the System said. $story"))
+        assertTrue(usableChapter("\"An unauthorized intruder!\" the guard yelled. $story"))
+        assertFalse(usableChapter("Access denied. You are not authorized to view this page."))
+        assertFalse(usableChapter("This chapter is locked. $story"))
+    }
+
+    @Test fun continuingPastTheLastChapterMeansUpToDate() {
+        assertTrue(nothingNew(links, "101"))
+        assertFalse(nothingNew(links, "100"))
+        assertFalse(nothingNew(emptyList(), "101"))
+    }
+
     @Test fun rangesAreInclusiveAndBounded() {
         assertEquals(100, selectDownloads(links, "book", "", "", "").size)
         assertEquals(listOf(99, 100), selectDownloads(links, "book", "99", "100", "4").map { it.chapterNumber })

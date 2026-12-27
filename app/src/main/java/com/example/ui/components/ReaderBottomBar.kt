@@ -51,6 +51,9 @@ fun ReaderBottomBar(
                 val currentIdx = chapters.indexOfFirst { it.id == currentChapterId }
                 val hasPrev = currentIdx > 0
                 val hasNext = currentIdx < chapters.size - 1
+                // Very large text on a phone leaves no room for the words: the arrows alone still say it.
+                val showWords = androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.5f ||
+                    androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 480
 
                 TextButton(
                     onClick = {
@@ -62,15 +65,14 @@ fun ReaderBottomBar(
                         contentColor = barContentColor,
                         disabledContentColor = barContentColor.copy(alpha = 0.38f)
                     ),
-                    modifier = Modifier.weight(1f, fill = false)
+                    contentPadding = PaddingValues(horizontal = 8.dp)
                 ) {
                     Icon(imageVector = Icons.Default.ChevronLeft, contentDescription = "Previous")
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Previous", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (showWords) Text("Previous", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
 
                 val estSnippet = if (estimatedMinutesLeft != null && estimatedMinutesLeft > 0) {
-                    " • ⏱ ~${estimatedMinutesLeft}m left"
+                    "\n~${estimatedMinutesLeft}m left"
                 } else ""
 
                 Text(
@@ -81,8 +83,10 @@ fun ReaderBottomBar(
                         fontWeight = FontWeight.Bold,
                         color = barContentColor
                     ),
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                    maxLines = 1
+                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 TextButton(
@@ -95,10 +99,9 @@ fun ReaderBottomBar(
                         contentColor = barContentColor,
                         disabledContentColor = barContentColor.copy(alpha = 0.38f)
                     ),
-                    modifier = Modifier.weight(1f, fill = false)
+                    contentPadding = PaddingValues(horizontal = 8.dp)
                 ) {
-                    Text("Next", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(modifier = Modifier.width(4.dp))
+                    if (showWords) Text("Next", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     Icon(imageVector = Icons.Default.ChevronRight, contentDescription = "Next")
                 }
             }

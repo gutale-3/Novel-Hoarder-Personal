@@ -57,6 +57,8 @@ class MainActivity : ComponentActivity() {
         container.appScope.launch { if (container.cloudSync.isEnabled) container.cloudSync.syncNow() }
     }
 
+    // Lint mistakes this ordinary Activity override for a library-private call.
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         val code = event.keyCode
         if (code == android.view.KeyEvent.KEYCODE_VOLUME_DOWN || code == android.view.KeyEvent.KEYCODE_VOLUME_UP) {

@@ -86,6 +86,41 @@ internal fun enqueueSpeech(send: () -> Int?): Boolean {
     return false
 }
 
+/**
+ * Gets a silent chapter speaking again: restarts an engine that stopped answering, then falls back to the
+ * phone's default voice (the chosen one may need the internet or have been removed). Each is tried once per
+ * chapter. When neither helps it pauses, and Play starts over with a fresh engine.
+ */
+internal fun TtsPlaybackManager.recoverSpeech(engineRefused: Boolean) {
+    val book = ttsPlayingBook
+    val chapter = ttsPlayingChapter
+    if (book != null && chapter != null) {
+        if (recoveryChapterId != chapter.id) {
+            recoveryChapterId = chapter.id
+            recoveryRestartedEngine = false
+            recoveryUsesDefaultVoice = false
+        }
+        val restart = engineRefused && !recoveryRestartedEngine
+        val changeVoice = !restart && !recoveryUsesDefaultVoice && selectedVoiceId != "default_system"
+        if (restart || changeVoice) {
+            if (restart) {
+                addLog("Speech engine stopped answering. Restarting it.")
+                recoveryRestartedEngine = true
+                isTtsReady = false
+            } else {
+                addLog("Voice '$selectedVoiceId' isn't working. Using the phone's default voice for this chapter.")
+                recoveryUsesDefaultVoice = true
+            }
+            speak(chapter.content, book, chapter, startFromParagraphIndex = ttsActiveParagraphIndex ?: 0)
+            return
+        }
+    }
+    addLog("Narration paused: the speech engine isn't answering. Tap Play to retry.")
+    recoveryChapterId = null
+    pauseTts()
+    isTtsReady = false
+}
+
 internal fun TtsPlaybackManager.queueNextUnits() {
     if (!ttsIsPlaying || ttsIsPaused) {
         return
@@ -104,9 +139,7 @@ internal fun TtsPlaybackManager.queueNextUnits() {
             tts?.speak(unit.text, TextToSpeech.QUEUE_ADD, params, id)
         }
         if (!accepted) {
-            // Stop at the last audible paragraph, not a later queued paragraph.
-            addLog("Narration paused: speech engine rejected paragraph ${unit.paragraphIndex + 1}. Tap Play to retry.")
-            pauseTts()
+            recoverSpeech(engineRefused = true)
             return
         }
         nextUnitToQueue++
@@ -140,13 +173,8 @@ internal fun TtsPlaybackManager.speakImpl(text: String, book: BookEntity, chapte
     if (bookSpeed > 0f) ttsSpeed = bookSpeed
     val bookPitch = prefs.getFloat("tts_pitch_${book.id}", -1f)
     if (bookPitch > 0f) ttsPitch = bookPitch
-    val bookVoiceId = prefs.getString("tts_voice_${book.id}", null)
-    if (!bookVoiceId.isNullOrBlank() && !isLegacyRemovedVoice(bookVoiceId) && bookVoiceId != selectedVoiceId) {
-        ttsVoices.find { it.id == bookVoiceId }?.let { opt ->
-            selectedVoiceId = opt.id
-            applyVoiceToEngine(opt)
-        }
-    }
+    val savedVoice = prefs.getString("tts_selected_voice", null)
+    val bookVoice = prefs.getString("tts_voice_${book.id}", null)
 
     TtsPlaybackService.updateWakeLock(true)
 
@@ -165,8 +193,13 @@ internal fun TtsPlaybackManager.speakImpl(text: String, book: BookEntity, chapte
                 return@launch
             }
 
-            // Re-apply selected voice & parameters cleanly on engine ready.
-            ttsVoices.find { it.id == selectedVoiceId }?.let { applyVoiceToEngine(it) }
+            // The novel's own voice, else the saved one; the default voice while recovering this chapter.
+            val wanted = if (recoveryChapterId == chapter.id && recoveryUsesDefaultVoice) listOf("default_system")
+                else listOf(bookVoice, savedVoice, selectedVoiceId).filter { !it.isNullOrBlank() && !isLegacyRemovedVoice(it) }
+            wanted.firstNotNullOfOrNull { id -> ttsVoices.find { it.id == id } }?.let {
+                selectedVoiceId = it.id
+                applyVoiceToEngine(it)
+            }
             try {
                 if (tts?.language == null) {
                     tts?.language = Locale.getDefault()
@@ -209,8 +242,8 @@ internal fun TtsPlaybackManager.speakImpl(text: String, book: BookEntity, chapte
             fun handleUtteranceError(utteranceId: String?, errorCode: Int) {
                 coroutineScope.launch(Dispatchers.Main) {
                     if (generation != speechGeneration || !ttsIsPlaying) return@launch
-                    addLog("Narration paused at $utteranceId ($errorCode). Tap Play to retry.")
-                    pauseTts()
+                    addLog("Speech error at $utteranceId ($errorCode).")
+                    recoverSpeech(engineRefused = false)
                 }
             }
 
@@ -302,8 +335,12 @@ internal fun TtsPlaybackManager.speakImpl(text: String, book: BookEntity, chapte
                 ttsActiveParagraphIndex = startFromParagraphIndex
             }
 
-            if (speakResult != TextToSpeech.SUCCESS || speechUnits.isEmpty()) {
-                addLog("No playable speech. Check the voice and retry.")
+            if (speakResult != TextToSpeech.SUCCESS) {
+                recoverSpeech(engineRefused = true)
+                return@launch
+            }
+            if (speechUnits.isEmpty()) {
+                addLog("This chapter has no text to read aloud.")
                 pauseTts()
                 return@launch
             }

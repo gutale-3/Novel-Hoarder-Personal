@@ -29,18 +29,26 @@ object ChapterQualityChecker {
         val isClean: Boolean get() = issues.isEmpty() && missingNumbers.isEmpty()
     }
 
+    /** Only a website says these. */
     private val ERROR_MARKERS = listOf(
-        "login to", "log in to continue", "sign in to", "limit exceeded", "rate limit",
-        "too many requests", "access denied", "unauthorized", "create an account", "please register",
-        "sign in with", "this chapter is locked", "chapter is not available", "unlock this chapter",
-        "purchase this chapter", "coins to unlock", "verify you are human"
+        "log in to continue", "login to continue", "sign in to continue", "this chapter is locked",
+        "chapter is not available", "unlock this chapter", "purchase this chapter", "coins to unlock",
+        "verify you are human"
     )
+
+    /** Characters (and game "Systems") say these too, so one counts only when there is hardly any other text. */
+    private val WEAK_MARKERS = listOf(
+        "login to", "sign in to", "sign in with", "limit exceeded", "rate limit", "too many requests",
+        "access denied", "unauthorized", "create an account", "please register"
+    )
+    private const val NOTICE_LENGTH = 400
 
     fun looksLikeErrorPage(text: String): Boolean {
         if (CloudflareDetector.isChallengeText(text)) return true
         if (text.length >= 2500) return false
         val lower = text.lowercase()
-        return lower.trim().trimEnd('.', '…') == "just a moment" || ERROR_MARKERS.any { lower.contains(it) }
+        return lower.trim().trimEnd('.', '…') == "just a moment" || ERROR_MARKERS.any { lower.contains(it) } ||
+            WEAK_MARKERS.count { lower.contains(it) } >= (if (lower.trim().length <= NOTICE_LENGTH) 1 else 3)
     }
 
     /**

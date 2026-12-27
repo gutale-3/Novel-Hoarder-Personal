@@ -14,9 +14,10 @@ class ReadingProgressTest {
 
     @Test
     fun skippedChaptersStayVisible() {
-        val p = ReadingProgress(100, 100, 100, unread = 99)
-        assertEquals(99, p.left)
-        assertTrue(!p.caughtUp)
+        val p = ReadingProgress(100, 100, 100, skipped = 99)
+        assertEquals(0, p.left)
+        assertTrue(p.caughtUp)
+        assertEquals("Caught up · ch. 100 · 99 skipped", p.label)
     }
 
     @Test

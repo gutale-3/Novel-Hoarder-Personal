@@ -258,11 +258,11 @@ private fun LibraryState.visibleBooks(
         val p = com.example.util.ReadingProgress.of(b, stats)
         when (quickFilter) {
             "Offline ready" -> (stats?.downloadedUnreadCount ?: 0) > 0
-            "Unread" -> p.left > 0
+            "Unread" -> p.left > 0 || p.skipped > 0
             "New chapters" -> newChapters(b.id) > 0
             "Not started" -> !p.started
             "Finished" -> p.caughtUp
-            else -> !(hideFinished && p.caughtUp)
+            else -> !(hideFinished && p.caughtUp && p.skipped == 0)
         }
     }
     return when (sortBy) {

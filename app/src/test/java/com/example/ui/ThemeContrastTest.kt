@@ -47,7 +47,17 @@ class ThemeContrastTest {
                 "secondary/background" to (s.secondary to s.background to 4.5),
                 "secondary/surface" to (s.secondary to s.surface to 4.5)
             )
-            for ((label, spec) in pairs) {
+            val containers = listOf(
+                s.surfaceContainerLowest, s.surfaceContainerLow, s.surfaceContainer,
+                s.surfaceContainerHigh, s.surfaceContainerHighest
+            ).flatMapIndexed { i, c ->
+                listOf(
+                    "onSurface/container$i" to (s.onSurface to c to 7.0),
+                    "onSurfaceVariant/container$i" to (s.onSurfaceVariant to c to 4.5),
+                    "primary/container$i" to (s.primary to c to 4.5)
+                )
+            } + ("inversePrimary/inverseSurface" to (s.inversePrimary to s.inverseSurface to 4.5))
+            for ((label, spec) in pairs + containers) {
                 val (fg, bg) = spec.first
                 val minRatio = spec.second
                 val ratio = contrast(fg, bg)

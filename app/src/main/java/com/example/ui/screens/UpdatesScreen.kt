@@ -248,11 +248,11 @@ fun UpdatesScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        if (lastChecked == null) "Not checked yet" else "You're all caught up",
+                        if (lastChecked == null) "Look for new chapters" else "You're all caught up",
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        if (lastChecked == null) "Tap Check now to look for new chapters across your library."
+                        if (lastChecked == null) "Tap Check now to search your whole library."
                         else "New chapters from your library will show up here.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

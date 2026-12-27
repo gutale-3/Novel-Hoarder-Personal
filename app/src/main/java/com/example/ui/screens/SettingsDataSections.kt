@@ -99,7 +99,7 @@ internal fun SettingsDataAndStorageSection(
         OutlinedButton(onClick = onOpenSnapshotsList, modifier = Modifier.weight(1f).defaultMinSize(minHeight = MinTouchTarget)) {
             Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(4.dp))
-            Text("Saved Snapshots", softWrap = false)
+            Text("Snapshots & Undo", textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         }
     }
 
@@ -311,8 +311,25 @@ internal fun LocalSnapshotsDialog(
     busy: Boolean,
     onRestore: (File) -> Unit,
     onDelete: (File) -> Unit,
+    undoableSince: Long?,
+    onUndoRestore: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var confirmUndo by remember { mutableStateOf(false) }
+    if (confirmUndo) {
+        AlertDialog(
+            onDismissRequest = { confirmUndo = false },
+            title = { Text("Undo the last restore?") },
+            text = {
+                Text(
+                    "Your novels go back to how they were before it. Novels and chapters it added move to Trash, " +
+                        "also on phones you sync with."
+                )
+            },
+            confirmButton = { Button(onClick = { confirmUndo = false; onUndoRestore() }) { Text("Undo restore") } },
+            dismissButton = { TextButton(onClick = { confirmUndo = false }) { Text("Cancel") } }
+        )
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Local Offline Snapshots") },
@@ -363,6 +380,11 @@ internal fun LocalSnapshotsDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        dismissButton = {
+            if (undoableSince != null) {
+                TextButton(onClick = { confirmUndo = true }, enabled = !busy) { Text("Undo last restore") }
+            }
+        }
     )
 }

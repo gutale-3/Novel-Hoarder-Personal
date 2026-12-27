@@ -42,6 +42,7 @@ fun PhoneSyncCard() {
     val spaceId = remember(refresh) { sync.spaceId() }
     val last = remember(refresh) { sync.lastSync() }
     val error = remember(refresh) { sync.lastError() }
+    var alreadyInUse by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var show by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
@@ -89,14 +90,14 @@ fun PhoneSyncCard() {
                 val trimmedPw = password.trim()
                 val pwStrength = when {
                     trimmedPw.length < 8 -> null
-                    trimmedPw.length < 12 -> "Weak — use 12+ characters with mixed words or symbols"
+                    trimmedPw.length < 12 -> "Too short — a new sync password needs 12+ characters"
                     trimmedPw.any { it.isDigit() } && trimmedPw.any { it.isLetter() } && trimmedPw.length >= 14 -> "Strong password"
                     else -> "Good — 14+ characters with numbers/symbols is even safer"
                 }
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("Sync password (12+ characters recommended)") },
+                    label = { Text("Sync password (12+ characters)") },
                     singleLine = true,
                     visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -113,13 +114,23 @@ fun PhoneSyncCard() {
                         color = if (trimmedPw.length < 12) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                 }
+                // Phones set up before the longer minimum must still be able to add another one.
+                if (trimmedPw.length in 8..11) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { alreadyInUse = !alreadyInUse },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = alreadyInUse, onCheckedChange = { alreadyInUse = it })
+                        Text("My other phone already uses this password", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
                 Text(
                     "Use the same long, unique passphrase on your other phone. It can't be recovered, so save it somewhere safe.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Button(
-                    enabled = !working && trimmedPw.length >= 8 && sync.serviceUrl().isNotBlank(),
+                    enabled = !working && (trimmedPw.length >= 12 || trimmedPw.length >= 8 && alreadyInUse) && sync.serviceUrl().isNotBlank(),
                     onClick = {
                         working = true
                         message = "Connecting…"

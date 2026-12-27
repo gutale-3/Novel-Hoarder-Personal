@@ -10,6 +10,7 @@ class NovelRepository(private val bookDao: BookDao) {
     suspend fun restoreAtomically(block: suspend () -> Int) = bookDao.restoreAtomically(block)
     suspend fun chaptersByIds(ids: List<String>) = bookDao.chaptersByIds(ids)
     suspend fun backupPage(bookId: String, after: String?) = bookDao.backupPage(bookId, after)
+    suspend fun allChapterIds() = bookDao.allChapterIds()
     suspend fun latestDownload(bookId: String) = bookDao.latestDownload(bookId)
     suspend fun downloadIndex(bookId: String) = bookDao.downloadIndex(bookId)
 

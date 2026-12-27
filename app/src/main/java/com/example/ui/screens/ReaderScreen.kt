@@ -207,16 +207,16 @@ fun ReaderScreen(
 
                 BrightnessEdge()
 
-                val pendingHandoff by viewModel.cloudSync.handoffOffer.collectAsState()
-                if (pendingHandoff?.bookId != bookId) PreviouslyOnCard(
-                    bookId = bookId,
-                    activeChapter = activeChapter,
-                    chapters = chapters,
-                    viewModel = viewModel,
-                    modifier = Modifier.align(Alignment.TopCenter)
-                )
-
-                HandoffBanner(reader, Modifier.align(Alignment.TopCenter))
+                // One below the other, so they can't cover each other's buttons.
+                Column(Modifier.align(Alignment.TopCenter)) {
+                    HandoffBanner(reader)
+                    PreviouslyOnCard(
+                        bookId = bookId,
+                        activeChapter = activeChapter,
+                        chapters = chapters,
+                        viewModel = viewModel
+                    )
+                }
 
                 // Extra-Dim Sub-Zero Night Scrim
                 if (viewModel.settings.readerExtraDimEnabled && viewModel.settings.readerExtraDimPercent > 0) {
@@ -446,13 +446,13 @@ private fun PreviouslyOnCard(
     ) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!requested) androidx.compose.material3.TextButton(onClick = { requested = true }) { Text("Get recap") }
                 Text("Previously on…", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 IconButton(onClick = { dismissed = true }) {
                     Icon(Icons.Default.Close, contentDescription = "Close recap")
                 }
             }
             Text(shown, style = MaterialTheme.typography.bodyMedium)
+            if (!requested) androidx.compose.material3.TextButton(onClick = { requested = true }) { Text("Get recap") }
         }
     }
 }

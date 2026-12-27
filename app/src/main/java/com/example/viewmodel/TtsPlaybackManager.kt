@@ -181,6 +181,11 @@ class TtsPlaybackManager(
     internal var speechUnits: List<SpeechUnit> = emptyList()
     internal var nextUnitToQueue: Int = 0
     internal var speechGeneration = 0L
+
+    /** What was already tried to get the current chapter speaking again; cleared for every new chapter. */
+    internal var recoveryChapterId: String? = null
+    internal var recoveryRestartedEngine = false
+    internal var recoveryUsesDefaultVoice = false
     internal var activeChapterKey: String = ""
 
     internal var lastPersistMs: Long = 0L
@@ -370,7 +375,9 @@ class TtsPlaybackManager(
                     ?: ttsVoices.firstOrNull()
 
                 if (matched != null) {
-                    setTtsVoice(matched, restartIfPlaying = false)
+                    // Not saved again: a restart must not overwrite the voice chosen for the novel being played.
+                    selectedVoiceId = matched.id
+                    applyVoiceToEngine(matched)
                 }
 
                 val savedPitch = prefs.getFloat("tts_pitch", 1.0f)
@@ -391,6 +398,7 @@ class TtsPlaybackManager(
                 try { tts?.shutdown() } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "Failed to shut down TTS engine", e) }
                 tts = null
                 addLog("ERROR: Failed to initialize Android TextToSpeech engine!")
+                coroutineScope.launch(Dispatchers.Main) { if (ttsIsPlaying) pauseTts() }
             }
         }
     }
@@ -471,6 +479,7 @@ class TtsPlaybackManager(
     }
 
     fun setTtsVoice(voiceOption: VoiceOption, restartIfPlaying: Boolean = true) {
+        recoveryChapterId = null
         selectedVoiceId = voiceOption.id
         prefs.edit().apply {
             putString("tts_selected_voice", voiceOption.id)

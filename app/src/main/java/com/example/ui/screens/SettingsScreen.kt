@@ -414,6 +414,16 @@ fun SettingsScreen(
                 localBackupsList = BackupRestoreManager.listLocalBackups(context)
                 Toast.makeText(context, "Snapshot deleted", Toast.LENGTH_SHORT).show()
             },
+            undoableSince = remember(isRestoring) { viewModel.backups.undoableRestoreAt() },
+            onUndoRestore = {
+                coroutineScope.launch {
+                    isRestoring = true
+                    val res = viewModel.backups.undoLastRestore()
+                    isRestoring = false
+                    val message = res.fold({ "Restore undone. Novels it added are in Trash." }, { "Undo failed: ${it.message}" })
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+            },
             onDismiss = { showLocalBackupsDialog = false }
         )
     }
