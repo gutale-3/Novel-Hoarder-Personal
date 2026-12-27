@@ -105,6 +105,16 @@ for (const [key, body] of [["manifest.json","123456"], ["book_a.json","123456"],
   assert.equal(env.SYNC.size, 0);
 }
 
+{
+  const env = { SYNC: makeKv(), MAX_SPACE_BYTES: "5" };
+  const path = "/v1/" + "c".repeat(32) + "/";
+  const put = (key) => call(env, "PUT", path + key, "1".repeat(32), "abc");
+  const pair = await Promise.all([put("book_1.json"), put("book_2.json")]);
+  assert.deepEqual(pair.map(r => r.status).sort(), [204, 413]);
+  assert.equal((await call(env, "DELETE", path + "book_1.json", "1".repeat(32))).status, 204);
+  assert.equal((await put("book_2.json")).status, 204);
+}
+
 // 1. Auth, read/write, and 10 rapid back-to-back uploads (MUST NOT hit CF KV 1-write/sec hot key
 //    and MUST perform only 1 KV write per blob after initial __auth write!).
 {

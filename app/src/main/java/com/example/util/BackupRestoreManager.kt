@@ -129,7 +129,11 @@ object BackupRestoreManager {
                 var cursor: String? = null
                 while (true) {
                     val page = repository.backupPage(bookId, cursor)
-                    for (ch in page) zipOut.write((chapterToJson(ch).toString() + "\n").toByteArray())
+                    for (ch in page) {
+                        val row = (chapterToJson(ch).toString() + "\n").toByteArray()
+                        require(row.size <= BackupArchive.MAX_ROW) { "Chapter exceeds backup limit: ${ch.title}" }
+                        zipOut.write(row)
+                    }
                     if (page.size < 300) break
                     cursor = page.last().id
                 }
@@ -176,10 +180,15 @@ object BackupRestoreManager {
         outputUri: Uri
     ): Result<Int> = withContext(Dispatchers.IO) {
         try {
-            val out = context.contentResolver.openOutputStream(outputUri)
-                ?: throw java.io.IOException("Could not open the backup file for writing")
-            writeArchive(context, repository, out)
-            Result.success(repository.getAllBooks().size)
+            val tmp = File.createTempFile("backup", ".part", context.cacheDir)
+            try {
+                tmp.outputStream().use { writeArchive(context, repository, it) }
+                BackupArchive.verify(tmp)
+                val out = context.contentResolver.openOutputStream(outputUri, "wt")
+                    ?: throw IOException("Could not open the backup file for writing")
+                out.use { dest -> tmp.inputStream().use { check(it.copyTo(dest) == tmp.length()) } }
+                Result.success(repository.getAllBooks().size)
+            } finally { tmp.delete() }
         } catch (e: Exception) {
             Log.e("BackupRestoreManager", "Full backup failed", e)
             Result.failure(e)
@@ -350,7 +359,11 @@ object BackupRestoreManager {
         jsonString: String,
         context: Context? = null
     ): Int = withContext(Dispatchers.IO) {
-        restoreLock.withLock { applyRestore(repository, JSONObject(jsonString), context, emptyList()) }
+        restoreLock.withLock {
+            val root = JSONObject(jsonString)
+            require(root.optInt("version") != 3) { "A streamed backup must include the ZIP chapter files" }
+            applyRestore(repository, root, context, emptyList())
+        }
     }
 
     private suspend fun applyRestore(
@@ -549,6 +562,7 @@ object BackupRestoreManager {
                         existing.lastReadChapterNumber >= incoming.lastReadChapterNumber
                     repository.insertBook(
                         incoming.copy(
+                            coverLocalPath = incoming.coverLocalPath ?: existing.coverLocalPath,
                             totalChapters = maxOf(existing.totalChapters, incoming.totalChapters),
                             lastReadChapterId = if (localIsAhead && !existing.lastReadChapterId.isNullOrBlank()) {
                                 existing.lastReadChapterId

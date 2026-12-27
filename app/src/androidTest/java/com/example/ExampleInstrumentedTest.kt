@@ -15,7 +15,7 @@ import org.junit.runner.RunWith
 class ExampleInstrumentedTest {
   @Test
   fun useAppContext() {
-    // Context of the app under test.
+    // Check both the standard and side-by-side package IDs.
     val appContext = InstrumentationRegistry.getInstrumentation().targetContext
     assertEquals(BuildConfig.APPLICATION_ID, appContext.packageName)
     androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->

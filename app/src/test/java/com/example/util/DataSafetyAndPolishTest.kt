@@ -834,7 +834,7 @@ class DataSafetyAndPolishTest {
         BackupRestoreManager.restoreFullBackupZip(context, repoB, Uri.fromFile(backupFile)).getOrThrow()
         assertTrue(
             "Restored custom site plugin must appear immediately in PluginManager",
-            pluginManager.plugins.value.any { it.id == "my_restored_site" }
+            pluginManager.plugins.value.any { it.id == "my_restored_site" && !it.isEnabled }
         )
     }
 

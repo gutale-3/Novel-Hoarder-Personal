@@ -80,6 +80,12 @@ internal fun TtsPlaybackManager.buildSpeechUnits(paragraphs: List<String>, start
     return units
 }
 
+/** One immediate retry for a transient refusal, without advancing the cursor. */
+internal fun enqueueSpeech(send: () -> Int?): Boolean {
+    repeat(2) { if (send() == TextToSpeech.SUCCESS) return true }
+    return false
+}
+
 internal fun TtsPlaybackManager.queueNextUnits() {
     if (!ttsIsPlaying || ttsIsPaused) {
         return
@@ -94,8 +100,10 @@ internal fun TtsPlaybackManager.queueNextUnits() {
         val params = android.os.Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, ttsVolumeMultiplier)
         }
-        val res = tts?.speak(unit.text, TextToSpeech.QUEUE_ADD, params, id)
-        if (res != TextToSpeech.SUCCESS) {
+        val accepted = enqueueSpeech {
+            tts?.speak(unit.text, TextToSpeech.QUEUE_ADD, params, id)
+        }
+        if (!accepted) {
             // Stop at the last audible paragraph, not a later queued paragraph.
             addLog("Narration paused: speech engine rejected paragraph ${unit.paragraphIndex + 1}. Tap Play to retry.")
             pauseTts()
@@ -301,7 +309,7 @@ internal fun TtsPlaybackManager.speakImpl(text: String, book: BookEntity, chapte
             }
 
             queueNextUnits()
-            showTtsNotification()
+            if (ttsIsPlaying) showTtsNotification()
         }
     }
 }
@@ -449,13 +457,11 @@ internal fun TtsPlaybackManager.triggerQuickCloudSync() {
 
 internal fun TtsPlaybackManager.resumeTtsImpl(isTransientFocusGain: Boolean = false) {
     applyTtsVolume(1.0f)
-    TtsPlaybackService.updateWakeLock(true)
 
     if (sleepTimerMinutes > 0) {
         if (!isTransientFocusGain && sleepTimerAutoRestart && (sleepTimerRemainingSeconds == null || (sleepTimerRemainingSeconds ?: 0) <= 0)) {
             sleepTimerRemainingSeconds = sleepTimerMinutes * 60
         }
-        startSleepTimerCountdown()
     }
     val book = ttsPlayingBook
     val chapter = ttsPlayingChapter
@@ -467,6 +473,7 @@ internal fun TtsPlaybackManager.resumeTtsImpl(isTransientFocusGain: Boolean = fa
 }
 
 internal fun TtsPlaybackManager.stopTtsImpl() {
+    speechGeneration++
     // Persist final chapter & paragraph BEFORE clearing TTS state so returning to the app
     // stays right where listening stopped instead of jumping back to an earlier chapter.
     val finalBook = ttsPlayingBook

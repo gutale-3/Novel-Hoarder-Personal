@@ -110,6 +110,9 @@ internal object BackupExtrasCodec {
                 }
             }
             for (k in prog.keys()) {
+                if (!k.startsWith("progress_at_") && !k.startsWith("progress_chapter_") &&
+                    !k.startsWith("progress_para_") && k !in setOf("active_reading_book_id",
+                        "active_reading_chapter_id", "active_reading_para_index")) continue
                 val bookId = when {
                     k.startsWith("progress_chapter_") -> k.removePrefix("progress_chapter_")
                     k.startsWith("progress_at_") -> k.removePrefix("progress_at_")
@@ -125,7 +128,7 @@ internal object BackupExtrasCodec {
                     k.startsWith("progress_at_") -> editor.putLong(k, prog.optLong(k, 0L))
                     k.startsWith("progress_para_") || k == "active_reading_para_index" -> editor.putInt(k, prog.optInt(k, 0))
                     v is String -> editor.putString(k, v)
-                    v is Number -> editor.putInt(k, v.toInt())
+                    else -> continue
                 }
             }
         }

@@ -425,7 +425,9 @@ private fun PreviouslyOnCard(
         val index = chapters.indexOfFirst { it.id == activeChapter?.id }
         chapters.take(index.coerceAtLeast(0)).lastOrNull { it.content.isNotBlank() }
     } ?: return
-    if (!away || viewModel.aiRegistry.geminiProvider.apiKey.isBlank()) return
+    if (!away) return
+    val configured = remember(bookId) { viewModel.aiRegistry.geminiProvider.apiKey.isNotBlank() }
+    if (!configured) return
     var dismissed by remember(bookId) { mutableStateOf(false) }
     if (dismissed) return
     var requested by remember(bookId, previous.id) { mutableStateOf(false) }

@@ -103,6 +103,19 @@ class ScrapingManager(
     var selectedFormat by mutableStateOf("DB Only") // DB Only (save in app), EPUB, PDF, Both
     var aggressiveClean by mutableStateOf(false)
     private val retryStore = application.getSharedPreferences("download_retry", 0)
+    var pendingSingleLink by mutableStateOf<String?>(null)
+        internal set
+    internal var confirmedSingleLink: String? = null
+
+    fun confirmSingleLink(download: Boolean) {
+        val link = pendingSingleLink ?: return
+        pendingSingleLink = null
+        if (!download || isScraping) return
+        scrapeUrl = link
+        confirmedSingleLink = link
+        startScraping()
+    }
+
     var failedChaptersList by mutableStateOf(runCatching {
         val array = org.json.JSONArray(retryStore.getString("items", "[]") ?: "[]")
         List(array.length()) { i ->
@@ -418,6 +431,7 @@ class ScrapingManager(
             return
         }
 
+        scrapeProgress = 0f
         isScraping = true
         isScrapePaused = false
         shouldSkipCurrentChapter = false
@@ -437,9 +451,11 @@ class ScrapingManager(
         )
 
         markSessionActive(url, bookName)
+        val direct = confirmedSingleLink == url
+        confirmedSingleLink = null
         scrapeJob = coroutineScope.launch(Dispatchers.IO) {
             try {
-                runScraperLoop(url, bookName)
+                runScraperLoop(url, bookName, if (direct) listOf(MissingChapter(url, 1)) else null)
             } catch (e: CancellationException) {
                 scrapingStatus = "● Cancelled"
                 addLog("Scraping session cancelled by user.")
@@ -453,7 +469,6 @@ class ScrapingManager(
                     isScraping = false
                     isScrapePaused = false
                     shouldSkipCurrentChapter = false
-                    scrapeProgress = 0f
                     watchdogJob?.cancel()
                     ScrapeService.stop(application.applicationContext)
                 }

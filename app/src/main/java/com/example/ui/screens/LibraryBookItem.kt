@@ -109,6 +109,8 @@ fun LibraryBookItem(
     // The full menu as a bottom sheet: it scrolls and clears the gesture bar, so every action
     // (Delete included) can be reached.
     if (expandedMenu) {
+        var showShelves by remember { mutableStateOf(false) }
+        var showTools by remember { mutableStateOf(false) }
         ModalBottomSheet(onDismissRequest = { expandedMenu = false }) {
             Column(
                 Modifier
@@ -172,14 +174,10 @@ fun LibraryBookItem(
                                 )
                                 HorizontalDivider()
                                 // Shelf / Status category selection
-                                Text(
-                                    text = "SHELF / STATUS",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                )
+                TextButton(onClick = { showShelves = !showShelves }) {
+                    Text(if (showShelves) "Hide shelves" else "Move to shelf · ${book.category}")
+                }
+                if (showShelves) {
                                 val shelfIcons = mapOf(
                                     "Reading" to Icons.AutoMirrored.Filled.MenuBook,
                                     "Plan to Read" to Icons.Default.BookmarkBorder,
@@ -225,6 +223,7 @@ fun LibraryBookItem(
                                         }
                                     )
                                 }
+                }
                                 HorizontalDivider()
                                 if (!book.url.startsWith("local://")) {
                                     DropdownMenuItem(
@@ -298,6 +297,10 @@ fun LibraryBookItem(
                                     )
                                     HorizontalDivider()
                                 }
+                TextButton(onClick = { showTools = !showTools }) {
+                    Text(if (showTools) "Hide book tools" else "Manage, export and repair")
+                }
+                if (showTools) {
                                 DropdownMenuItem(
                                     text = { Text("Manage Glossary") },
                                     onClick = {
@@ -350,6 +353,7 @@ fun LibraryBookItem(
                                     },
                                     leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) }
                                 )
+                }
                                 HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Delete Novel", color = MaterialTheme.colorScheme.error) },

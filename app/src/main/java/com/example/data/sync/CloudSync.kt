@@ -259,6 +259,13 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     val remoteStamp = remoteStamps.optString(b.id)
                     val prevLocalStamp = lastLocalStamps.optString(b.id)
                     if (remoteStamp.isEmpty() || (localStamp != remoteStamp && (localStamp != prevLocalStamp || b.id in needsPush))) {
+                        if (dir.id == "folder") {
+                            val before = dir.readRaw(bookFileName(b.id))
+                            val stamp = before?.let { com.example.util.ContentHash.of(it) }.orEmpty()
+                            check(stamp == remoteStamp || stamp == localStamp) {
+                                "A shared book changed while syncing. Retry after the folder updates."
+                            }
+                        }
                         dir.write(bookFileName(b.id), json)
                         written += b.id
                         newStamps.put(b.id, localStamp)
@@ -477,13 +484,17 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             ) ?: throw java.io.IOException("Could not create the $SUBFOLDER folder")
         private val folderId = DocumentsContract.getDocumentId(dirUri)
         private val files = list(folderId)
+        private val hadBooks = files.keys.any { it.startsWith("book_") }
         private val seen = mutableMapOf<String, String?>()
 
         fun readChecked(name: String): String? {
             val doc = if (name == MANIFEST) list(folderId)[name] else files[name]
             val text = doc?.let { readText(it) }
-            if (text != null) JSONObject(text)
-            if (name == MANIFEST && text == null && files.keys.any { it.startsWith("book_") }) {
+            if (text != null) {
+                val value = JSONObject(text)
+                if (name == MANIFEST) require(value.optJSONObject("books") != null)
+            }
+            if (name == MANIFEST && text == null && (hadBooks || seen[name] != null)) {
                 error("Sync manifest missing. Restore the shared folder before syncing.")
             }
             seen[name] = text?.let { com.example.util.ContentHash.of(it) }
@@ -510,7 +521,6 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
         private fun childOf(parentId: String, name: String): Uri? = list(parentId)[name]
         fun legacyFile(): Uri? = childOf(rootId, LEGACY_FILE_NAME)
-        fun file(name: String): Uri? = files[name]
 
         fun write(name: String, text: String) {
             val current = list(folderId)[name]

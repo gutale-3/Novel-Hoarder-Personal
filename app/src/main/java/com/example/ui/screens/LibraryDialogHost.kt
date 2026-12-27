@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.widget.Toast
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -65,7 +67,21 @@ private fun ShelfAndTrashDialogs(state: LibraryState, books: List<BookEntity>) =
 
 @Composable
 private fun ImportDialogs(state: LibraryState) = with(state) {
-    if (showImportProgressDialog) {
+    val batch = viewModel.batch
+    batch.report?.let { report ->
+        AlertDialog(
+            onDismissRequest = batch::dismiss,
+            title = { Text("Import results") },
+            text = { Text(report, Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { Button(onClick = batch::dismiss) { Text("Done") } },
+            dismissButton = {
+                if (batch.failed.isNotEmpty()) {
+                    TextButton(onClick = { viewModel.importBatch(batch.failed) }) { Text("Retry failed files") }
+                }
+            }
+        )
+    }
+    if (showImportProgressDialog || batch.progress != null) {
         AlertDialog(
             onDismissRequest = {},
             title = { Text("Processing File...") },
@@ -76,7 +92,7 @@ private fun ImportDialogs(state: LibraryState) = with(state) {
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     CircularProgressIndicator()
-                    Text(importProgressMessage, style = MaterialTheme.typography.bodyMedium)
+                    Text(batch.progress ?: importProgressMessage, style = MaterialTheme.typography.bodyMedium)
                 }
             },
             confirmButton = {}

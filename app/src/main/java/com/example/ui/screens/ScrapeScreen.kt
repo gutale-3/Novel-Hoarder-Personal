@@ -35,6 +35,19 @@ fun ScrapeScreen(
     onNavigateToSearch: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    if (viewModel.scraping.pendingSingleLink != null && !viewModel.isScraping) {
+        AlertDialog(
+            onDismissRequest = { viewModel.scraping.confirmSingleLink(false) },
+            title = { Text("No chapter list found") },
+            text = { Text("Try just the pasted link? Only continue if this is a chapter page.") },
+            confirmButton = {
+                TextButton(onClick = { viewModel.scraping.confirmSingleLink(true) }) { Text("Download one") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.scraping.confirmSingleLink(false) }) { Text("Cancel") }
+            }
+        )
+    }
     // The security-check window and the manual browser are drawn full screen by MainActivity
     // (see FullScreenOverlays), so they are not hosted here.
     LazyColumn(
@@ -235,6 +248,17 @@ private fun DownloadSettingsCard(viewModel: MainViewModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     NameField(viewModel)
                     ChapterRangeFields(viewModel)
+                    val first = viewModel.fromChapterInput.ifBlank { "1" }.toIntOrNull()
+                    val last = viewModel.toChapterInput.ifBlank { Int.MAX_VALUE.toString() }.toIntOrNull()
+                    val cap = viewModel.maxChaptersInput.ifBlank { Int.MAX_VALUE.toString() }.toIntOrNull()
+                    val valid = first != null && first > 0 && last != null && last >= first && cap != null && cap > 0
+                    val preview = if (valid) minOf(cap!!, last!! - first!! + 1) else 0
+                    Text(when {
+                        !valid -> "Enter positive whole numbers. To must be at least From."
+                        viewModel.toChapterInput.isBlank() && viewModel.maxChaptersInput.isBlank() ->
+                            "All available chapters from $first. Limit caps the selected range."
+                        else -> "Up to $preview chapters from $first, subject to availability."
+                    }, color = if (valid) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
                     FormatChooser(viewModel)
                     AggressiveCleanOption(viewModel)
                 }

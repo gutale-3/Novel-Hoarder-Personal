@@ -39,7 +39,7 @@ fun NovelSummaryDialog(
 
     LaunchedEffect(chapter?.id) {
         if (chapter != null) {
-            viewModel.novels.savedRecap(chapter.id)?.let { chapterSummaryText = it }
+            viewModel.cachedRecap(chapter.id)?.let { chapterSummaryText = it }
         }
     }
 
@@ -59,6 +59,7 @@ fun NovelSummaryDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text("Generating sends text excerpts to Google Gemini.", style = MaterialTheme.typography.bodySmall)
                 TabRow(selectedTabIndex = selectedTab) {
                     Tab(
                         selected = selectedTab == 0,

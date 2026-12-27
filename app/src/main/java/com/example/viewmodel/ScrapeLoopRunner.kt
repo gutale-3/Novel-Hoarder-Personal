@@ -56,6 +56,7 @@ internal fun ScrapingManager.startScrapingMissingImpl() {
         return
     }
 
+    scrapeProgress = 0f
     isScraping = true
     isScrapePaused = false
     shouldSkipCurrentChapter = false
@@ -87,7 +88,6 @@ internal fun ScrapingManager.startScrapingMissingImpl() {
                 isScraping = false
                 isScrapePaused = false
                 shouldSkipCurrentChapter = false
-                scrapeProgress = 0f
                 ScrapeService.stop(application.applicationContext)
             }
         }
@@ -108,6 +108,7 @@ internal fun ScrapingManager.continueScrapingImpl() {
         return
     }
 
+    scrapeProgress = 0f
     isScraping = true
     isScrapePaused = false
     shouldSkipCurrentChapter = false
@@ -150,7 +151,6 @@ internal fun ScrapingManager.continueScrapingImpl() {
                 isScraping = false
                 isScrapePaused = false
                 shouldSkipCurrentChapter = false
-                scrapeProgress = 0f
                 ScrapeService.stop(application.applicationContext)
             }
         }
@@ -185,6 +185,11 @@ internal suspend fun ScrapingManager.runScraperLoop(
             ?: return
 
         val (chapterUrls, chaptersToProcess) = resolveChaptersToProcess(session.webView, scraper, bookUrl, url, specificChapters)
+        if (chapterUrls.isEmpty() && specificChapters == null) {
+            scrapingStatus = "No chapter list found"
+            pendingSingleLink = url
+            return
+        }
         totalChaptersToScrape = chaptersToProcess.size
         addLog("Preparing to scrape $totalChaptersToScrape chapters...")
         ScrapeService.start(application.applicationContext, currentBookState.title, totalChaptersToScrape)
@@ -212,7 +217,7 @@ internal suspend fun ScrapingManager.runScraperLoop(
 
             while (isScrapePaused && isScraping) {
                 scrapingStatus = "● Paused (${index + 1}/$totalChaptersToScrape)"
-                ScrapeService.update(application.applicationContext, index + 1, "Paused")
+                ScrapeService.update(application.applicationContext, index, "Paused")
                 delay(500)
             }
             if (!isScraping) break
@@ -379,25 +384,26 @@ private suspend fun ScrapingManager.resolveChaptersToProcess(
     originalUrl: String,
     specificChapters: List<MissingChapter>?
 ): Pair<List<String>, List<MissingChapter>> {
+    if (specificChapters != null) return emptyList<String>() to specificChapters
     addLog("Extracting Table of Contents...")
     var chapterUrls = emptyList<String>()
     try {
         chapterUrls = withTimeoutOrNull(tocTimeoutMs(scraper)) {
             scraper.scrapeChapterList(webView, bookUrl)
         } ?: emptyList()
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         addLog("TOC parsing failed, using direct scraping if possible: ${e.message}")
     }
 
     if (chapterUrls.isEmpty()) {
-        addLog("No chapter list found. If you pasted a chapter URL directly, we will try standard crawling.")
+        addLog("No chapter list found. Confirm the single chapter link to continue.")
     } else {
         addLog("TOC loaded: ${chapterUrls.size} chapters found.")
     }
 
-    val chaptersToProcess = specificChapters ?: run {
-        selectDownloads(chapterUrls, originalUrl, fromChapterInput, toChapterInput, maxChaptersInput)
-    }
+    val chaptersToProcess = selectDownloads(chapterUrls, originalUrl, fromChapterInput, toChapterInput, maxChaptersInput)
     return chapterUrls to chaptersToProcess
 }
 
@@ -447,7 +453,7 @@ private suspend fun ScrapingManager.downloadChapterWithRetries(
                 content = cleanedBody,
                 hash = com.example.util.ContentHash.of(cleanedBody)
             )
-            repository.insertChapter(chapterEntity)
+            storeDownloaded(chapterEntity)
             quota.record(sourceKey)
             addLog("Saved Chapter: $title (${cleanedBody.length} chars)")
             return true
@@ -508,7 +514,7 @@ private suspend fun ScrapingManager.tryBackupChapterFetch(
         if (alt != null && altBody != null && usableChapter(altBody)) {
             var body = altBody
             if (glossaries.isNotEmpty()) body = repository.applyGlossary(body, glossaries)
-            repository.insertChapter(
+            storeDownloaded(
                 ChapterEntity(
                     id = fullChapId,
                     bookId = currentBookState.id,
@@ -612,6 +618,20 @@ private suspend fun ScrapingManager.finalizeAndCompileOutputs(
         addLog(if (ok) "PDF Compilation Successful! Path: ${pdfFile.name}" else "PDF compilation failed!")
     }
     return results.toString()
+}
+
+private suspend fun ScrapingManager.storeDownloaded(incoming: ChapterEntity) {
+    check(usableChapter(incoming.content)) { "Chapter contains an error page or repeated content" }
+    val old = repository.getChapter(incoming.id)
+    if (old != null) {
+        check(!old.isDeleted && old.bookId == incoming.bookId) { "Chapter was removed or changed" }
+        if (old.content.isNotBlank()) {
+            repository.saveChapterHistorySnapshot(old.id, old.bookId, old.content, "Before download repair")
+        }
+    }
+    repository.insertChapter(if (old == null) incoming else incoming.copy(
+        isRead = old.isRead, readAt = old.readAt, isArchived = old.isArchived
+    ))
 }
 
 private fun usableChapter(text: String) = text.isNotBlank() &&

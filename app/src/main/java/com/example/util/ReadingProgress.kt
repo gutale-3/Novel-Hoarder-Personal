@@ -3,11 +3,7 @@ package com.example.util
 import com.example.data.local.BookEntity
 import com.example.data.local.BookStats
 
-/**
- * Where you are in a novel, by chapter number. Chapters before the furthest one you've read count
- * as read even if they were never downloaded (e.g. you started at chapter 900), so "left" means
- * chapters still ahead of you, not unopened rows in the database.
- */
+/** Preserve the furthest position while keeping earlier unread rows visible. */
 data class ReadingProgress(
     val latest: Int,
     val readUpTo: Int,

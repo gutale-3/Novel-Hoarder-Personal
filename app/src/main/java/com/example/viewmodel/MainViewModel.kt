@@ -38,6 +38,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val sourceMigration: SourceMigrationManager get() = container.sourceMigration
     val manualCapture: ManualCaptureManager get() = container.manualCapture
     val chapterTags: ChapterTagManager get() = container.chapterTags
+    val batch = BatchImport(application)
+    fun importBatch(uris: List<android.net.Uri>) = batch.run(viewModelScope, novels, uris)
     val novels: NovelDataManager get() = container.novels
     val chapterEdits: ChapterEditManager get() = container.chapterEdits
     val backups: BackupManager get() = container.backups
@@ -356,15 +358,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val chapterRecapLoading = _chapterRecapLoading.asStateFlow()
 
     // --- Chapter Recap ---
+    private fun recapRevision(chapter: ChapterEntity) = com.example.util.ContentHash.of(
+        listOf("v1", chapter.title, chapter.content, settings.recapPrompt,
+            aiRegistry.geminiProvider.modelChoice).joinToString("\u0000")
+    )
+
+    suspend fun cachedRecap(id: String): String? {
+        val chapter = repository.getChapter(id) ?: return null
+        if (prefs.getString("recap_revision_$id", null) != recapRevision(chapter)) return null
+        return repository.getChapterRecap(id)?.summary
+    }
+
     suspend fun getChapterRecap(passed: ChapterEntity, force: Boolean = false): String? {
+        if (!force) cachedRecap(passed.id)?.let { return it }
         val chapter = repository.getChapter(passed.id) ?: passed
         val cacheKey = "recap_revision_" + chapter.id
-        val revision = com.example.util.ContentHash.of(listOf("v1", chapter.title, chapter.content,
-            settings.recapPrompt, aiRegistry.geminiProvider.modelChoice).joinToString("\u0000"))
-        if (!force && prefs.getString(cacheKey, null) == revision) {
-            val cached = repository.getChapterRecap(chapter.id)
-            if (cached != null) return cached.summary
-        }
+        val revision = recapRevision(chapter)
 
         _chapterRecapLoading.update { it + (chapter.id to true) }
         try {

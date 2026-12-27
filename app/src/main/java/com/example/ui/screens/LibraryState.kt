@@ -75,46 +75,7 @@ internal class LibraryState(val viewModel: MainViewModel, val context: Context, 
             pendingImportIsEpub = isEpub
             showConfigureImportDialog = true
         } else if (uris.size > 1) {
-            scope.launch(Dispatchers.IO) {
-                var imported = 0
-                var failed = 0
-                val details = mutableListOf<String>()
-                try {
-                uris.forEachIndexed { idx, uri ->
-                    try {
-                    withContext(Dispatchers.Main) {
-                        importProgressMessage = "Importing file ${idx + 1} of ${uris.size}..."
-                        showImportProgressDialog = true
-                    }
-                    val importRes = com.example.util.EpubImporter.import(context, uri)
-                    if (importRes != null) {
-                        val bookWithCover = com.example.util.EpubImporter.saveCoverAndBuildBook(
-                            context, importRes.book, importRes.coverBytes
-                        )
-                        viewModel.novels.addNovel(bookWithCover, importRes.chapters)
-                        imported++
-                        details.add("• ${bookWithCover.title} (${importRes.chapters.size} ch)")
-                    } else {
-                        failed++
-                        details.add("Failed: ${uri.lastPathSegment ?: idx + 1}")
-                    }
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        failed++
-                        details.add("Failed: ${uri.lastPathSegment ?: idx + 1} — ${e.message}")
-                    }
-                }
-                } finally {
-                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) { showImportProgressDialog = false }
-                }
-                withContext(Dispatchers.Main) {
-                    showImportProgressDialog = false
-                    val header = "Batch import complete: $imported imported" + if (failed > 0) ", $failed failed." else "."
-                    importStatusMessage = (listOf(header) + details).joinToString("\n")
-                    showImportStatusDialog = true
-                }
-            }
+            viewModel.importBatch(uris)
         }
     }
 

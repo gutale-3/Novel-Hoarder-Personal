@@ -78,11 +78,7 @@ async function sha256Hex(text) {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/**
- * Loads or returns cached space usage summary.
- * Uses KV get() (100,000/day free quota) first to short-circuit reading-progress updates with
- * ZERO KV list() calls (which have only a 1,000/day free quota on Cloudflare KV!).
- */
+// One inventory per cache window, including metadata and existing-file updates.
 async function loadSpaceUsage(env, space, now = Date.now()) {
   const cache = getSpaceCache(env);
   const hit = cache.get(space);
@@ -140,13 +136,34 @@ async function checkSpaceQuota(env, space, name, bodyLength, maxTextKeys, maxMet
   const existingBytes = exists ? usage.keys.get(name) : 0;
   const nextTextKeys = usage.textKeys + (exists || !isText ? 0 : 1);
   const nextTotalBytes = usage.totalBytes - existingBytes + bodyLength;
-  if (nextTextKeys > maxTextKeys) return "chapter text storage key limit reached";
+  if (isText && !exists && nextTextKeys > maxTextKeys) return "chapter text storage key limit reached";
   if (nextTotalBytes > maxSpaceBytes && bodyLength > existingBytes) return "space storage byte limit reached";
   return null;
 }
 
+// Prevent concurrent writes in one isolate from spending the same remaining space.
+// Independent KV replicas still require server-side reconciliation for strict global limits.
+const pending = new WeakMap();
+async function serialized(env, space, action) {
+  let queues = pending.get(env.SYNC);
+  if (!queues) pending.set(env.SYNC, queues = new Map());
+  const prior = queues.get(space) || Promise.resolve();
+  const current = prior.catch(() => {}).then(action);
+  queues.set(space, current);
+  try { return await current; }
+  finally { if (queues.get(space) === current) queues.delete(space); }
+}
+
 export default {
   async fetch(request, env) {
+    const space = new URL(request.url).pathname.split("/")[2];
+    if (space && (request.method === "PUT" || request.method === "DELETE")) {
+      return serialized(env, space, () => this.handle(request, env));
+    }
+    return this.handle(request, env);
+  },
+
+  async handle(request, env) {
     if (!checkRateLimit(request)) {
       return new Response("rate limit exceeded", { status: 429, headers: { "Retry-After": "60" } });
     }

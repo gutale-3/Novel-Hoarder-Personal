@@ -8,6 +8,7 @@ import java.util.zip.CRC32
 
 /** No live file is replaced during validation. Room references fresh immutable covers. */
 internal object BackupArchive {
+    const val MAX_ROW = 4 * 1024 * 1024
     private const val MB = 1024L * 1024
     private const val LIMIT = 2048L * MB
 
@@ -33,7 +34,7 @@ internal object BackupArchive {
 
     fun validate(root: JSONObject) {
         require(!root.has("format") || root.getString("format") == "novel_hoarder_archive")
-        require(root.optInt("version", 1) in 1..3) { "Unsupported backup version" }
+        require(!root.has("version") || root.getInt("version") in 1..3) { "Unsupported backup version" }
         val books = root.getJSONArray("books")
         val ids = HashSet<String>()
         for (i in 0 until books.length()) {
@@ -48,12 +49,14 @@ internal object BackupArchive {
         ZipFile(file).use { zip ->
             val root = JSONObject(zip.getInputStream(requireNotNull(zip.getEntry("backup_metadata.json"))).use(::metadata))
             validate(root)
+            require(zip.size() <= 50000) { "Too many backup files" }
             val sink = object : OutputStream() {
                 override fun write(b: Int) {}
                 override fun write(b: ByteArray, off: Int, len: Int) {}
             }
             var remaining = LIMIT
             for (e in zip.entries().asSequence()) {
+                if (e.name.startsWith("covers/")) require(e.size <= 16 * MB) { "Cover exceeds 16 MB" }
                 remaining -= zip.getInputStream(e).use { it.copyLimited(sink, remaining, e.crc) }
             }
             repeat(root.getJSONArray("books").length()) { require(zip.getEntry("chapters/$it.jsonl") != null) }
@@ -98,18 +101,22 @@ internal object BackupArchive {
                 repeat(books.length()) { i ->
                     val file = files.getValue("chapters/$i.jsonl")
                     val owner = books.getJSONObject(i).getString("id")
-                    file.bufferedReader().use { reader ->
+                    file.inputStream().use { input ->
                         var len = 0
+                        val chunk = ByteArray(32768)
                         while (true) {
-                            val ch = reader.read()
-                            if (ch < 0) break
-                            len = if (ch == 10) 0 else len + 1
-                            require(len <= 4 * MB) { "Chapter too large" }
+                            val n = input.read(chunk)
+                            if (n < 0) break
+                            for (j in 0 until n) {
+                                len = if (chunk[j].toInt() == 10) 0 else len + 1
+                                require(len <= MAX_ROW) { "Chapter too large" }
+                            }
                         }
                     }
                     file.forEachLine { line ->
                         val row = JSONObject(line)
-                        require(row.getString("bookId") == owner && ids.add(row.getString("id")))
+                        require(row.getString("bookId") == owner && row.getString("id").isNotBlank() &&
+                            ids.add(row.getString("id"))) { "Invalid chapter entry" }
                         row.getString("content")
                     }
                     chapters += file

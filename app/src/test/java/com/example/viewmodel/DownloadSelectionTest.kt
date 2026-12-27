@@ -6,6 +6,14 @@ import org.junit.Test
 class DownloadSelectionTest {
     private val links = (1..100).map { "chapter-$it" }
 
+    @Test fun speechRefusalsAreBounded() {
+        var attempts = 0
+        assertFalse(enqueueSpeech { attempts++; -1 })
+        assertEquals(2, attempts)
+        assertFalse(enqueueSpeech { null })
+        assertTrue(enqueueSpeech { 0 })
+    }
+
     @Test fun rangesAreInclusiveAndBounded() {
         assertEquals(100, selectDownloads(links, "book", "", "", "").size)
         assertEquals(listOf(99, 100), selectDownloads(links, "book", "99", "100", "4").map { it.chapterNumber })
