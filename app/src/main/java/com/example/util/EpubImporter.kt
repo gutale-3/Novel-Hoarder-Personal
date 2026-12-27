@@ -199,7 +199,10 @@ object EpubImporter {
                             target.parentFile?.mkdirs()
                             FileOutputStream(target).use { out ->
                                 var bytesRead: Int
+                                var entryBytes = 0L
                                 while (zipStream.read(buffer).also { bytesRead = it } != -1) {
+                                    entryBytes += bytesRead
+                                    if (entryBytes > 32L * 1024 * 1024) throw IOException("EPUB entry exceeds 32 MB")
                                     out.write(buffer, 0, bytesRead)
                                     totalSize += bytesRead
                                     if (totalSize > 500 * 1024 * 1024) { // 500 MB limit
@@ -352,7 +355,7 @@ object EpubImporter {
                 if (!coverHref.isNullOrEmpty()) {
                     val resolvedCover = resolveEpubFile(opfDir, coverHref, tempDir)
                     if (resolvedCover != null && resolvedCover.exists()) {
-                        coverBytes = resolvedCover.readBytes()
+                        if (resolvedCover.length() <= 8L * 1024 * 1024) coverBytes = resolvedCover.readBytes()
                     }
                 }
             } catch (e: Exception) {

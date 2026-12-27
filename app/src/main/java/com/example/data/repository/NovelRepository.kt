@@ -7,6 +7,10 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 
 class NovelRepository(private val bookDao: BookDao) {
+    suspend fun restoreAtomically(block: suspend () -> Int) = bookDao.restoreAtomically(block)
+    suspend fun restoreRows(ids: List<String>) = bookDao.restoreRows(ids)
+    suspend fun backupPage(bookId: String, after: String?) = bookDao.backupPage(bookId, after)
+    suspend fun downloadIndex(bookId: String) = bookDao.downloadIndex(bookId)
 
     /**
      * Coroutine context element used by CloudSync.merge() and BackupRestoreManager so pulled or

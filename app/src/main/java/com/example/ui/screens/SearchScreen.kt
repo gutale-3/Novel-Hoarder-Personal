@@ -31,8 +31,37 @@ import coil.compose.AsyncImage
 import com.example.NovelHoarderApp
 import com.example.data.scraper.NovelSearch
 import com.example.viewmodel.MainViewModel
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+internal class SearchSession(app: Application) : androidx.lifecycle.AndroidViewModel(app) {
+    private val search = NovelHoarderApp.getContainer(app).novelSearch
+    var query by mutableStateOf("")
+    var sources by mutableStateOf(search.sources())
+    var browsing by mutableStateOf(false)
+    var results by mutableStateOf<Map<String, NovelSearch.SourceResults>>(emptyMap())
+    var running by mutableStateOf(false)
+    private var task: Job? = null
+    private var request = 0L
+
+    fun start(popular: Boolean) {
+        val text = if (popular) "" else query.trim().ifEmpty { return }
+        val token = ++request
+        task?.cancel()
+        browsing = popular
+        sources = if (popular) search.browseSources() else search.sources()
+        results = emptyMap()
+        running = true
+        task = viewModelScope.launch {
+            try {
+                search.searchAll(text, sources) { r ->
+                    if (token == request) results = results + (r.source.key to r)
+                }
+            } finally { if (token == request) running = false }
+        }
+    }
+}
 
 /** Search every site at once and add a result straight to the Scrape screen. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -44,40 +73,14 @@ fun SearchScreen(
 ) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
-    val scope = rememberCoroutineScope()
-    val search = remember { NovelHoarderApp.getContainer(context.applicationContext as Application).novelSearch }
-    var query by rememberSaveable { mutableStateOf("") }
-    var sources by remember { mutableStateOf(search.sources()) }
-    var browsing by remember { mutableStateOf(false) }
-    var results by remember { mutableStateOf<Map<String, NovelSearch.SourceResults>>(emptyMap()) }
-    var job by remember { mutableStateOf<Job?>(null) }
-    val running = job?.isActive == true && results.size < sources.size
-
-    fun run() {
-        if (query.isBlank()) return
-        focus.clearFocus()
-        job?.cancel()
-        browsing = false
-        sources = search.sources()
-        results = emptyMap()
-        val list = sources
-        job = scope.launch {
-            search.searchAll(query, list) { r -> results = results + (r.source.key to r) }
-        }
-    }
-
-    /** Discover: each site's popular list, side by side. */
-    fun browse() {
-        focus.clearFocus()
-        job?.cancel()
-        browsing = true
-        sources = search.browseSources()
-        results = emptyMap()
-        val list = sources
-        job = scope.launch {
-            search.searchAll("", list) { r -> results = results + (r.source.key to r) }
-        }
-    }
+    val session: SearchSession = androidx.lifecycle.viewmodel.compose.viewModel()
+    val query = session.query
+    val results = session.results
+    val browsing = session.browsing
+    val sources = session.sources
+    val running = session.running
+    fun run() { focus.clearFocus(); session.start(false) }
+    fun browse() { focus.clearFocus(); session.start(true) }
 
     fun pick(r: NovelSearch.Result) {
         viewModel.scraping.scrapeUrl = r.url
@@ -105,7 +108,7 @@ fun SearchScreen(
         Column(Modifier.padding(padding).fillMaxSize()) {
             OutlinedTextField(
                 value = query,
-                onValueChange = { query = it },
+                onValueChange = { session.query = it },
                 placeholder = { Text("Novel title…") },
                 singleLine = true,
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
@@ -137,7 +140,7 @@ fun SearchScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(src.name, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                             val label = when {
-                                r == null && job != null -> "searching…"
+                                r == null && running -> "searching…"
                                 r == null -> ""
                                 r.status == NovelSearch.Status.OK -> "${r.results.size} found"
                                 r.status == NovelSearch.Status.EMPTY -> "nothing found"

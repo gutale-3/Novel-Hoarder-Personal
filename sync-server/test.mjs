@@ -37,7 +37,7 @@ function makeKv({ failDeleteAfter = Infinity, maxSubrequestsPerFetch = 50, maxLi
     get listCount() { return listCount; },
     get size() { return m.size; },
     keys() { return [...m.keys()]; },
-    seed(k, v, metadata = { bytes: String(v).length }) { m.set(k, { value: v, metadata }); },
+    seed(k, v, metadata = { bytes: Buffer.byteLength(String(v)) }) { m.set(k, { value: v, metadata }); },
     async get(k) {
       bumpSubrequest();
       const entry = m.get(k);
@@ -98,6 +98,13 @@ const call = (env, method, path, token, body, ip = `10.0.0.${(ipCounter++ % 200)
   );
 };
 
+for (const [key, body] of [["manifest.json","123456"], ["book_a.json","123456"],
+                           ["text_a.json","123456"], ["text_b.json","漢字"]]) {
+  const env = { SYNC: makeKv(), MAX_SPACE_BYTES: 5, MAX_BYTES: 20 };
+  assert.equal((await call(env, "PUT", "/v1/" + "a".repeat(32) + "/" + key, "1".repeat(32), body)).status, 413);
+  assert.equal(env.SYNC.size, 0);
+}
+
 // 1. Auth, read/write, and 10 rapid back-to-back uploads (MUST NOT hit CF KV 1-write/sec hot key
 //    and MUST perform only 1 KV write per blob after initial __auth write!).
 {
@@ -125,7 +132,7 @@ const call = (env, method, path, token, body, ip = `10.0.0.${(ipCounter++ % 200)
 }
 
 // 2. Total byte quota AND non-text key cap enforced via KV metadata with ZERO extra writes,
-//    while manifest.json and existing book_*.json ALWAYS keep syncing when full!
+//    including manifest and book updates.
 {
   const kv = makeKv();
   const env = {
@@ -144,14 +151,14 @@ const call = (env, method, path, token, body, ip = `10.0.0.${(ipCounter++ % 200)
   // Text uploads up to byte quota (40 bytes) succeed; exceeding byte quota returns 413
   assert.equal((await call(env, "PUT", `/v1/${space}/text_x_1_0.json`, tok, "x".repeat(25))).status, 204);
   assert.equal((await call(env, "PUT", `/v1/${space}/text_x_1_1.json`, tok, "y".repeat(25))).status, 413);
-  // Even when byte quota is hit, manifest.json and existing book_1.json MUST still update!
+  // One update fits, the next would exceed the budget.
   await new Promise((r) => setTimeout(r, 1050)); // respect 1-write/sec on same key
   assert.equal((await call(env, "PUT", `/v1/${space}/manifest.json`, tok, "m2-progress")).status, 204);
-  assert.equal((await call(env, "PUT", `/v1/${space}/book_1.json`, tok, "b1-progress")).status, 204);
+  assert.equal((await call(env, "PUT", `/v1/${space}/book_1.json`, tok, "b1-progress")).status, 413);
 }
 
 // 3. Big library (2,400 files) MUST NOT burn Cloudflare's 1,000 list()/day limit!
-//    - Updating existing book_*.json + manifest.json uses ZERO list() calls.
+//    - Updating existing book_*.json + manifest.json uses one cached inventory.
 //    - Uploading 50 new text_* bundles uses only 1 cached list scan (3 list calls, not 150!).
 {
   const kv = makeKv({ maxListsTotal: 1000 });
@@ -163,9 +170,9 @@ const call = (env, method, path, token, body, ip = `10.0.0.${(ipCounter++ % 200)
   assert.equal((await call(env, "PUT", `/v1/${space}/manifest.json`, tok, "m0")).status, 204);
   for (let i = 0; i < 50; i++) kv.seed(`${space}/book_${i}.json`, "meta");
   for (let i = 0; i < 2350; i++) kv.seed(`${space}/text_t_${i}.json`, "body");
-  assert.equal(kv.listCount, 0);
+  assert.equal(kv.listCount, 1);
 
-  // 400 reading-progress saves across existing books -> MUST use ZERO list() calls!
+  // 400 reading-progress saves across existing books -> MUST use one cached inventory!
   for (let round = 0; round < 8; round++) {
     for (let i = 0; i < 50; i++) {
       // distinct keys per second, or wait only if reusing same key
@@ -176,7 +183,7 @@ const call = (env, method, path, token, body, ip = `10.0.0.${(ipCounter++ % 200)
       }
     }
   }
-  assert.equal(kv.listCount, 0, "saving reading progress on existing books must use 0 KV list() calls");
+  assert.equal(kv.listCount, 1, "updates should reuse inventory");
 
   // Uploading 50 brand-new text bundles into a 2,400-file library must reuse cached list count!
   for (let i = 0; i < 50; i++) {

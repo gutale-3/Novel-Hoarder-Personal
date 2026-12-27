@@ -49,6 +49,13 @@ fun ScrapeScreen(
         item { QuickActionsRow(viewModel, onNavigateToSearch) }
         item { DownloadSettingsCard(viewModel) }
         item { DownloadControls(viewModel) }
+        if (viewModel.failedChaptersList.isNotEmpty() && !viewModel.scraping.isScraping) {
+            item {
+                TextButton(onClick = { viewModel.scraping.retryLastFailures() }) {
+                    Text("Retry ${viewModel.failedChaptersList.size} failed chapters from last download")
+                }
+            }
+        }
         item { DownloadProgressCard(viewModel) }
         item { SmartSyncCard(viewModel) }
         item { LiveLog(viewModel) }

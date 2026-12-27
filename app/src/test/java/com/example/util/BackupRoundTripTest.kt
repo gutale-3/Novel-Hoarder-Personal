@@ -44,6 +44,38 @@ class BackupRoundTripTest {
     fun tearDown() { sourceDb.close(); targetDb.close() }
 
     @Test
+    fun invalidRowAfterBatchCannotModifyLibrary(): Unit = runBlocking {
+        val target = NovelRepository(targetDb.bookDao())
+        target.insertBook(book("keep"))
+        val file = File.createTempFile("invalid", ".zip", context.cacheDir)
+        java.util.zip.ZipOutputStream(file.outputStream()).use { out ->
+            out.putNextEntry(java.util.zip.ZipEntry("backup_metadata.json"))
+            out.write("""{"version":3,"books":[{"id":"a","title":"Incoming"}]}""".toByteArray())
+            out.putNextEntry(java.util.zip.ZipEntry("chapters/0.jsonl"))
+            repeat(300) { n ->
+                out.write(("""{"id":"a_$n","bookId":"a","content":"text"}""" + "\n").toByteArray())
+            }
+            out.write("bad row".toByteArray())
+        }
+        assertTrue(BackupRestoreManager.restoreLocalBackup(context, target, file).isFailure)
+        assertEquals(listOf("keep"), target.getAllBooks().map { it.id })
+        assertTrue(target.getChapters("a").isEmpty())
+    }
+
+    @Test
+    fun failedTransactionRollsBackBook(): Unit = runBlocking {
+        val target = NovelRepository(targetDb.bookDao())
+        val result = runCatching {
+            target.restoreAtomically {
+                target.insertBook(book("transient"))
+                error("failed chapter")
+            }
+        }
+        assertTrue(result.isFailure)
+        assertTrue(target.getAllBooks().isEmpty())
+    }
+
+    @Test
     fun streamedBackupRestoresEveryChapter(): Unit = runBlocking {
         val source = NovelRepository(sourceDb.bookDao())
         source.insertBookAndChapters(book("a"), (1..650).map { ch("a", it) })

@@ -29,5 +29,7 @@ class AppUpdaterTest {
         assertEquals(8L, AppUpdater.pickRelease(json, "main")?.versionCode)
         assertEquals("u105", AppUpdater.pickRelease(json, "v2")?.apkUrl)
         assertNull(AppUpdater.pickRelease("[]", "test"))
+        assertNull(AppUpdater.pickRelease(json.replace("arm64", "x86"), "v2"))
+        assertNull(AppUpdater.pickRelease(json.replace("draft", "prerelease").replace("false", "true"), "v2"))
     }
 }

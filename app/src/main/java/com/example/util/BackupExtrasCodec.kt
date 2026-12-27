@@ -204,16 +204,29 @@ internal object BackupExtrasCodec {
             }
         }
 
-        // Custom Site Plugins
-        root.optJSONObject("customPlugins")?.let { pluginsObj ->
-            val pluginDir = File(context.filesDir, "plugins").apply { mkdirs() }
-            for (name in pluginsObj.keys()) {
-                val safeName = File(name).name
-                if (!safeName.endsWith(".json", ignoreCase = true)) continue
-                val content = pluginsObj.optString(name)
-                if (content.isNotBlank()) {
-                    runCatching { File(pluginDir, safeName).writeText(content, Charsets.UTF_8) }
-                }
+        // Validate like manual imports. Never overwrite existing files or shadow bundled sites.
+        root.optJSONObject("customPlugins")?.let { plugins ->
+            val manager = com.example.data.plugin.PluginManager(context)
+            val installed = manager.loadPlugins().map { it.id }.toMutableSet()
+            val dir = File(context.filesDir, "plugins").apply { mkdirs() }
+            val skipped = mutableListOf<String>()
+            for (name in plugins.keys()) {
+                runCatching {
+                    val json = plugins.getString(name)
+                    val cfg = manager.validatePluginJson(json)
+                    require(installed.add(cfg.id))
+                    val target = File(dir, "${cfg.id}.json")
+                    require(!target.exists())
+                    val temp = File.createTempFile("addon", ".part", dir)
+                    try {
+                        temp.writeText(JSONObject(json).put("isEnabled", false).toString())
+                        check(temp.renameTo(target))
+                    } finally { temp.delete() }
+                }.onFailure { skipped += name }
+            }
+            if (skipped.isNotEmpty()) android.os.Handler(android.os.Looper.getMainLooper()).post {
+                android.widget.Toast.makeText(context, "Skipped conflicting or invalid add-ons: " +
+                    skipped.take(5).joinToString(), android.widget.Toast.LENGTH_LONG).show()
             }
         }
 

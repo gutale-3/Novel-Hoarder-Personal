@@ -129,38 +129,19 @@ function updateCachedUsageAfterPut(env, space, name, bodyLength) {
   }
 }
 
-/**
- * Checks per-space key and total-byte limits with:
- *  - ZERO KV writes
- *  - ZERO KV list() calls for manifest.json or updates to existing book_*.json files
- *  - Cached KV list() for new keys / chapter text bundles so bulk uploads don't hit 1,000 lists/day.
- */
+// All stored objects share a byte budget. Use one inventory per cache window.
 async function checkSpaceQuota(env, space, name, bodyLength, maxTextKeys, maxMetaKeys, maxSpaceBytes) {
-  if (name === "manifest.json") return null;
-  if (typeof env.SYNC.list !== "function") return null;
-
   const isText = name.startsWith("text_");
-
-  // Fast path for reading-progress / novel-metadata updates: a single KV get() (100k/day quota)
-  // confirms the book_*.json key already exists, so ZERO KV list() calls are consumed!
-  if (!isText) {
-    const existing = await env.SYNC.get(`${space}/${name}`);
-    if (existing !== null) return null;
-    const usage = await loadSpaceUsage(env, space);
-    if (!usage.keys.has(name) && usage.metaKeys >= maxMetaKeys) {
-      return "novel metadata key limit reached";
-    }
-    return null;
-  }
-
-  // Chapter text bundle (text_*): check cached usage (1 list scan per isolate TTL, not per bundle).
   const usage = await loadSpaceUsage(env, space);
+  if (!isText && !usage.keys.has(name) && usage.metaKeys >= maxMetaKeys) {
+    return "novel metadata key limit reached";
+  }
   const exists = usage.keys.has(name);
   const existingBytes = exists ? usage.keys.get(name) : 0;
-  const nextTextKeys = usage.textKeys + (exists ? 0 : 1);
+  const nextTextKeys = usage.textKeys + (exists || !isText ? 0 : 1);
   const nextTotalBytes = usage.totalBytes - existingBytes + bodyLength;
   if (nextTextKeys > maxTextKeys) return "chapter text storage key limit reached";
-  if (nextTotalBytes > maxSpaceBytes) return "space storage byte limit reached";
+  if (nextTotalBytes > maxSpaceBytes && bodyLength > existingBytes) return "space storage byte limit reached";
   return null;
 }
 
@@ -272,20 +253,21 @@ export default {
     if (request.method === "PUT") {
       if (stored && stored !== tokenHash) return new Response("wrong password", { status: 403 });
       const body = await request.text();
+      const byteLength = new TextEncoder().encode(body).byteLength;
       const maxBlob = Number(env.MAX_BYTES) || MAX_BYTES;
-      if (body.length > maxBlob) return new Response("too large", { status: 413 });
+      if (byteLength > maxBlob) return new Response("too large", { status: 413 });
 
       const maxTextKeys = Number(env.MAX_SPACE_KEYS) || DEFAULT_MAX_SPACE_KEYS;
       const maxMetaKeys = Number(env.MAX_META_KEYS) || DEFAULT_MAX_META_KEYS;
       const maxSpaceBytes = Number(env.MAX_SPACE_BYTES) || DEFAULT_MAX_SPACE_BYTES;
       const quotaErr = await checkSpaceQuota(
-        env, space, name, body.length, maxTextKeys, maxMetaKeys, maxSpaceBytes
+        env, space, name, byteLength, maxTextKeys, maxMetaKeys, maxSpaceBytes
       );
       if (quotaErr) return new Response(quotaErr, { status: 413 });
 
       if (!stored) await env.SYNC.put(authKey, tokenHash);
-      await env.SYNC.put(`${space}/${name}`, body, { metadata: { bytes: body.length } });
-      updateCachedUsageAfterPut(env, space, name, body.length);
+      await env.SYNC.put(`${space}/${name}`, body, { metadata: { bytes: byteLength } });
+      updateCachedUsageAfterPut(env, space, name, byteLength);
       return new Response(null, { status: 204 });
     }
 

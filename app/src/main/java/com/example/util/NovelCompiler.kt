@@ -17,11 +17,33 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 object NovelCompiler {
+    private fun publish(file: File, chapters: List<ChapterEntity>, epub: Boolean, writer: (File) -> Boolean): Boolean {
+        if (chapters.isEmpty() || chapters.any { it.content.isBlank() }) return false
+        return try {
+            val tmp = File.createTempFile("export-", ".part", file.absoluteFile.parentFile)
+            try {
+                check(writer(tmp) && tmp.length() > 0)
+                if (epub) java.util.zip.ZipFile(tmp).use { zip ->
+                    check(zip.getEntry("OEBPS/content.opf") != null)
+                    chapters.indices.forEach { check(zip.getEntry("OEBPS/chapter_${it + 1}.xhtml") != null) }
+                }
+                check(tmp.renameTo(file))
+                true
+            } finally { tmp.delete() }
+        } catch (e: Exception) {
+            Log.e("NovelCompiler", "Could not publish export", e)
+            false
+        }
+    }
+
 
     /**
      * Compiles the novel into a standardized, fully valid EPUB 3 file with cover and nav document.
      */
-    fun compileEpub(
+    fun compileEpub(context: Context, book: BookEntity, chapters: List<ChapterEntity>, outputFile: File): Boolean =
+        publish(outputFile, chapters, true) { tmp -> writeEpub(context, book, chapters, tmp) }
+
+    private fun writeEpub(
         context: Context,
         book: BookEntity,
         chapters: List<ChapterEntity>,
@@ -300,6 +322,7 @@ object NovelCompiler {
             zipStream.write(opfXml.toByteArray(Charsets.UTF_8))
             zipStream.closeEntry()
 
+            zipStream.close()
             return true
         } catch (e: Exception) {
             Log.e("NovelCompiler", "EPUB export failed", e)
@@ -314,7 +337,10 @@ object NovelCompiler {
     /**
      * Compiles the novel into a high-quality PDF document using Android's native PdfDocument.
      */
-    fun compilePdf(
+    fun compilePdf(context: Context, book: BookEntity, chapters: List<ChapterEntity>, outputFile: File): Boolean =
+        publish(outputFile, chapters, false) { tmp -> writePdf(context, book, chapters, tmp) }
+
+    private fun writePdf(
         context: Context,
         book: BookEntity,
         chapters: List<ChapterEntity>,
@@ -498,7 +524,7 @@ object NovelCompiler {
         }
 
         try {
-            pdfDocument.writeTo(FileOutputStream(outputFile))
+            FileOutputStream(outputFile).use { pdfDocument.writeTo(it) }
             return true
         } catch (e: Exception) {
             Log.e("NovelCompiler", "PDF export failed", e)

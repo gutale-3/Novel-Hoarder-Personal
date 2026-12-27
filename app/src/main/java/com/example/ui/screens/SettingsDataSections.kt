@@ -56,7 +56,7 @@ internal fun SettingsDataAndStorageSection(
 ) {
     SettingsSectionHeader("Your Data & Backup")
     Text(
-        "Create full offline backups of your library, chapters, bookmarks, glossaries, settings, and covers, or export a lightweight list.",
+        "Create full offline backups of your library, chapters, bookmarks, glossaries, settings and covers. ZIP files are unencrypted. Undo history is excluded. Restored add-ons require review and activation.",
         style = MaterialTheme.typography.bodySmall,
         fontSize = 14.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

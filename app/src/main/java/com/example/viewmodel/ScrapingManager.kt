@@ -102,7 +102,30 @@ class ScrapingManager(
     var toChapterInput by mutableStateOf("")
     var selectedFormat by mutableStateOf("DB Only") // DB Only (save in app), EPUB, PDF, Both
     var aggressiveClean by mutableStateOf(false)
-    var failedChaptersList by mutableStateOf<List<MissingChapter>>(emptyList())
+    private val retryStore = application.getSharedPreferences("download_retry", 0)
+    var failedChaptersList by mutableStateOf(runCatching {
+        val array = org.json.JSONArray(retryStore.getString("items", "[]") ?: "[]")
+        List(array.length()) { i ->
+            val item = array.getJSONObject(i)
+            MissingChapter(item.getString("url"), item.getInt("number"))
+        }
+    }.getOrDefault(emptyList()))
+
+    internal fun saveRetry(url: String, title: String, items: List<MissingChapter>) {
+        if (items.isEmpty() && retryStore.getString("url", "") != url) return
+        failedChaptersList = items.toList()
+        val array = org.json.JSONArray()
+        items.forEach { array.put(org.json.JSONObject().put("url", it.url).put("number", it.chapterNumber)) }
+        retryStore.edit().putString("url", url).putString("title", title).putString("items", array.toString()).apply()
+    }
+
+    fun retryLastFailures() {
+        if (isScraping || failedChaptersList.isEmpty()) return
+        scrapeUrl = retryStore.getString("url", "").orEmpty()
+        scrapeBookName = retryStore.getString("title", "").orEmpty()
+        missingChaptersToScrape = failedChaptersList
+        startScrapingMissing()
+    }
 
     // Live terminal log output (just like the desktop version!)
     internal val _scrapeLogs = MutableStateFlow<List<String>>(emptyList())

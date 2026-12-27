@@ -5,6 +5,18 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface BookDao {
+    @Transaction
+    suspend fun restoreAtomically(block: suspend () -> Int): Int = block()
+
+    @Query("SELECT * FROM chapters WHERE id IN (:ids)")
+    suspend fun restoreRows(ids: List<String>): List<ChapterEntity>
+
+    @Query("SELECT * FROM chapters WHERE bookId = :bookId AND (:after IS NULL OR id > :after) ORDER BY id LIMIT 300")
+    suspend fun backupPage(bookId: String, after: String?): List<ChapterEntity>
+
+    @Query("SELECT id, url, chapterId, chapterNumber, isDeleted FROM chapters WHERE bookId = :bookId")
+    suspend fun downloadIndex(bookId: String): List<DownloadRow>
+
     // --- Books ---
     @Query("SELECT * FROM books WHERE isDeleted = 0 ORDER BY updatedAt DESC")
     fun getAllBooksFlow(): Flow<List<BookEntity>>
@@ -414,13 +426,13 @@ interface BookDao {
         SELECT 
             b.id AS bookId,
             MAX(b.totalChapters) AS totalChapters,
-            COUNT(CASE WHEN c.isRead = 0 AND c.isDeleted = 0 THEN 1 END) AS unreadCount,
+            COUNT(CASE WHEN c.isRead = 0 AND c.isDeleted = 0 AND c.isArchived = 0 THEN 1 END) AS unreadCount,
             COUNT(CASE WHEN c.contentLength > 0 AND c.isDeleted = 0 THEN 1 END) AS downloadedCount,
             COALESCE(MAX(c.chapterNumber), 0) AS maxChapterNumber,
             COALESCE(MAX(CASE WHEN c.isRead = 1 AND c.isDeleted = 0 THEN c.chapterNumber ELSE 0 END), 0) AS maxReadChapterNumber,
             COUNT(CASE WHEN c.isRead = 1 AND c.isDeleted = 0 THEN 1 END) AS readCount,
-            COUNT(CASE WHEN c.isRead = 0 AND c.contentLength > 0 AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN 1 END) AS downloadedUnreadCount,
-            COALESCE(SUM(CASE WHEN c.isRead = 0 AND c.contentLength > 0 AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN c.contentLength ELSE 0 END), 0) AS downloadedUnreadChars
+            COUNT(CASE WHEN c.isRead = 0 AND c.contentLength > 0 AND c.isDeleted = 0 AND c.isArchived = 0 THEN 1 END) AS downloadedUnreadCount,
+            COALESCE(SUM(CASE WHEN c.isRead = 0 AND c.contentLength > 0 AND c.isDeleted = 0 AND c.isArchived = 0 THEN c.contentLength ELSE 0 END), 0) AS downloadedUnreadChars
         FROM books b
         LEFT JOIN chapters c ON b.id = c.bookId
         WHERE b.isDeleted = 0
@@ -432,13 +444,13 @@ interface BookDao {
         SELECT 
             b.id AS bookId,
             MAX(b.totalChapters) AS totalChapters,
-            COUNT(CASE WHEN c.isRead = 0 AND c.isDeleted = 0 THEN 1 END) AS unreadCount,
+            COUNT(CASE WHEN c.isRead = 0 AND c.isDeleted = 0 AND c.isArchived = 0 THEN 1 END) AS unreadCount,
             COUNT(CASE WHEN c.contentLength > 0 AND c.isDeleted = 0 THEN 1 END) AS downloadedCount,
             COALESCE(MAX(c.chapterNumber), 0) AS maxChapterNumber,
             COALESCE(MAX(CASE WHEN c.isRead = 1 AND c.isDeleted = 0 THEN c.chapterNumber ELSE 0 END), 0) AS maxReadChapterNumber,
             COUNT(CASE WHEN c.isRead = 1 AND c.isDeleted = 0 THEN 1 END) AS readCount,
-            COUNT(CASE WHEN c.isRead = 0 AND c.contentLength > 0 AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN 1 END) AS downloadedUnreadCount,
-            COALESCE(SUM(CASE WHEN c.isRead = 0 AND c.contentLength > 0 AND c.isDeleted = 0 AND c.isArchived = 0 AND (c.chapterNumber > b.lastReadChapterNumber OR b.lastReadChapterNumber = 0) THEN c.contentLength ELSE 0 END), 0) AS downloadedUnreadChars
+            COUNT(CASE WHEN c.isRead = 0 AND c.contentLength > 0 AND c.isDeleted = 0 AND c.isArchived = 0 THEN 1 END) AS downloadedUnreadCount,
+            COALESCE(SUM(CASE WHEN c.isRead = 0 AND c.contentLength > 0 AND c.isDeleted = 0 AND c.isArchived = 0 THEN c.contentLength ELSE 0 END), 0) AS downloadedUnreadChars
         FROM books b
         LEFT JOIN chapters c ON b.id = c.bookId
         WHERE b.isDeleted = 0
@@ -535,3 +547,5 @@ data class BookStats(
     val downloadedUnreadChars: Long = 0L
 )
 
+
+data class DownloadRow(val id: String, val url: String, val chapterId: String, val chapterNumber: Int, val isDeleted: Boolean)

@@ -43,7 +43,19 @@ jobs:
 
       - name: Run unit tests (PR)
         if: github.event_name == 'pull_request'
-        run: gradle :app:testDebugUnitTest --no-configuration-cache
+        run: ./gradlew :app:testDebugUnitTest --no-configuration-cache
+
+      - name: Check Android lint and compile instrumentation (PR)
+        if: github.event_name == 'pull_request'
+        run: ./gradlew :app:lintDebug :app:assembleDebugAndroidTest --no-configuration-cache
+
+      - name: Run launch smoke test (PR)
+        if: github.event_name == 'pull_request'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          script: ./gradlew :app:connectedDebugAndroidTest --no-configuration-cache
 
       - name: Restore signing key
         if: github.event_name != 'pull_request'
@@ -63,7 +75,7 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: gradle :app:testDebugUnitTest :app:assembleDebug -PeditionV2 -PabiSplit -Pshrink -PversionCode=$BUILD_NO --no-configuration-cache
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug -PeditionV2 -PabiSplit -Pshrink -PversionCode=$BUILD_NO --no-configuration-cache
 
       - name: Collect APK
         if: github.event_name != 'pull_request'

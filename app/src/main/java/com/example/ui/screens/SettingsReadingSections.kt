@@ -211,7 +211,7 @@ internal fun SettingsSummariesSection(
 ) {
     val context = LocalContext.current
     val gemini = remember { viewModel.aiRegistry.geminiProvider }
-    val hasKey = gemini.apiKey.isNotBlank()
+    var hasKey by remember { mutableStateOf(gemini.apiKey.isNotBlank()) }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -249,7 +249,7 @@ internal fun SettingsSummariesSection(
                 Text("Google Gemini Key", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 OutlinedTextField(
                     value = keyText,
-                    onValueChange = { keyText = it; gemini.apiKey = it; keyStatus = null },
+                    onValueChange = { keyText = it; keyStatus = null },
                     label = { Text("Gemini API key") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
@@ -264,11 +264,27 @@ internal fun SettingsSummariesSection(
                         onClick = {
                             testing = true
                             coroutineScope.launch {
-                                keyStatus = gemini.testKey()?.let { "✗ $it" } ?: "✓ Key works"
+                                keyStatus = gemini.testKey(keyText)?.let { "✗ $it" } ?: "✓ Key works"
                                 testing = false
                             }
                         }
                     ) { Text(if (testing) "Testing…" else "Test key", softWrap = false) }
+                }
+                Text("Recaps send chapter titles and excerpts to Google Gemini. Only request them for text you want to share.")
+                Row {
+                    TextButton(enabled = keyText.isNotBlank() && !testing, onClick = {
+                        keyStatus = runCatching {
+                            gemini.apiKey = keyText
+                            hasKey = true
+                            "Saved"
+                        }.getOrDefault("Could not save key on this device")
+                    }) { Text("Save key") }
+                    TextButton(enabled = !testing, onClick = {
+                        gemini.apiKey = ""
+                        keyText = ""
+                        hasKey = false
+                        keyStatus = "Key removed"
+                    }) { Text("Remove key") }
                 }
                 keyStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, fontSize = 14.sp) }
                 Row(

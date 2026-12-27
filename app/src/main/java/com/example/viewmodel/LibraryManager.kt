@@ -434,7 +434,7 @@ class LibraryManager(
     fun compileFormat(book: BookEntity, format: String, onFinished: (Boolean, String) -> Unit) {
         coroutineScope.launch(Dispatchers.IO) {
             val context = application.applicationContext
-            val chapters = repository.getChapters(book.id)
+            val chapters = repository.getChapters(book.id).filter { it.content.isNotBlank() }
             val outputFolder = File(context.filesDir, book.id)
             if (!outputFolder.exists()) outputFolder.mkdirs()
 

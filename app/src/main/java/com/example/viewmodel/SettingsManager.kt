@@ -142,9 +142,7 @@ class SettingsManager(val application: Application) {
     var enableSourceMigration by mutableStateOf(true)
 
     init {
-        if (prefs.contains("gemini_api_key") || prefs.contains("active_ai_provider")) {
-            prefs.edit().remove("gemini_api_key").remove("active_ai_provider").apply()
-        }
+        prefs.edit().remove("active_ai_provider").apply()
         reloadFromPrefs()
     }
 

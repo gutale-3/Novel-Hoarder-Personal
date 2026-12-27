@@ -95,34 +95,11 @@ internal fun TtsPlaybackManager.queueNextUnits() {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, ttsVolumeMultiplier)
         }
         val res = tts?.speak(unit.text, TextToSpeech.QUEUE_ADD, params, id)
-        if (res == TextToSpeech.ERROR) {
-            if (selectedVoiceId != "default_system") {
-                addLog("Warning: Voice '$selectedVoiceId' rejected speech unit. Auto-recovering to System Default voice.")
-                selectedVoiceId = "default_system"
-                try { tts?.language = Locale.getDefault() } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "Failed to fall back to default TTS locale", e) }
-                val retryRes = tts?.speak(unit.text, TextToSpeech.QUEUE_ADD, params, id)
-                if (retryRes != TextToSpeech.ERROR) {
-                    nextUnitToQueue++
-                    continue
-                }
-            }
-            if (nextUnitToQueue == 0) {
-                addLog("Warning: tts.speak rejected speech unit. Reinitializing engine...")
-                isTtsReady = false
-                try { tts?.shutdown() } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "Failed to shut down TTS engine", e) }
-                tts = null
-                initTts {
-                    coroutineScope.launch(Dispatchers.Main) {
-                        if (!ttsIsPlaying || ttsIsPaused) return@launch
-                        val bk = ttsPlayingBook
-                        val ch = ttsPlayingChapter
-                        if (bk != null && ch != null) {
-                            speak(ch.content, bk, ch, ttsActiveParagraphIndex ?: 0)
-                        }
-                    }
-                }
-                return
-            }
+        if (res != TextToSpeech.SUCCESS) {
+            // Stop at the last audible paragraph, not a later queued paragraph.
+            addLog("Narration paused: speech engine rejected paragraph ${unit.paragraphIndex + 1}. Tap Play to retry.")
+            pauseTts()
+            return
         }
         nextUnitToQueue++
     }
@@ -139,6 +116,15 @@ internal fun TtsPlaybackManager.parseParagraphIndex(utteranceId: String): Int? {
 }
 
 internal fun TtsPlaybackManager.speakImpl(text: String, book: BookEntity, chapter: ChapterEntity, startFromParagraphIndex: Int = -1) {
+    if (!audioFocusHelper.requestFocus()) {
+        if (ttsIsPlaying) pauseTts()
+        TtsPlaybackService.updateWakeLock(false)
+        audioFocusHelper.abandonFocus()
+        addLog("Audio focus unavailable. Tap Play to retry.")
+        android.widget.Toast.makeText(application, "Audio unavailable. Tap Play to retry.", android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
+    val generation = ++speechGeneration
     onSpeakStarted?.invoke()
 
     // Apply per-novel voice, speed, and pitch presets if the user customized them for this book.
@@ -156,31 +142,18 @@ internal fun TtsPlaybackManager.speakImpl(text: String, book: BookEntity, chapte
 
     TtsPlaybackService.updateWakeLock(true)
 
-    if (!audioFocusHelper.requestFocus()) {
-        addLog("Audio focus unavailable right now — starting playback anyway.")
-    }
-
-    // Save chapter progress & mark chapter as read
-    coroutineScope.launch(Dispatchers.IO) {
-        saveBookPosition(book.id, chapter)
-        repository.updateChapterReadStatus(chapter.id, true)
-    }
-
     ttsPlayingBook = book
     ttsPlayingChapter = chapter
     ttsIsPlaying = true
     ttsIsPaused = false
     ttsActiveParagraphIndex = if (startFromParagraphIndex < 0) -1 else startFromParagraphIndex
-    saveTtsProgress(notify = false)
-    loadResumableTtsSession()
-
     if (sleepTimerMinutes > 0 && sleepTimerJob?.isActive != true) {
         startSleepTimerCountdown()
     }
 
     initTts {
         coroutineScope.launch(Dispatchers.Main) {
-            if (!ttsIsPlaying || ttsPlayingChapter?.id != chapter.id) {
+            if (generation != speechGeneration || !ttsIsPlaying || ttsPlayingChapter?.id != chapter.id) {
                 return@launch
             }
 
@@ -214,6 +187,7 @@ internal fun TtsPlaybackManager.speakImpl(text: String, book: BookEntity, chapte
                 customPhrases = (prefs.getString("custom_watermark_phrases", "") ?: "")
                     .split("\n", ",").map { it.trim() }.filter { it.isNotEmpty() }
             )
+            if (generation != speechGeneration || !ttsIsPlaying) return@launch
             ttsTotalParagraphs = rawParagraphs.size
 
             tts?.stop()
@@ -223,39 +197,31 @@ internal fun TtsPlaybackManager.speakImpl(text: String, book: BookEntity, chapte
             nextUnitToQueue = 0
             activeChapterKey = chapter.id
 
-            var consecutiveFailures = 0
-
+            var started = false
             fun handleUtteranceError(utteranceId: String?, errorCode: Int) {
-                consecutiveFailures++
-                addLog("TTS utterance error on $utteranceId (code $errorCode, consecutive: $consecutiveFailures)")
-                if (consecutiveFailures in 2..4 && selectedVoiceId != "default_system") {
-                    addLog("Voice '$selectedVoiceId' encountered errors. Auto-switching to System Default voice.")
-                    coroutineScope.launch(Dispatchers.Main) {
-                        selectedVoiceId = "default_system"
-                        try { tts?.language = Locale.getDefault() } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "Failed to fall back to default TTS locale", e) }
-                        consecutiveFailures = 0
-                        queueNextUnits()
-                    }
-                    return
-                }
-                if (consecutiveFailures >= 5) {
-                    coroutineScope.launch(Dispatchers.Main) {
-                        addLog("5 consecutive speech utterance errors — stopping playback.")
-                        stopTts()
-                    }
+                coroutineScope.launch(Dispatchers.Main) {
+                    if (generation != speechGeneration || !ttsIsPlaying) return@launch
+                    addLog("Narration paused at $utteranceId ($errorCode). Tap Play to retry.")
+                    pauseTts()
                 }
             }
 
             tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
-                    consecutiveFailures = 0
+                    if (generation != speechGeneration) return
                     if (!ttsIsPlaying || ttsIsPaused) return
                     if (utteranceId != null) {
                         val paraIdx = parseParagraphIndex(utteranceId)
                         if (paraIdx != null) {
                             coroutineScope.launch(Dispatchers.Main) {
-                                if (!ttsIsPlaying || ttsIsPaused) return@launch
+                                if (generation != speechGeneration || !ttsIsPlaying || ttsIsPaused) return@launch
                                 ttsActiveParagraphIndex = paraIdx
+                                if (!started) {
+                                    started = true
+                                    saveBookPosition(book.id, chapter)
+                                    if (generation != speechGeneration) return@launch
+                                    lastPersistMs = 0L
+                                }
                                 val now = System.currentTimeMillis()
                                 if (now - lastPersistMs >= TtsPlaybackManager.PERSIST_INTERVAL_MS) {
                                     lastPersistMs = now
@@ -269,7 +235,7 @@ internal fun TtsPlaybackManager.speakImpl(text: String, book: BookEntity, chapte
                             }
                         } else if (utteranceId.startsWith("title_")) {
                             coroutineScope.launch(Dispatchers.Main) {
-                                if (!ttsIsPlaying || ttsIsPaused) return@launch
+                                if (generation != speechGeneration || !ttsIsPlaying || ttsIsPaused) return@launch
                                 ttsActiveParagraphIndex = -1
                                 saveTtsProgress(notify = false)
                                 loadResumableTtsSession()
@@ -279,14 +245,16 @@ internal fun TtsPlaybackManager.speakImpl(text: String, book: BookEntity, chapte
                 }
 
                 override fun onDone(utteranceId: String?) {
-                    consecutiveFailures = 0
+                    if (generation != speechGeneration) return
                     if (!ttsIsPlaying || ttsIsPaused) return
                     if (utteranceId != null) {
                         val unitIdx = parseUnitIndex(utteranceId)
                         if (unitIdx != null) {
                             if (unitIdx >= speechUnits.size - 1) {
                                 coroutineScope.launch(Dispatchers.Main) {
-                                    if (!ttsIsPlaying || ttsIsPaused) return@launch
+                                    if (generation != speechGeneration || !ttsIsPlaying || ttsIsPaused) return@launch
+                                    repository.updateChapterReadStatus(chapter.id, true)
+                                    if (generation != speechGeneration) return@launch
                                     if (sleepTimerMinutes == -1) {
                                         addLog("End of chapter reached for sleep timer. Pausing playback.")
                                         recordBreadcrumb("End of chapter")
@@ -297,7 +265,7 @@ internal fun TtsPlaybackManager.speakImpl(text: String, book: BookEntity, chapte
                                 }
                             } else if (unitIdx >= nextUnitToQueue - TtsPlaybackManager.QUEUE_REFILL_THRESHOLD) {
                                 coroutineScope.launch(Dispatchers.Main) {
-                                    if (!ttsIsPlaying || ttsIsPaused) return@launch
+                                    if (generation != speechGeneration || !ttsIsPlaying || ttsIsPaused) return@launch
                                     queueNextUnits()
                                 }
                             }
@@ -326,16 +294,9 @@ internal fun TtsPlaybackManager.speakImpl(text: String, book: BookEntity, chapte
                 ttsActiveParagraphIndex = startFromParagraphIndex
             }
 
-            if (speakResult == TextToSpeech.ERROR) {
-                addLog("Warning: TextToSpeech.speak() returned ERROR. Attempting auto-recovery...")
-                isTtsReady = false
-                try { tts?.shutdown() } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "Failed to shut down TTS engine", e) }
-                tts = null
-                initTts {
-                    coroutineScope.launch(Dispatchers.Main) {
-                        speak(text, book, chapter, startFromParagraphIndex)
-                    }
-                }
+            if (speakResult != TextToSpeech.SUCCESS || speechUnits.isEmpty()) {
+                addLog("No playable speech. Check the voice and retry.")
+                pauseTts()
                 return@launch
             }
 
@@ -439,6 +400,7 @@ internal fun TtsPlaybackManager.playPreviousChapterTtsImpl() {
 }
 
 internal fun TtsPlaybackManager.pauseTtsImpl(abandonFocus: Boolean = true, isTransientFocusLoss: Boolean = false) {
+    speechGeneration++
     if (!isTransientFocusLoss) {
         recordBreadcrumb("Paused")
     }

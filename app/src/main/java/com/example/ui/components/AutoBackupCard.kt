@@ -108,7 +108,7 @@ private fun DeviceSyncSection(folderChosen: Boolean, onChooseFolder: () -> Unit)
         Column(Modifier.weight(1f)) {
             Text("Sync across devices", fontWeight = FontWeight.Bold)
             Text(
-                "Library, reading position, read marks and bookmarks. Use the same Drive folder on every " +
+                "Folder sync stores readable JSON, including titles, links and bookmarks. Only choose a private folder. Use the same folder on every " +
                     "device; chapters download on each device when opened.",
                 style = MaterialTheme.typography.bodySmall
             )

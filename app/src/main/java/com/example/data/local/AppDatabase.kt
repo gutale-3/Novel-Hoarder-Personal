@@ -220,7 +220,6 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_10_11,
                     MIGRATION_11_12
                 )
-                .fallbackToDestructiveMigrationOnDowngrade(true)
                 .build()
                 .also { INSTANCE = it }
             }

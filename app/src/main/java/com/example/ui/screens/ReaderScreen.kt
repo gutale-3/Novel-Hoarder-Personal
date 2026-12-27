@@ -207,7 +207,8 @@ fun ReaderScreen(
 
                 BrightnessEdge()
 
-                PreviouslyOnCard(
+                val pendingHandoff by viewModel.cloudSync.handoffOffer.collectAsState()
+                if (pendingHandoff?.bookId != bookId) PreviouslyOnCard(
                     bookId = bookId,
                     activeChapter = activeChapter,
                     chapters = chapters,
@@ -404,11 +405,7 @@ private fun HandoffBanner(reader: ReaderState, modifier: Modifier = Modifier) = 
     }
 }
 
-/**
- * "Previously on…": opening a novel after two days or more away shows a short AI recap of the
- * chapter before the one being resumed. Needs an AI (Gemini key or on-device model); silent
- * otherwise. Recaps are cached, so this costs one request per chapter at most.
- */
+// An explicit request is required before any excerpt leaves this device.
 @Composable
 private fun PreviouslyOnCard(
     bookId: String,
@@ -424,22 +421,22 @@ private fun PreviouslyOnCard(
             .getLong("progress_at_$bookId", 0L)
     }
     val away = lastReadAt > 0 && System.currentTimeMillis() - lastReadAt > 2 * 24 * 60 * 60 * 1000L
+    val previous = remember(chapters, activeChapter?.id) {
+        val index = chapters.indexOfFirst { it.id == activeChapter?.id }
+        chapters.take(index.coerceAtLeast(0)).lastOrNull { it.content.isNotBlank() }
+    } ?: return
+    if (!away || viewModel.aiRegistry.geminiProvider.apiKey.isBlank()) return
     var dismissed by remember(bookId) { mutableStateOf(false) }
-    var recap by remember(bookId) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(bookId, activeChapter?.id, away) {
-        if (!away || recap != null || activeChapter == null) return@LaunchedEffect
-        if (!viewModel.aiRegistry.best().isAvailable()) return@LaunchedEffect
-        val idx = chapters.indexOfFirst { it.id == activeChapter.id }
-        val previous = chapters.take(maxOf(idx, 0)).lastOrNull { it.content.isNotBlank() } ?: return@LaunchedEffect
-        val text = viewModel.getChapterRecap(viewModel.novels.getChapter(previous.id) ?: return@LaunchedEffect)
-        if (!text.isNullOrBlank() && !text.startsWith("Error") && !text.startsWith("No AI") &&
-            !text.startsWith("No on-device") && !text.startsWith("That model")
-        ) recap = text
+    if (dismissed) return
+    var requested by remember(bookId, previous.id) { mutableStateOf(false) }
+    var recap by remember(bookId, previous.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(previous.id, requested) {
+        if (requested) {
+            val chapter = viewModel.novels.getChapter(previous.id)
+            recap = chapter?.let { viewModel.getChapterRecap(it) } ?: "Recap unavailable"
+        }
     }
-
-    val shown = recap
-    if (!away || dismissed || shown == null) return
+    val shown = recap ?: if (requested) "Loading…" else "Send the previous chapter title and excerpt to Google Gemini?"
     Card(
         modifier = modifier.fillMaxWidth().padding(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
@@ -447,6 +444,7 @@ private fun PreviouslyOnCard(
     ) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!requested) androidx.compose.material3.TextButton(onClick = { requested = true }) { Text("Get recap") }
                 Text("Previously on…", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 IconButton(onClick = { dismissed = true }) {
                     Icon(Icons.Default.Close, contentDescription = "Close recap")

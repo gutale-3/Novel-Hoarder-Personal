@@ -79,7 +79,9 @@ internal class LibraryState(val viewModel: MainViewModel, val context: Context, 
                 var imported = 0
                 var failed = 0
                 val details = mutableListOf<String>()
+                try {
                 uris.forEachIndexed { idx, uri ->
+                    try {
                     withContext(Dispatchers.Main) {
                         importProgressMessage = "Importing file ${idx + 1} of ${uris.size}..."
                         showImportProgressDialog = true
@@ -94,7 +96,17 @@ internal class LibraryState(val viewModel: MainViewModel, val context: Context, 
                         details.add("• ${bookWithCover.title} (${importRes.chapters.size} ch)")
                     } else {
                         failed++
+                        details.add("Failed: ${uri.lastPathSegment ?: idx + 1}")
                     }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failed++
+                        details.add("Failed: ${uri.lastPathSegment ?: idx + 1} — ${e.message}")
+                    }
+                }
+                } finally {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) { showImportProgressDialog = false }
                 }
                 withContext(Dispatchers.Main) {
                     showImportProgressDialog = false

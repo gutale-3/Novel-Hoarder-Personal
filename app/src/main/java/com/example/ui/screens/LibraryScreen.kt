@@ -56,7 +56,17 @@ fun LibraryScreen(
     val updateEntries by remember { com.example.background.ChapterUpdatesStore.get(context).entries }.collectAsState()
     val scope = rememberCoroutineScope()
     val lazyListState = rememberLazyListState()
-    val state = remember { LibraryState(viewModel, context, scope) }
+    val state = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = androidx.compose.runtime.saveable.listSaver<LibraryState, Any>(
+            save = { listOf(it.searchQuery, it.showSearchBar, it.selectedCategory, it.currentMainTab) },
+            restore = { saved -> LibraryState(viewModel, context, scope).apply {
+                searchQuery = saved[0] as String
+                showSearchBar = saved[1] as Boolean
+                selectedCategory = saved[2] as String
+                currentMainTab = saved[3] as Int
+            } }
+        )
+    ) { LibraryState(viewModel, context, scope) }
     val header = remember { CollapsingHeader(scope, lazyListState) }
 
     val shelves = remember(state.shelfVersion) { LibraryPrefs.shelves(context) }
@@ -188,7 +198,17 @@ fun LibraryScreen(
                     ) {
                         if (filteredAndSortedBooks.isEmpty()) {
                             item {
-                                EmptyLibrary(Modifier.fillParentMaxHeight(1.05f))
+                                EmptyLibrary(books.isEmpty(), Modifier.fillParentMaxHeight()) {
+                                    if (books.isEmpty()) importLauncher.launch(arrayOf("application/epub+zip", "text/plain"))
+                                    else {
+                                        searchQuery = ""
+                                        selectedCategory = "All"
+                                        quickFilter = ""
+                                        hideFinished = false
+                                        LibraryPrefs.setFilter(context, "")
+                                        LibraryPrefs.setHideFinished(context, false)
+                                    }
+                                }
                             }
                         } else {
                             items(filteredAndSortedBooks, key = { it.id }) { book ->
@@ -257,7 +277,7 @@ private fun LibraryState.visibleBooks(
 }
 
 @Composable
-private fun EmptyLibrary(modifier: Modifier = Modifier) {
+private fun EmptyLibrary(empty: Boolean, modifier: Modifier, action: () -> Unit) {
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -273,16 +293,12 @@ private fun EmptyLibrary(modifier: Modifier = Modifier) {
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "No matching novels.",
+                text = if (empty) "Your library is empty" else "No matching novels.",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
-            Text(
-                text = "Try clearing your filter or add new novels from the 'Add' tab.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-                textAlign = TextAlign.Center
-            )
+            TextButton(onClick = action) {
+                Text(if (empty) "Import EPUB or TXT" else "Clear filters")
+            }
         }
     }
 }

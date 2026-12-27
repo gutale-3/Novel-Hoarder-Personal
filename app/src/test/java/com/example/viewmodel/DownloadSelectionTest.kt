@@ -1,0 +1,23 @@
+package com.example.viewmodel
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class DownloadSelectionTest {
+    private val links = (1..100).map { "chapter-$it" }
+
+    @Test fun rangesAreInclusiveAndBounded() {
+        assertEquals(100, selectDownloads(links, "book", "", "", "").size)
+        assertEquals(listOf(99, 100), selectDownloads(links, "book", "99", "100", "4").map { it.chapterNumber })
+        assertEquals(3, selectDownloads(links, "book", "1", "90", "3").size)
+        assertEquals("single", selectDownloads(emptyList(), "single", "", "", "").single().url)
+    }
+
+    @Test fun badRangesNeverSelectTheBookUrl() {
+        for (start in listOf("101", "0", "x", "-3", "999999999999")) {
+            assertTrue(runCatching { selectDownloads(links, "book", start, "", "") }.isFailure)
+        }
+        assertTrue(runCatching { selectDownloads(links, "book", "50", "20", "") }.isFailure)
+        assertTrue(runCatching { selectDownloads(emptyList(), "book", "10", "", "") }.isFailure)
+    }
+}

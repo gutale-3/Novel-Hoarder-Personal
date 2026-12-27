@@ -213,7 +213,7 @@ class DataSafetyAndPolishTest {
         PronunciationRules.addOrUpdate(context, "b1", PronunciationRules.Rule("Qi", "Chee", true))
         AudioQueueManager.enqueue(context, "b1")
         val pluginDir = File(context.filesDir, "plugins").apply { mkdirs() }
-        File(pluginDir, "custom_site.json").writeText("""{"id":"custom_site","name":"Custom Site"}""")
+        File(pluginDir, "custom_site.json").writeText("""{"id":"custom_site","name":"Custom Site","baseUrl":"https://example.org"}""")
 
         // Create backup while ch2 is still blank
         val backupFile = BackupRestoreManager.createLocalAutoBackup(context, repoA).getOrThrow()

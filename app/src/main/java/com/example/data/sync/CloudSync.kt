@@ -204,7 +204,9 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 }
 
                 // Pull: only novels whose fingerprint differs from what was last seen here.
-                val manifest = dir.read(MANIFEST) ?: JSONObject()
+                val manifest = dir.read(MANIFEST)?.also {
+                    require(it.optJSONObject("books") != null) { "Invalid sync manifest. No changes uploaded." }
+                } ?: JSONObject()
                 val stampsAtStart = manifest.optJSONObject("books") ?: JSONObject()
                 val remoteStamps = JSONObject(stampsAtStart.toString())
                 val waits = stamps(KEY_BOOK_WAITS)
@@ -235,7 +237,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     } else {
                         waits.remove(id)
                     }
-                    val book = raw?.let { runCatching { JSONObject(it) }.getOrNull() } ?: continue
+                    val book = JSONObject(requireNotNull(raw))
                     remoteStamps.put(id, actual)
                     changed.put(book)
                     changedStamps[id] = actual
@@ -436,7 +438,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         val id: String
         val supportsDelete: Boolean get() = false
         fun readRaw(name: String): String?
-        fun read(name: String): JSONObject? = readRaw(name)?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
+        fun read(name: String): JSONObject? = readRaw(name)?.let { JSONObject(it) }
         fun write(name: String, text: String)
         fun deleteFile(name: String): Boolean = false
         fun deleteLegacyTextFiles(): Int = -1
@@ -459,7 +461,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         val dir = SyncFolder(tree)
         return object : Store {
             override val id = "folder"
-            override fun readRaw(name: String) = dir.file(name)?.let { readText(it) }
+            override fun readRaw(name: String) = dir.readChecked(name)
             override fun write(name: String, text: String) = dir.write(name, text)
             override fun legacy() = dir.legacyFile()?.let { read(it) }
         }
@@ -473,7 +475,20 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 resolver, DocumentsContract.buildDocumentUriUsingTree(tree, rootId),
                 DocumentsContract.Document.MIME_TYPE_DIR, SUBFOLDER
             ) ?: throw java.io.IOException("Could not create the $SUBFOLDER folder")
-        private val files: MutableMap<String, Uri> = list(DocumentsContract.getDocumentId(dirUri))
+        private val folderId = DocumentsContract.getDocumentId(dirUri)
+        private val files = list(folderId)
+        private val seen = mutableMapOf<String, String?>()
+
+        fun readChecked(name: String): String? {
+            val doc = if (name == MANIFEST) list(folderId)[name] else files[name]
+            val text = doc?.let { readText(it) }
+            if (text != null) JSONObject(text)
+            if (name == MANIFEST && text == null && files.keys.any { it.startsWith("book_") }) {
+                error("Sync manifest missing. Restore the shared folder before syncing.")
+            }
+            seen[name] = text?.let { com.example.util.ContentHash.of(it) }
+            return text
+        }
 
         private fun list(parentId: String): MutableMap<String, Uri> {
             val out = HashMap<String, Uri>()
@@ -482,8 +497,14 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
                 null, null, null
             )?.use { c ->
-                while (c.moveToNext()) out[c.getString(1)] = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
-            }
+                check(!c.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) { "Folder still loading" }
+                check(c.extras.getString(DocumentsContract.EXTRA_ERROR) == null) { "Folder unavailable" }
+                while (c.moveToNext()) {
+                    val key = c.getString(1)
+                    check(key !in out) { "Duplicate shared folder item: $key" }
+                    out[key] = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
+                }
+            } ?: error("Could not read shared folder")
             return out
         }
 
@@ -492,20 +513,36 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
         fun file(name: String): Uri? = files[name]
 
         fun write(name: String, text: String) {
-            val doc = files[name] ?: DocumentsContract.createDocument(resolver, dirUri, "application/json", name)
+            val current = list(folderId)[name]
+            val previous = current?.let { readText(it) }
+            if (previous != null) JSONObject(previous)
+            if (name in seen) {
+                check(seen[name] == previous?.let { com.example.util.ContentHash.of(it) }) {
+                    "Shared file changed during sync. Retry."
+                }
+            } else check(current == files[name]) { "Shared file changed. Retry." }
+            if (previous != null && name == MANIFEST) {
+                val backup = list(folderId)["previous-manifest.json"] ?: DocumentsContract.createDocument(
+                    resolver, dirUri, "application/json", "previous-manifest.json"
+                ) ?: error("Cannot retain previous manifest")
+                checkNotNull(resolver.openOutputStream(backup, "wt")).use { it.write(previous.toByteArray()) }
+                check(readText(backup) == previous && readText(current!!) == previous)
+            }
+            val doc = current ?: DocumentsContract.createDocument(resolver, dirUri, "application/json", name)
                 ?.also { files[name] = it }
                 ?: throw java.io.IOException("Could not create $name")
             resolver.openOutputStream(doc, "wt")?.use { it.write(text.toByteArray()) }
                 ?: throw java.io.IOException("Could not write $name")
+            check(readText(doc) == text) { "Incomplete folder write: $name" }
+            seen[name] = com.example.util.ContentHash.of(text)
         }
     }
 
-    private fun readText(doc: Uri): String? = runCatching {
-        context.contentResolver.openInputStream(doc)?.bufferedReader()?.use { it.readText() }
-    }.getOrNull()
+    private fun readText(doc: Uri): String =
+        checkNotNull(context.contentResolver.openInputStream(doc)) { "Cannot read shared file" }
+            .bufferedReader().use { it.readText() }
 
-    private fun read(doc: Uri): JSONObject? =
-        readText(doc)?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
+    private fun read(doc: Uri): JSONObject = JSONObject(readText(doc))
 
     companion object {
         const val LEGACY_FILE_NAME = "NovelHoarder-sync.json"

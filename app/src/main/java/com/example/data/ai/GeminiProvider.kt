@@ -20,8 +20,8 @@ class GeminiProvider(private val context: Context) : AiProvider {
     private val prefs get() = context.getSharedPreferences("novel_hoarder_prefs", Context.MODE_PRIVATE)
 
     var apiKey: String
-        get() = prefs.getString(KEY_API_KEY, "").orEmpty()
-        set(v) = prefs.edit().putString(KEY_API_KEY, v.trim()).apply()
+        get() = LocalApiKey.read(prefs)
+        set(v) = LocalApiKey.save(prefs, v)
 
     override suspend fun isAvailable(): Boolean = apiKey.isNotBlank()
 
@@ -51,8 +51,8 @@ class GeminiProvider(private val context: Context) : AiProvider {
     }
 
     /** A tiny request to confirm the key works; returns null when it does, else the reason. */
-    suspend fun testKey(): String? = withContext(Dispatchers.IO) {
-        val key = apiKey
+    suspend fun testKey(candidate: String = apiKey): String? = withContext(Dispatchers.IO) {
+        val key = candidate.trim()
         if (key.isBlank()) return@withContext "Enter a key first"
         val (code, text) = call(modelsToTry().first(), key, "Reply with OK", false)
         when {

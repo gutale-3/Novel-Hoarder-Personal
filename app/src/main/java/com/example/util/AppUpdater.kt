@@ -57,13 +57,13 @@ object AppUpdater {
         var best: Release? = null
         for (i in 0 until arr.length()) {
             val r = arr.getJSONObject(i)
-            if (r.optBoolean("draft")) continue
+            if (r.optBoolean("draft") || r.optBoolean("prerelease")) continue
             val code = r.optString("tag_name").removePrefix("build-").toLongOrNull() ?: continue
             val assets = r.optJSONArray("assets") ?: continue
             for (j in 0 until assets.length()) {
                 val a = assets.getJSONObject(j)
                 val name = a.optString("name")
-                if (name.endsWith(".apk") && name.contains("-$edition-")) {
+                if (name.endsWith("-$edition-arm64-build$code.apk")) {
                     if (best == null || code > best.versionCode) {
                         best = Release(
                             versionCode = code,
@@ -91,6 +91,7 @@ object AppUpdater {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
             pickRelease(json, edition(context))
+                ?.takeIf { "arm64-v8a" in Build.SUPPORTED_ABIS }
                 ?.takeIf { it.versionCode > currentVersionCode(context) }
                 .also { _available.value = it }
         } finally {
@@ -108,8 +109,11 @@ object AppUpdater {
     suspend fun download(context: Context, release: Release, onProgress: (Float) -> Unit): File =
         withContext(Dispatchers.IO) {
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-            dir.listFiles()?.forEach { it.delete() }
+            require(release.apkUrl.startsWith("https://github.com/$REPO/releases/download/"))
+            require("arm64-v8a" in Build.SUPPORTED_ABIS && release.sizeBytes > 0)
+            dir.listFiles()?.filter { it.extension == "apk" }?.forEach { it.delete() }
             val out = File(dir, "update-${release.versionCode}.apk")
+            val part = File.createTempFile("download", ".part", dir)
             val conn = URL(release.apkUrl).openConnection() as HttpURLConnection
             try {
                 conn.instanceFollowRedirects = true
@@ -118,23 +122,40 @@ object AppUpdater {
                 if (conn.responseCode !in 200..299) throw java.io.IOException("Download failed: HTTP ${conn.responseCode}")
                 val total = conn.contentLengthLong.takeIf { it > 0 } ?: release.sizeBytes
                 conn.inputStream.use { input ->
-                    out.outputStream().use { output ->
+                    part.outputStream().use { output ->
                         val buf = ByteArray(64 * 1024)
                         var done = 0L
                         while (true) {
                             val n = input.read(buf)
                             if (n < 0) break
+                            check(done + n <= release.sizeBytes) { "Unexpected package size" }
                             output.write(buf, 0, n)
                             done += n
                             if (total > 0) onProgress((done.toFloat() / total).coerceIn(0f, 1f))
                         }
                     }
                 }
+                check(part.length() == release.sizeBytes && part.length() == total) { "Incomplete update" }
+                verifyPackage(context, part, release.versionCode)
+                check(part.renameTo(out)) { "Cannot publish update" }
             } finally {
                 conn.disconnect()
+                part.delete()
             }
             out
         }
+
+    @Suppress("DEPRECATION")
+    private fun verifyPackage(context: Context, file: File, expected: Long) {
+        val pm = context.packageManager
+        val flags = android.content.pm.PackageManager.GET_SIGNATURES
+        val apk = requireNotNull(pm.getPackageArchiveInfo(file.absolutePath, flags)) { "Invalid APK" }
+        val installed = pm.getPackageInfo(context.packageName, flags)
+        val code = if (Build.VERSION.SDK_INT >= 28) apk.longVersionCode else apk.versionCode.toLong()
+        require(apk.packageName == context.packageName && code == expected && code > currentVersionCode(context))
+        val signers = apk.signatures.orEmpty().toSet()
+        require(signers.isNotEmpty() && signers == installed.signatures.orEmpty().toSet()) { "Different APK signer" }
+    }
 
     /** True when Android will let this app open the installer (the user grants it once). */
     fun canInstall(context: Context): Boolean =

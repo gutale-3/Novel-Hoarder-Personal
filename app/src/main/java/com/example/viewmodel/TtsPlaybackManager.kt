@@ -180,6 +180,7 @@ class TtsPlaybackManager(
     internal data class SpeechUnit(val paragraphIndex: Int, val text: String)
     internal var speechUnits: List<SpeechUnit> = emptyList()
     internal var nextUnitToQueue: Int = 0
+    internal var speechGeneration = 0L
     internal var activeChapterKey: String = ""
 
     internal var lastPersistMs: Long = 0L

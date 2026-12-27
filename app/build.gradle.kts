@@ -62,8 +62,8 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      signingConfig = signingConfigs.getByName("debugConfig")
-      isDebuggable = false
+      if (!System.getenv("SIGNING_KEYSTORE_PATH").isNullOrBlank()) signingConfig = signingConfigs.getByName("debugConfig")
+      isDebuggable = !project.hasProperty("shrink") && System.getenv("SIGNING_KEYSTORE_PATH").isNullOrBlank()
       // Opt-in builds that install cleanly alongside older installs signed with a different key:
       //   gradle assembleDebug -PeditionV2   -> com.aistudio.novelhoarder.tmtlrd.v2 (persistent CI key)
       //   gradle assembleDebug -PsideBySide  -> com.aistudio.novelhoarder.tmtlrd.test

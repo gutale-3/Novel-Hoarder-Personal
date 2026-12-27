@@ -306,6 +306,7 @@ fun LibraryBookItem(
                                     },
                                     leadingIcon = { Icon(Icons.Default.Spellcheck, contentDescription = null) }
                                 )
+                                Text("Export", modifier = Modifier.padding(14.dp), fontWeight = FontWeight.Bold)
                                 DropdownMenuItem(
                                     text = { Text("Export EPUB") },
                                     onClick = {
@@ -322,6 +323,7 @@ fun LibraryBookItem(
                                     },
                                     leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) }
                                 )
+                                Text("Repair and manage", modifier = Modifier.padding(14.dp), fontWeight = FontWeight.Bold)
                                 DropdownMenuItem(
                                     text = { Text("Rescrape Corrupted Chapters") },
                                     onClick = {

@@ -358,7 +358,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Chapter Recap ---
     suspend fun getChapterRecap(passed: ChapterEntity, force: Boolean = false): String? {
         val chapter = repository.getChapter(passed.id) ?: passed
-        if (!force) {
+        val cacheKey = "recap_revision_" + chapter.id
+        val revision = com.example.util.ContentHash.of(listOf("v1", chapter.title, chapter.content,
+            settings.recapPrompt, aiRegistry.geminiProvider.modelChoice).joinToString("\u0000"))
+        if (!force && prefs.getString(cacheKey, null) == revision) {
             val cached = repository.getChapterRecap(chapter.id)
             if (cached != null) return cached.summary
         }
@@ -393,6 +396,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         summary = recap
                     )
                 )
+                prefs.edit().putString(cacheKey, revision).apply()
                 return recap
             }
             return response

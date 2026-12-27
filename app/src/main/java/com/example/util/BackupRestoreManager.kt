@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import com.example.data.local.*
 import com.example.data.repository.NovelRepository
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -22,6 +23,7 @@ import java.util.zip.ZipOutputStream
  */
 object BackupRestoreManager {
 
+    private val restoreLock = kotlinx.coroutines.sync.Mutex()
     private const val CHAPTER_ENTRY_PREFIX = "chapters/"
 
     /** Library plus Trash, so glossaries and bookmarks of trashed novels still have their novel. */
@@ -67,13 +69,15 @@ object BackupRestoreManager {
     private suspend fun mergeAndInsertChapters(
         repository: NovelRepository,
         incoming: List<ChapterEntity>,
-        sync: com.example.data.sync.CloudSync? = null
+        sync: com.example.data.sync.CloudSync?,
+        afterCommit: MutableList<() -> Unit>
     ) {
         if (incoming.isEmpty()) return
         val byBook = incoming.groupBy { it.bookId }
         val merged = ArrayList<ChapterEntity>(incoming.size)
         for ((bookId, list) in byBook) {
-            val localById = repository.getAllChaptersIncludingHidden(bookId).associateBy { it.id }
+            val localById = list.map { it.id }.chunked(300).flatMap { repository.restoreRows(it) }.associateBy { it.id }
+            require(localById.values.all { it.bookId == bookId }) { "Conflicting chapter ID" }
             for (inc in list) {
                 val existing = localById[inc.id]
                 if (existing == null) {
@@ -101,9 +105,9 @@ object BackupRestoreManager {
         repository.insertChapters(merged)
         if (sync != null) {
             val liveIds = merged.filter { !it.isDeleted }.map { it.id }
-            if (liveIds.isNotEmpty()) sync.recordChaptersRestored(liveIds, onlyIfDeleted = true)
+            if (liveIds.isNotEmpty()) afterCommit += { sync.recordChaptersRestored(liveIds, onlyIfDeleted = true) }
             val restoredTextIds = merged.filter { !it.isDeleted && it.content.isNotBlank() }.map { it.id }
-            if (restoredTextIds.isNotEmpty()) sync.clearLocalSpaceSaved(restoredTextIds)
+            if (restoredTextIds.isNotEmpty()) afterCommit += { sync.clearLocalSpaceSaved(restoredTextIds) }
         }
     }
 
@@ -118,10 +122,16 @@ object BackupRestoreManager {
             zipOut.write(meta.toByteArray(Charsets.UTF_8))
             zipOut.closeEntry()
 
-            backupBooks(repository).forEachIndexed { i, book ->
+            val books = JSONObject(meta).getJSONArray("books")
+            for (i in 0 until books.length()) {
                 zipOut.putNextEntry(ZipEntry("$CHAPTER_ENTRY_PREFIX$i.jsonl"))
-                for (ch in repository.getAllChaptersIncludingHidden(book.id)) {
-                    zipOut.write((chapterToJson(ch).toString() + "\n").toByteArray(Charsets.UTF_8))
+                val bookId = books.getJSONObject(i).getString("id")
+                var cursor: String? = null
+                while (true) {
+                    val page = repository.backupPage(bookId, cursor)
+                    for (ch in page) zipOut.write((chapterToJson(ch).toString() + "\n").toByteArray())
+                    if (page.size < 300) break
+                    cursor = page.last().id
                 }
                 zipOut.closeEntry()
             }
@@ -148,52 +158,15 @@ object BackupRestoreManager {
         context: Context,
         repository: NovelRepository,
         open: () -> java.io.InputStream?
-    ): Int? {
-        var jsonString: String? = null
-        val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
-        val staging = File(context.cacheDir, "restore_chapters").apply { deleteRecursively(); mkdirs() }
-        try {
-            open()?.use { inputStream ->
-                ZipInputStream(BufferedInputStream(inputStream)).use { zipIn ->
-                    var entry: ZipEntry? = zipIn.nextEntry
-                    var staged = 0
-                    while (entry != null) {
-                        when {
-                            entry.name.startsWith(CHAPTER_ENTRY_PREFIX) && entry.name.endsWith(".jsonl") ->
-                                File(staging, "${staged++}.jsonl").outputStream().use { zipIn.copyTo(it) }
-                            entry.name == "backup_metadata.json" || entry.name.endsWith(".json") -> {
-                                val baos = ByteArrayOutputStream()
-                                zipIn.copyTo(baos)
-                                jsonString = baos.toString("UTF-8")
-                            }
-                            entry.name.startsWith("covers/") && !entry.isDirectory ->
-                                File(coversDir, File(entry.name).name).outputStream().use { zipIn.copyTo(it) }
-                        }
-                        zipIn.closeEntry()
-                        entry = zipIn.nextEntry
-                    }
-                }
+    ): Int? = restoreLock.withLock {
+        val input = open()?.buffered() ?: throw IOException("Cannot read backup")
+        input.use {
+            it.mark(4)
+            if (it.read() != 80 || it.read() != 75) return@withLock null
+            it.reset()
+            BackupArchive.stage(context, it) { root, chapters ->
+                applyRestore(repository, root, context, chapters)
             }
-            val json = jsonString ?: return null
-            val books = importJsonString(repository, json, context = context)
-            val prevTracker = repository.syncTracker
-            val sync = com.example.data.sync.CloudSync(context, repository)
-            repository.syncTracker = prevTracker
-            withContext(NovelRepository.SuppressSyncTracking) {
-                staging.listFiles()?.sortedBy { it.nameWithoutExtension.toIntOrNull() ?: 0 }?.forEach { file ->
-                    val batch = ArrayList<ChapterEntity>(300)
-                    file.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                        lines.filter { it.isNotBlank() }.forEachIndexed { i, line ->
-                            batch += chapterFromJson(JSONObject(line), i)
-                            if (batch.size >= 300) { mergeAndInsertChapters(repository, batch.toList(), sync); batch.clear() }
-                        }
-                    }
-                    if (batch.isNotEmpty()) mergeAndInsertChapters(repository, batch, sync)
-                }
-            }
-            return books
-        } finally {
-            staging.deleteRecursively()
         }
     }
 
@@ -355,16 +328,12 @@ object BackupRestoreManager {
         try {
             // 1. A ZIP backup (new streamed format or the older single-file one)
             // Only a file that isn't a ZIP falls through to JSON; a real restore error is reported.
-            val fromZip = try {
-                readArchive(context, repository) { context.contentResolver.openInputStream(inputUri) }
-            } catch (e: java.util.zip.ZipException) {
-                null
-            }
+            val fromZip = readArchive(context, repository) { context.contentResolver.openInputStream(inputUri) }
             if (fromZip != null) return@withContext Result.success(fromZip)
 
             // 2. Otherwise a raw JSON export
             val jsonString = context.contentResolver.openInputStream(inputUri)?.use { inputStream ->
-                inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                BackupArchive.metadata(inputStream)
             }
             if (jsonString.isNullOrBlank()) {
                 return@withContext Result.failure(IllegalArgumentException("Invalid or empty backup file"))
@@ -381,8 +350,14 @@ object BackupRestoreManager {
         jsonString: String,
         context: Context? = null
     ): Int = withContext(Dispatchers.IO) {
-        val root = JSONObject(jsonString)
-        val booksArray = root.optJSONArray("books") ?: JSONArray()
+        restoreLock.withLock { applyRestore(repository, JSONObject(jsonString), context, emptyList()) }
+    }
+
+    private suspend fun applyRestore(
+        repository: NovelRepository, root: JSONObject, context: Context?, staged: List<File>
+    ): Int {
+        BackupArchive.validate(root)
+        val booksArray = root.getJSONArray("books")
         var importedBooksCount = 0
 
         val booksList = mutableListOf<BookEntity>()
@@ -562,7 +537,9 @@ object BackupRestoreManager {
         repository.syncTracker = prevTracker
         val restoreNow = System.currentTimeMillis()
 
-        withContext(NovelRepository.SuppressSyncTracking) {
+        val afterCommit = mutableListOf<() -> Unit>()
+        repository.restoreAtomically {
+          withContext(NovelRepository.SuppressSyncTracking) {
             booksList.forEach { incoming ->
                 val existing = repository.getBook(incoming.id)
                 if (existing == null) {
@@ -588,7 +565,20 @@ object BackupRestoreManager {
                     )
                 }
             }
-            if (chaptersList.isNotEmpty()) mergeAndInsertChapters(repository, chaptersList, sync)
+            if (chaptersList.isNotEmpty()) mergeAndInsertChapters(repository, chaptersList, sync, afterCommit)
+            for (file in staged) {
+                val batch = ArrayList<ChapterEntity>(300)
+                file.bufferedReader().useLines { lines ->
+                    lines.forEachIndexed { i, line ->
+                        batch.add(chapterFromJson(JSONObject(line), i))
+                        if (batch.size == 300) {
+                            mergeAndInsertChapters(repository, batch, sync, afterCommit)
+                            batch.clear()
+                        }
+                    }
+                }
+                if (batch.isNotEmpty()) mergeAndInsertChapters(repository, batch, sync, afterCommit)
+            }
 
             // Rows that point at a novel that isn't in this library would fail the whole restore.
             val known = HashMap<String, Boolean>()
@@ -597,7 +587,7 @@ object BackupRestoreManager {
             val validBookmarks = bookmarksList.filter { ok(it.bookId) }.map { bm ->
                 if (sync != null) {
                     val delAt = sync.bookmarkDeletedAt(bm.id)
-                    sync.clearBookmarkRemoval(bm.id)
+                    afterCommit += { sync.clearBookmarkRemoval(bm.id) }
                     if (delAt >= bm.timestamp && delAt > 0L) bm.copy(timestamp = maxOf(restoreNow, delAt + 1)) else bm
                 } else bm
             }
@@ -612,7 +602,7 @@ object BackupRestoreManager {
                 for (g in glossToInsert) {
                     val delAt = sync.glossaryDeletedAt(g.bookId, g.originalText)
                     if (delAt > 0L) {
-                        sync.recordGlossaryUpdate(g.bookId, g.originalText, maxOf(restoreNow, delAt + 1))
+                        afterCommit += { sync.recordGlossaryUpdate(g.bookId, g.originalText, maxOf(restoreNow, delAt + 1)) }
                     }
                 }
             }
@@ -623,12 +613,16 @@ object BackupRestoreManager {
             val rulesToInsert = rulesList.filter { Triple(it.bookId, it.pattern, it.replacement) !in haveRules }.map { rule ->
                 if (sync != null) {
                     val delAt = sync.textRuleDeletedAt(rule.bookId, rule.pattern, rule.replacement, rule.isRegex)
-                    sync.clearTextRuleRemoval(rule.bookId, rule.pattern, rule.replacement, rule.isRegex)
+                    afterCommit += { sync.clearTextRuleRemoval(rule.bookId, rule.pattern, rule.replacement, rule.isRegex) }
                     if (delAt >= rule.createdAt && delAt > 0L) rule.copy(createdAt = maxOf(restoreNow, delAt + 1)) else rule
                 } else rule
             }
             rulesToInsert.takeIf { it.isNotEmpty() }?.let { repository.insertReplacementRules(it) }
         }
+
+          importedBooksCount
+        }
+        afterCommit.forEach { it() }
 
         // Restore exact reading positions, TTS presets, pronunciation rules, Up Next queue, settings, and custom plugins.
         if (context != null) {
@@ -642,7 +636,7 @@ object BackupRestoreManager {
             BackupExtrasCodec.restoreExtrasFromJson(context, root)
         }
 
-        importedBooksCount
+        return importedBooksCount
     }
 
     suspend fun createLocalAutoBackup(
@@ -652,8 +646,13 @@ object BackupRestoreManager {
         try {
             val backupsDir = File(context.filesDir, "backups").apply { if (!exists()) mkdirs() }
             val sdf = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US)
-            val backupFile = File(backupsDir, "backup_${sdf.format(java.util.Date())}.zip")
-            backupFile.outputStream().use { writeArchive(context, repository, it) }
+            val tmp = File.createTempFile("snapshot", ".part", backupsDir)
+            val backupFile = File(backupsDir, "backup_${sdf.format(java.util.Date())}_${tmp.nameWithoutExtension}.zip")
+            try {
+                tmp.outputStream().use { writeArchive(context, repository, it) }
+                BackupArchive.verify(tmp)
+                check(tmp.renameTo(backupFile)) { "Cannot publish snapshot" }
+            } finally { tmp.delete() }
             Result.success(backupFile)
         } catch (e: Exception) {
             Log.e("BackupRestoreManager", "Local snapshot failed", e)

@@ -190,7 +190,14 @@ internal suspend fun ScrapingManager.runScraperLoop(
         ScrapeService.start(application.applicationContext, currentBookState.title, totalChaptersToScrape)
 
         var sessionDownloadedCount = 0
-        val knownByUrl = repository.getAllChaptersIncludingHidden(currentBookState.id)
+        var existingCount = 0
+        var skipped = 0
+        val failures = mutableListOf<MissingChapter>()
+        fun complete(index: Int) {
+            scrapeProgress = (index + 1).toFloat() / totalChaptersToScrape
+            ScrapeService.update(application.applicationContext, index + 1, "Processed")
+        }
+        val knownByUrl = repository.downloadIndex(currentBookState.id)
             .associateBy { com.example.util.ChapterUrls.normalize(it.url) }
         val deletedUrls = com.example.util.ChapterUrls.deletedFor(application, currentBookState.id)
         val glossaries = repository.getGlossary(currentBookState.id)
@@ -211,12 +218,13 @@ internal suspend fun ScrapingManager.runScraperLoop(
             if (!isScraping) break
 
             currentChapterNum = index + 1
-            scrapeProgress = currentChapterNum.toFloat() / totalChaptersToScrape
             scrapingStatus = "● Downloading ($currentChapterNum/$totalChaptersToScrape)..."
-            ScrapeService.update(application.applicationContext, currentChapterNum, "Downloading")
+            ScrapeService.update(application.applicationContext, index, "Downloading")
 
             val sameChapter = knownByUrl[com.example.util.ChapterUrls.normalize(chapterUrl)]
             if (sameChapter?.isDeleted == true || com.example.util.ChapterUrls.normalize(chapterUrl) in deletedUrls) {
+                skipped++
+                complete(index)
                 addLog("Chapter $absoluteChapterNum was deleted by you. Skipping.")
                 continue
             }
@@ -224,13 +232,19 @@ internal suspend fun ScrapingManager.runScraperLoop(
             val fullChapId = sameChapter?.id ?: "${currentBookState.id}_$chapId"
             val slotNumber = sameChapter?.chapterNumber ?: absoluteChapterNum
 
-            val existing = sameChapter ?: repository.getChapter(fullChapId)
-            if (existing != null && existing.content.length > 100) {
+            val existing = repository.getChapter(fullChapId)
+            if (existing != null && usableChapter(existing.content)) {
+                existingCount++
+                complete(index)
                 addLog("Chapter $absoluteChapterNum already downloaded. Skipping.")
                 continue
             }
 
-            if (!awaitQuota(sourceKey, chapterUrl)) break
+            if (!awaitQuota(sourceKey, chapterUrl)) {
+                failures.addAll(chaptersToProcess.drop(index))
+                saveRetry(url, bookName, failures)
+                break
+            }
 
             var downloadSuccess = downloadChapterWithRetries(
                 session, scraper, bookUrl, chapterUrl, currentBookState,
@@ -253,7 +267,13 @@ internal suspend fun ScrapingManager.runScraperLoop(
                 }
             }
 
-            if (shouldSkipCurrentChapter) {
+            if (!downloadSuccess && !shouldSkipCurrentChapter) {
+                failures.add(item)
+                saveRetry(url, bookName, failures)
+            }
+            complete(index)
+            if (shouldSkipCurrentChapter && !downloadSuccess) {
+                skipped++
                 addLog("Skipped Chapter $absoluteChapterNum by user request.")
                 shouldSkipCurrentChapter = false
                 continue
@@ -264,9 +284,13 @@ internal suspend fun ScrapingManager.runScraperLoop(
             }
         }
 
-        finalizeAndCompileOutputs(currentBookState, sessionDownloadedCount, chapterUrls.isNotEmpty())
-        scrapingStatus = "● Finished"
-        addLog("Scrape Session completed! Successfully processed all targeted chapters.")
+        if (!isScraping) return
+        saveRetry(url, bookName, failures)
+        val export = finalizeAndCompileOutputs(currentBookState, sessionDownloadedCount, chapterUrls.isNotEmpty())
+        val available = sessionDownloadedCount + existingCount
+        scrapingStatus = "$available/$totalChaptersToScrape available · $sessionDownloadedCount saved · " +
+            "$existingCount existing · $skipped skipped · ${failures.size} failed$export"
+        addLog(scrapingStatus)
     } finally {
         withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
             com.example.util.WebViewFactory.destroySafely(session.webView)
@@ -372,24 +396,7 @@ private suspend fun ScrapingManager.resolveChaptersToProcess(
     }
 
     val chaptersToProcess = specificChapters ?: run {
-        val maxCap = maxChaptersInput.toIntOrNull() ?: 0
-        val fromCap = fromChapterInput.toIntOrNull() ?: 1
-        val toCap = toChapterInput.toIntOrNull() ?: 0
-
-        val startIndex = (fromCap - 1).coerceAtLeast(0)
-        var filteredUrls = if (chapterUrls.isNotEmpty() && startIndex < chapterUrls.size) {
-            chapterUrls.subList(startIndex, chapterUrls.size)
-        } else {
-            listOf(originalUrl)
-        }
-
-        if (toCap > 0 && toCap >= fromCap && toCap - fromCap + 1 <= filteredUrls.size) {
-            filteredUrls = filteredUrls.subList(0, toCap - fromCap + 1)
-        }
-        if (maxCap > 0 && maxCap < filteredUrls.size) {
-            filteredUrls = filteredUrls.subList(0, maxCap)
-        }
-        filteredUrls.mapIndexed { idx, chapUrl -> MissingChapter(chapUrl, idx + fromCap) }
+        selectDownloads(chapterUrls, originalUrl, fromChapterInput, toChapterInput, maxChaptersInput)
     }
     return chapterUrls to chaptersToProcess
 }
@@ -429,6 +436,7 @@ private suspend fun ScrapingManager.downloadChapterWithRetries(
                 cleanedBody = repository.applyGlossary(cleanedBody, glossaries)
             }
 
+            if (!usableChapter(cleanedBody)) throw IOException("Empty chapter or error page")
             val chapterEntity = ChapterEntity(
                 id = fullChapId,
                 bookId = currentBookState.id,
@@ -443,7 +451,10 @@ private suspend fun ScrapingManager.downloadChapterWithRetries(
             quota.record(sourceKey)
             addLog("Saved Chapter: $title (${cleanedBody.length} chars)")
             return true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: CloudflareException) {
+            tries++
             com.example.data.scraper.HumanPacing.onChallenge(application, sourceKey)
             addLog("Security check on chapter $currentChapterNum (${e.message}). Nothing was saved. " +
                 "Solve it in the window that opens; downloads from this site will then go slower.")
@@ -494,7 +505,7 @@ private suspend fun ScrapingManager.tryBackupChapterFetch(
         val altBody = alt?.let {
             runCatching { cleanScrapedBody(com.example.util.GenericScraper, it.second, aggressiveClean) }.getOrNull()
         }?.takeIf { it.isNotBlank() }
-        if (alt != null && altBody != null) {
+        if (alt != null && altBody != null && usableChapter(altBody)) {
             var body = altBody
             if (glossaries.isNotEmpty()) body = repository.applyGlossary(body, glossaries)
             repository.insertChapter(
@@ -559,7 +570,8 @@ private suspend fun ScrapingManager.finalizeAndCompileOutputs(
     bookState: BookEntity,
     sessionDownloadedCount: Int,
     hasChapterUrls: Boolean
-) {
+): String {
+    val results = StringBuilder()
     if (sessionDownloadedCount > 0) {
         val report = com.example.util.ChapterQualityChecker.check(repository.getChapters(bookState.id))
         if (report.issues.isNotEmpty()) {
@@ -569,7 +581,7 @@ private suspend fun ScrapingManager.finalizeAndCompileOutputs(
         }
     }
 
-    if (sessionDownloadedCount <= 0 && !hasChapterUrls) return
+    if (sessionDownloadedCount <= 0 && !hasChapterUrls) return " · No output"
 
     val allLocalChapters = repository.getChapters(bookState.id)
     val freshBook = repository.getBook(bookState.id) ?: bookState
@@ -586,6 +598,7 @@ private suspend fun ScrapingManager.finalizeAndCompileOutputs(
         addLog("Compiling downloaded chapters into EPUB ebook...")
         val epubFile = File(outputFolder, "${updatedBook.id}.epub")
         val ok = NovelCompiler.compileEpub(context, updatedBook, allLocalChapters, epubFile)
+        results.append(if (ok) " · EPUB ready" else " · EPUB failed")
         addLog(if (ok) "EPUB Compilation Successful! Path: ${epubFile.name}" else "EPUB compilation failed!")
     }
 
@@ -595,7 +608,29 @@ private suspend fun ScrapingManager.finalizeAndCompileOutputs(
         addLog("Compiling downloaded chapters into PDF ebook...")
         val pdfFile = File(outputFolder, "${updatedBook.id}.pdf")
         val ok = NovelCompiler.compilePdf(context, updatedBook, allLocalChapters, pdfFile)
+        results.append(if (ok) " · PDF ready" else " · PDF failed")
         addLog(if (ok) "PDF Compilation Successful! Path: ${pdfFile.name}" else "PDF compilation failed!")
     }
+    return results.toString()
 }
 
+private fun usableChapter(text: String) = text.isNotBlank() &&
+    !com.example.util.ChapterQualityChecker.looksLikeErrorPage(text) &&
+    com.example.util.ChapterQualityChecker.repeatedShare(text) == null
+
+internal fun selectDownloads(urls: List<String>, original: String, from: String, to: String, limit: String): List<MissingChapter> {
+    fun parse(input: String, fallback: Int): Int = if (input.isBlank()) fallback else
+        requireNotNull(input.trim().toIntOrNull()?.takeIf { it > 0 }) { "Use positive whole chapter numbers" }
+    val first = parse(from, 1)
+    val last = parse(to, Int.MAX_VALUE)
+    val count = parse(limit, Int.MAX_VALUE)
+    require(first <= last) { "From must be at or before To" }
+    if (urls.isEmpty()) {
+        require(from.isBlank() && to.isBlank()) { "No chapter list. Clear the range to try this link alone." }
+        return listOf(MissingChapter(original, 1))
+    }
+    require(first <= urls.size) { "Only ${urls.size} chapters found. Check From." }
+    return urls.subList(first - 1, minOf(last, urls.size)).take(count).mapIndexed { i, link ->
+        MissingChapter(link, first + i)
+    }
+}
