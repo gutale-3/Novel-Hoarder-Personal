@@ -11,6 +11,8 @@ class NovelRepository(private val bookDao: BookDao) {
     suspend fun chaptersByIds(ids: List<String>) = bookDao.chaptersByIds(ids)
     suspend fun backupPage(bookId: String, after: String?) = bookDao.backupPage(bookId, after)
     suspend fun chapterStamps() = bookDao.chapterStamps()
+    suspend fun chapterFlags(ids: Collection<String>): Map<String, com.example.data.local.ChapterFlags> =
+        ids.chunked(500).flatMap { bookDao.chapterFlags(it) }.associateBy { it.id }
     suspend fun deleteReadingSessions(ids: List<Long>) = ids.chunked(500).forEach { bookDao.deleteReadingSessions(it) }
     suspend fun latestDownload(bookId: String) = bookDao.latestDownload(bookId)
     suspend fun downloadIndex(bookId: String) = bookDao.downloadIndex(bookId)

@@ -28,11 +28,12 @@ internal suspend fun CloudSyncMerger.sweepLiveChapterAndGlossaryState() {
     val finalUnread = readMap(CloudSync.KEY_UNREAD_MARKS)
     val finalReadMarks = readMap(CloudSync.KEY_READ_MARKS)
     if (finalUnread.length() > 0) {
+        val chapters = repository.chapterFlags(finalUnread.keys().asSequence().toList())
         val batchUnread = ArrayList<String>()
         for (cid in finalUnread.keys()) {
             val unreadAt = finalUnread.optLong(cid, 0L)
             if (unreadAt <= 0L) continue
-            val ch = repository.getChapter(cid) ?: continue
+            val ch = chapters[cid] ?: continue
             val latestRead = maxOf(ch.readAt ?: 0L, finalReadMarks.optLong(cid, 0L))
             if (ch.isRead && unreadAt >= latestRead) batchUnread += cid
         }
@@ -46,12 +47,13 @@ internal suspend fun CloudSyncMerger.sweepLiveChapterAndGlossaryState() {
             for (k in finalArchHidden.keys()) add(k)
             for (k in finalArchVisible.keys()) add(k)
         }
+        val chapters = repository.chapterFlags(allArchIds)
         val batchHide = ArrayList<String>()
         val batchUnhide = ArrayList<String>()
         for (cid in allArchIds) {
             val hAt = finalArchHidden.optLong(cid, 0L)
             val vAt = finalArchVisible.optLong(cid, 0L)
-            val ch = repository.getChapter(cid) ?: continue
+            val ch = chapters[cid] ?: continue
             if (hAt > vAt && !ch.isArchived) batchHide += cid
             else if (vAt > hAt && ch.isArchived) batchUnhide += cid
         }
@@ -74,12 +76,13 @@ internal suspend fun CloudSyncMerger.sweepLiveChapterAndGlossaryState() {
             for (k in finalDelCh.keys()) add(k)
             for (k in finalResCh.keys()) add(k)
         }
+        val chapters = repository.chapterFlags(allChLifecycle)
         val batchDel = ArrayList<String>()
         val batchRes = ArrayList<String>()
         for (cid in allChLifecycle) {
             val dAt = finalDelCh.optLong(cid, 0L)
             val rAt = finalResCh.optLong(cid, 0L)
-            val ch = repository.getChapter(cid) ?: continue
+            val ch = chapters[cid] ?: continue
             if (dAt > rAt && !ch.isDeleted) batchDel += cid
             else if (rAt > dAt && ch.isDeleted) batchRes += cid
         }
@@ -118,7 +121,7 @@ internal suspend fun CloudSyncMerger.mergePronunciationAndTextRules(remote: JSON
             val regex = o.optBoolean("regex", false)
             val key = CloudSync.textRuleKey(bid, find, replace, regex)
             val remoteCreatedAt = o.optLong("createdAt", 0L)
-            val deletedAt = textRuleDeletedAt(bid, find, replace, regex)
+            val deletedAt = liveDeletedRules.optLong(key, 0L)
             if (deletedAt > 0L && deletedAt >= remoteCreatedAt) continue
             val existing = existingRuleByKey[key]
             val remoteCase = o.optBoolean("case", false)
@@ -195,7 +198,7 @@ internal suspend fun CloudSyncMerger.mergeBookmarks(remote: JSONObject) {
             val bmId = it.getString("id")
             val bid = it.getString("bookId")
             val bmAt = it.optLong("at", 0L)
-            val deletedAt = bookmarkDeletedAt(bmId)
+            val deletedAt = liveDelBm.optLong(bmId, 0L)
             val isTombstoned = deletedAt > 0L && deletedAt >= bmAt
             val isLegacyDuplicateAutoSave = it.optString("note") == "Auto-saved Progress" &&
                 bmId != "autosave_$bid" &&

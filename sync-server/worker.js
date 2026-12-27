@@ -8,6 +8,7 @@
  *   GET    /v1/<space>/<name>   -> the blob, or 404
  *   PUT    /v1/<space>/<name>   -> stores the blob (1 KV write; no list() for the manifest or
  *                                  an existing novel, one cached scan for the rest)
+ *                                  (GET with X-Sync-Have: <first 40 characters> -> 304 if unchanged)
  *   GET    /v1/<space>          -> signs in: 204, 404 (no such account) or 403 (wrong password)
  *   PUT    /v1/<space>          -> creates an account: 201, 409 (username taken) or 507 (no room for more)
  *   DELETE /v1/<space>          -> paginated delete (<=40 keys/req to stay under CF's 50-subrequest
@@ -36,6 +37,8 @@ const DEFAULT_MAX_SPACE_BYTES = 250 * 1024 * 1024;
 const DEFAULT_MAX_DELETES_PER_REQUEST = 40;
 const MAX_REQUESTS_PER_MINUTE = 240;
 const RATE_WINDOW_MS = 60_000;
+// Files start with a random part, so this much of one tells its versions apart. Must match CloudStore.kt.
+const HAVE_LENGTH = 40;
 const DEFAULT_MAX_ACCOUNTS = 3;
 const ACCOUNTS_KEY = "__accounts"; // spaces created with a username on a locked Worker
 const MAX_WRONG_PASSWORDS_PER_MINUTE = 10;
@@ -312,6 +315,10 @@ export default {
       if (stored !== tokenHash) return wrongPassword(request);
       const val = await env.SYNC.get(`${space}/${name}`);
       if (val === null) return new Response(null, { status: 404 });
+      const have = request.headers.get("X-Sync-Have");
+      if (have && have.length === HAVE_LENGTH && val.slice(0, HAVE_LENGTH) === have) {
+        return new Response(null, { status: 304 });
+      }
       return new Response(val, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
     }
 

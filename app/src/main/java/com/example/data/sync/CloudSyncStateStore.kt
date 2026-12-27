@@ -185,7 +185,7 @@ internal class CloudSyncStateStore(context: Context) {
             }
         }
         if (changed) syncPrefs.edit().putString(key, live.toString()).apply()
-        JSONObject(live.toString())
+        live
     }
 
     // ---------------- Books & Removals ----------------

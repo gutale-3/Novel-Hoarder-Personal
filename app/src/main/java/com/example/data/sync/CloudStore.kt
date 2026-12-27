@@ -1,11 +1,12 @@
 package com.example.data.sync
 
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
 /** The Inkvault sync service: encrypted named blobs in the account's mailbox. */
-class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
+class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto, private val cacheDir: File? = null) {
 
     class WrongPasswordException : Exception("Wrong password")
     class SpaceLockedException(val spaceId: String) : Exception(
@@ -61,13 +62,39 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
         } finally { c.disconnect() }
     }
 
+    // The shared list is kept on the phone exactly as the server has it (encrypted), so that a sync with
+    // nothing new doesn't download it again. The start of a file is random, so it tells two versions apart.
+    private fun savedCopy(name: String): File? =
+        cacheDir?.takeIf { name == CACHED_NAME }?.let { File(it, "$CACHE_PREFIX${crypto.space}_$name") }
+
+    private fun saveCopy(file: File, text: String?) {
+        runCatching {
+            if (text == null) { file.delete(); return }
+            val part = File(file.path + ".part")
+            part.writeText(text)
+            if (!part.renameTo(file)) file.delete()
+        }.onFailure { file.delete() }
+    }
+
     /** The decrypted text, or null when nothing is stored under [name] yet. */
     fun read(name: String): String? {
+        val copy = savedCopy(name)
+        val saved = copy?.let { f -> runCatching { f.readText() }.getOrNull()?.takeIf { it.length > VERSION_LENGTH } }
         val c = open(name, "GET")
+        if (saved != null) c.setRequestProperty("X-Sync-Have", saved.take(VERSION_LENGTH))
         try {
             return when (c.responseCode) {
-                200 -> crypto.decrypt(c.inputStream.bufferedReader().use { it.readText() })
-                404 -> null
+                200 -> {
+                    val text = c.inputStream.bufferedReader().use { it.readText() }
+                    crypto.decrypt(text).also { if (copy != null) saveCopy(copy, text) }
+                }
+                304 -> runCatching { crypto.decrypt(saved!!) }.getOrElse {
+                    // The copy on this phone is damaged: get the whole file.
+                    copy?.delete()
+                    if (saved == null || copy?.exists() == true) throw it
+                    read(name)
+                }
+                404 -> null.also { if (copy != null) saveCopy(copy, null) }
                 403 -> throw forbiddenException(c)
                 429 -> throw rateLimitException(c)
                 else -> throw java.io.IOException("Sync service answered ${c.responseCode}")
@@ -80,9 +107,10 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
         try {
             c.doOutput = true
             c.setRequestProperty("Content-Type", "text/plain; charset=utf-8")
-            c.outputStream.use { it.write(crypto.encrypt(text).toByteArray(Charsets.UTF_8)) }
+            val encrypted = crypto.encrypt(text)
+            c.outputStream.use { it.write(encrypted.toByteArray(Charsets.UTF_8)) }
             when (c.responseCode) {
-                in 200..299 -> {}
+                in 200..299 -> savedCopy(name)?.let { saveCopy(it, encrypted) }
                 403 -> throw forbiddenException(c)
                 429 -> throw rateLimitException(c)
                 413 -> {
@@ -191,5 +219,16 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
             } finally { c.disconnect() }
         }
         throw java.io.IOException("Deleted $totalDeleted files, more remain — tap Delete cloud data again later to finish.")
+    }
+
+    companion object {
+        private const val CACHED_NAME = "manifest.json"
+        private const val CACHE_PREFIX = "sync_list_"
+        /** Must match HAVE_LENGTH in sync-server/worker.js. */
+        private const val VERSION_LENGTH = 40
+
+        fun forgetSavedCopies(cacheDir: File) {
+            cacheDir.listFiles { f -> f.name.startsWith(CACHE_PREFIX) }?.forEach { it.delete() }
+        }
     }
 }

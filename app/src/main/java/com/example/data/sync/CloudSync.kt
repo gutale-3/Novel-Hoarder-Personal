@@ -136,6 +136,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
     fun signOut() {
         runCatching { com.example.background.TextSyncWorker.cancelNow(context) }
+        runCatching { CloudStore.forgetSavedCopies(context.cacheDir) }
         syncPrefs.edit().apply {
             remove(KEY_CLOUD)
             remove(KEY_USERNAME)
@@ -457,10 +458,6 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             readMap = state::readMap,
             mergeMapAtomic = state::mergeMapAtomic,
             bookFieldAt = state::bookFieldAt,
-            glossaryDeletedAt = state::glossaryDeletedAt,
-            glossaryUpdatedAt = state::glossaryUpdatedAt,
-            textRuleDeletedAt = state::textRuleDeletedAt,
-            bookmarkDeletedAt = state::bookmarkDeletedAt,
             readLocalAutoArchivedLocked = state::readLocalAutoArchivedLocked,
             currentHandoff = { state.handoffOffer.value },
             saveHandoff = state::saveHandoff
@@ -548,7 +545,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
 
     private fun openStore(): Store {
         cloudCrypto()?.takeIf { serviceUrl().isNotBlank() }?.let { crypto ->
-            val cloud = CloudStore(serviceUrl(), crypto)
+            val cloud = CloudStore(serviceUrl(), crypto, context.cacheDir)
             return object : Store {
                 override val id = "cloud"
                 override val supportsDelete = true

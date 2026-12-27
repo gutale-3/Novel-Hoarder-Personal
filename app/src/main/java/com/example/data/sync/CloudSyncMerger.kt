@@ -28,10 +28,6 @@ internal class CloudSyncMerger(
     internal val readMap: (String) -> JSONObject,
     internal val mergeMapAtomic: (String, JSONObject?) -> JSONObject,
     internal val bookFieldAt: (String, String) -> Long,
-    internal val glossaryDeletedAt: (String, String) -> Long,
-    internal val glossaryUpdatedAt: (String, String) -> Long,
-    internal val textRuleDeletedAt: (String?, String, String, Boolean) -> Long,
-    internal val bookmarkDeletedAt: (String) -> Long,
     internal val readLocalAutoArchivedLocked: () -> MutableSet<String>,
     internal val currentHandoff: () -> CloudSync.HandoffOffer?,
     internal val saveHandoff: (CloudSync.HandoffOffer) -> Unit
@@ -507,6 +503,8 @@ internal class CloudSyncMerger(
             .associateBy { it.originalText.trim().lowercase() }
             .toMutableMap()
         val remoteGlossKeys = HashSet<String>()
+        val liveDeleted = readMap(CloudSync.KEY_GLOSSARY_DELETED)
+        val liveUpdated = readMap(CloudSync.KEY_GLOSSARY_UPDATED)
         val updatedTimestamps = JSONObject()
         var localNewer = false
 
@@ -519,8 +517,8 @@ internal class CloudSyncMerger(
             remoteGlossKeys += lower
             val gKey = CloudSync.glossaryKey(bookId, orig)
             val remoteGlossAt = go.optLong("at", 0L)
-            val liveDelAt = glossaryDeletedAt(bookId, orig)
-            val liveUpdAt = glossaryUpdatedAt(bookId, orig)
+            val liveDelAt = liveDeleted.optLong(gKey, 0L)
+            val liveUpdAt = liveUpdated.optLong(gKey, 0L)
             if (liveDelAt > 0L && liveDelAt >= remoteGlossAt) continue
 
             val cur = existingByOrig[lower]
@@ -541,8 +539,9 @@ internal class CloudSyncMerger(
         if (existingByOrig.values.any { g ->
                 val lower = g.originalText.trim().lowercase()
                 lower !in remoteGlossKeys && run {
-                    val d = glossaryDeletedAt(bookId, g.originalText)
-                    !(d > 0L && d >= glossaryUpdatedAt(bookId, g.originalText))
+                    val gKey = CloudSync.glossaryKey(bookId, g.originalText)
+                    val d = liveDeleted.optLong(gKey, 0L)
+                    !(d > 0L && d >= liveUpdated.optLong(gKey, 0L))
                 }
             }
         ) {

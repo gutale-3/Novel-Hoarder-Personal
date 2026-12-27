@@ -3,6 +3,7 @@ package com.example.sync
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import android.util.Base64
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
@@ -25,6 +26,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /** Signing in with a username and password, against the real sync server code (needs node). */
 @RunWith(RobolectricTestRunner::class)
@@ -52,6 +56,8 @@ class AccountSyncTest {
     private inner class Phone(private val tag: String) : ContextWrapper(base) {
         override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = baseContext.getSharedPreferences("$tag-$name", mode)
         override fun getApplicationContext(): Context = this
+        override fun getCacheDir(): File = File(baseContext.cacheDir, "phone-$tag").apply { mkdirs() }
+        val savedList get() = cacheDir.listFiles()!!.singleOrNull { it.name.startsWith("sync_list_") }
         val db = Room.inMemoryDatabaseBuilder(baseContext, AppDatabase::class.java).allowMainThreadQueries().build()
         val repo = NovelRepository(db.bookDao())
         val sync = CloudSync(this, repo).apply { setServiceUrl(url) }
@@ -107,6 +113,45 @@ class AccountSyncTest {
         // The old password still opens the old copy.
         val c = Phone("g"); c.sync.setPassword(OLD).getOrThrow()
         assertEquals(listOf("x"), c.novels())
+    }
+
+    @Test fun aDamagedCopyOfTheListIsReplaced_andSigningOutRemovesIt(): Unit = runBlocking {
+        val a = Phone("h"); val b = Phone("i")
+        a.add("x"); a.sync.signIn("copies", "my secret 1", create = true).getOrThrow()
+        b.sync.signIn("copies", "my secret 1", create = false).getOrThrow()
+        val good = b.savedList!!.readText()
+        // Same start, so the server answers "you have it already", but the rest can't be read.
+        b.savedList!!.writeText(good.take(60) + "AAAA" + good.drop(64))
+        b.sync.syncNow().getOrThrow()
+        assertEquals(good, b.savedList!!.readText())
+        // Another phone's change is still noticed.
+        a.add("y"); a.sync.syncNow().getOrThrow(); b.sync.syncNow().getOrThrow()
+        assertEquals(listOf("x", "y"), b.novels())
+        b.sync.signOut()
+        assertNull(b.savedList)
+    }
+
+    /** Versions before 132 stored files uncompressed. */
+    @Test fun olderFilesCanBeRead_andOlderVersionsCantMisreadNewOnes() {
+        val crypto = SyncCrypto.fromAccount("admin", "password one")
+        val key = SecretKeySpec(Base64.decode(crypto.export().split("|")[2], Base64.NO_WRAP), "AES")
+        fun oldEncrypt(plain: String): String {
+            val iv = ByteArray(12) { it.toByte() }
+            val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv)) }
+            return Base64.encodeToString(iv + c.doFinal(plain.toByteArray()), Base64.NO_WRAP)
+        }
+        fun oldDecrypt(text: String): String {
+            val all = Base64.decode(text, Base64.NO_WRAP)
+            val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, all, 0, 12)) }
+            return String(c.doFinal(all, 12, all.size - 12))
+        }
+        val text = "{\"list\":\"Ünïcode 小说 " + "word ".repeat(2000) + "\"}"
+        assertEquals(text, oldDecrypt(oldEncrypt(text)))
+        assertEquals(text, crypto.decrypt(oldEncrypt(text)))
+        val now = crypto.encrypt(text)
+        assertEquals(text, crypto.decrypt(now))
+        assertTrue(now.length * 10 < text.length)
+        for (size in 0..40) assertTrue(runCatching { oldDecrypt(crypto.encrypt("x".repeat(size))) }.isFailure)
     }
 
     @Test fun theUsernamePicksTheMailboxAndThePasswordTheKey() {

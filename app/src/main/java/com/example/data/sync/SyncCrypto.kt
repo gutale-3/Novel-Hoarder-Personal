@@ -17,24 +17,34 @@ import javax.crypto.spec.SecretKeySpec
  */
 class SyncCrypto private constructor(val space: String, val token: String, private val key: ByteArray) {
 
+    /**
+     * Compressed first, which makes lists and chapter text several times smaller. App versions before
+     * 132 can't decrypt a file that starts with [COMPRESSED]: they stop with an error and overwrite nothing.
+     */
     fun encrypt(plain: String): String {
+        val packed = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.GZIPOutputStream(out).use { it.write(plain.toByteArray(Charsets.UTF_8)) }
+        }.toByteArray()
         val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
-        return Base64.encodeToString(iv + cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        return COMPRESSED + Base64.encodeToString(iv + cipher.doFinal(packed), Base64.NO_WRAP)
     }
 
     fun decrypt(encoded: String): String {
-        val all = Base64.decode(encoded, Base64.NO_WRAP)
+        val all = Base64.decode(encoded.removePrefix(COMPRESSED), Base64.NO_WRAP)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, all, 0, 12))
-        return String(cipher.doFinal(all, 12, all.size - 12), Charsets.UTF_8)
+        val plain = cipher.doFinal(all, 12, all.size - 12)
+        if (!encoded.startsWith(COMPRESSED)) return String(plain, Charsets.UTF_8)
+        return java.util.zip.GZIPInputStream(plain.inputStream()).use { String(it.readBytes(), Charsets.UTF_8) }
     }
 
     /** Saved in app-private storage so the password needn't be typed again. */
     fun export(): String = listOf(space, token, Base64.encodeToString(key, Base64.NO_WRAP)).joinToString("|")
 
     companion object {
+        private const val COMPRESSED = "z1."
         private const val ITERATIONS = 120_000
 
         private const val ACCOUNT_ITERATIONS = 300_000

@@ -21,6 +21,9 @@ interface BookDao {
     @Query("SELECT id, title || '|' || url || '|' || chapterId || '|' || chapterNumber || '|' || hash || '|' || contentLength || '|' || isRead || '|' || COALESCE(readAt, 0) || '|' || isArchived || '|' || isDeleted || '|' || downloadedAt AS stamp FROM chapters")
     suspend fun chapterStamps(): List<ChapterStamp>
 
+    @Query("SELECT id, isRead, readAt, isArchived, isDeleted FROM chapters WHERE id IN (:ids)")
+    suspend fun chapterFlags(ids: List<String>): List<ChapterFlags>
+
     @Query("DELETE FROM reading_sessions WHERE id IN (:ids)")
     suspend fun deleteReadingSessions(ids: List<Long>)
 
@@ -553,5 +556,7 @@ data class BookStats(
     val skippedCount: Int = 0
 )
 
+/** What sync compares about a chapter, without loading its text. */
+data class ChapterFlags(val id: String, val isRead: Boolean, val readAt: Long?, val isArchived: Boolean, val isDeleted: Boolean)
 data class ChapterStamp(val id: String, val stamp: String)
 data class DownloadRow(val id: String, val url: String, val chapterId: String, val chapterNumber: Int, val isDeleted: Boolean)

@@ -245,6 +245,25 @@ for (const [key, body] of [["text_a.json","123456"], ["text_b.json","漢字"]]) 
   }
 }
 
+// 4a. A phone that already has the newest version of a file doesn't download it again.
+{
+  const env = { SYNC: makeKv() };
+  const [space, tok] = ["7b".repeat(16), "8".repeat(32)];
+  const get = (have) => worker.fetch(
+    new Request(`https://sync.example/v1/${space}/manifest.json`, {
+      headers: { "X-Sync-Token": tok, "CF-Connecting-IP": "10.3.3.3", ...(have === undefined ? {} : { "X-Sync-Have": have }) },
+    }), env);
+  const [one, two] = ["a", "b"].map((c) => "z1." + c.repeat(100));
+  await call(env, "PUT", `/v1/${space}/manifest.json`, tok, one);
+  assert.equal(await (await get()).text(), one);
+  assert.equal((await get(one.slice(0, 40))).status, 304);
+  assert.equal(await (await get("")).text(), one);
+  assert.equal(await (await get("z1.")).text(), one, "too little to tell versions apart");
+  await new Promise((r) => setTimeout(r, 1050));
+  await call(env, "PUT", `/v1/${space}/manifest.json`, tok, two);
+  assert.equal(await (await get(one.slice(0, 40))).text(), two);
+}
+
 // 4b. Accounts: create, sign in, wrong password, taken username, and only a few on a locked server.
 {
   const env = { SYNC: makeKv(), ALLOWED_SPACES: "c".repeat(32) };
