@@ -20,6 +20,8 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["appLabel"] = "@string/app_name"
+    // Only the emulator test talks to a plain-http sync server; released builds never pass this.
+    manifestPlaceholders["allowCleartext"] = project.hasProperty("allowCleartext").toString()
 
     ksp {
       arg("room.schemaLocation", "$projectDir/schemas")

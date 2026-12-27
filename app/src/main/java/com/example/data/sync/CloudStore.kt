@@ -53,7 +53,7 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto) {
                 403 -> throw WrongPasswordException()
                 404 -> throw java.io.IOException("There is no account with that username. Check the spelling. If you just created it, wait a minute and try again.")
                 409 -> throw java.io.IOException("That username is taken. If it is yours, sign in instead.")
-                429 -> throw java.io.IOException("Too many tries. Wait a minute, then try again.")
+                429 -> throw java.io.IOException("The server is busy with this phone's uploads, or there were too many tries. Wait a minute, then try again.")
                 507 -> throw java.io.IOException("This sync server has no room for more accounts.")
                 405 -> throw java.io.IOException("This sync server is too old for usernames and needs updating.")
                 else -> throw java.io.IOException("Sync service answered ${c.responseCode}")

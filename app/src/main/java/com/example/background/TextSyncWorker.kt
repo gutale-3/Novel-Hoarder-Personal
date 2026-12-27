@@ -24,7 +24,8 @@ class TextSyncWorker(context: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result {
         val sync = NovelHoarderApp.getContainer(applicationContext as Application).cloudSync
         if (!sync.isEnabled) return Result.success()
-        if (sync.isMetaRecheckPending) {
+        // A failed sync of the novel list is tried again here too, not only when the app is opened.
+        if (sync.isMetaRecheckPending || sync.lastError() != null) {
             val metaResult = sync.syncNow()
             if (metaResult.isFailure) return Result.retry()
         }

@@ -573,7 +573,7 @@ internal class CloudSyncMerger(
 
 
     companion object {
-        private val PLAIN_CHAPTER_TITLE = Regex("""(?:(?:chapter|chap|ch|c|episode|ep)\b?)?[\s.#:_-]*\d+(?:\.\d+)?[\s.:-]*""", RegexOption.IGNORE_CASE)
+        private val PLAIN_CHAPTER_TITLE = Regex("""(?:chapter|chap|ch|c|episode|ep)?[\s.#:_-]*\d+(?:\.\d+)?[\s.:-]*""", RegexOption.IGNORE_CASE)
 
         /** "Chapter 12", "Ch. 12", "12": a title that only repeats the chapter's number. */
         internal fun isPlainChapterTitle(title: String): Boolean =

@@ -79,6 +79,8 @@ else
   echo "  [OK] Zero deprecated Divider( calls"
 fi
 
+python3 "$(dirname "$0")/regex-check.py" || FAIL=1
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Quality check FAILED."
   exit 1

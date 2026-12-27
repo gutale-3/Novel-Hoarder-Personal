@@ -376,7 +376,10 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 if (metaRecheckNeeded) runCatching { com.example.background.TextSyncWorker.runAgainSoon(context) }
                 total
             }.onFailure { e ->
-                syncPrefs.edit().putString(KEY_ERROR, e.message ?: e::class.simpleName).apply()
+                android.util.Log.e("CloudSync", "Sync failed", e)
+                // A mistake in the app itself says more by its kind: its message can be just a class name.
+                val reason = if (e is Error) "app error ${e::class.simpleName} (${e.message})" else e.message ?: e::class.simpleName
+                syncPrefs.edit().putString(KEY_ERROR, reason).apply()
             }
         }
     }
