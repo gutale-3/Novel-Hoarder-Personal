@@ -33,25 +33,30 @@ class EverydayHelpersTest {
         assertNull(word(",")); assertNull(wordAt(text, text.length)); assertNull(wordAt("", 0))
     }
 
-    @Test fun shake_needsThreeJoltsWithinASecond() {
-        val p = ShakePattern()
-        assertFalse(p.add(1f, 0)); assertFalse(p.add(2.5f, 100)); assertFalse(p.add(2.5f, 150)) // one jolt
-        assertFalse(p.add(2.5f, 400)); assertTrue(p.add(2.5f, 700))
-        assertFalse(p.add(3f, 2_000)); assertFalse(p.add(3f, 4_000)); assertFalse(p.add(3f, 6_000)) // too far apart
-    }
-
-    @Test fun shaking_addsFifteenMinutes_onlyWhileTheTimerRuns() {
+    @Test fun volumeButton_addsTimeOnce_inTheLastMinuteOnly() {
+        val audio = app.getSystemService(android.media.AudioManager::class.java)
+        fun volume(v: Int) = audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, v, 0)
         val tts = NovelHoarderApp.getContainer(app).tts
-        tts.startSleepTimer(30)
-        tts.sleepTimerRemainingSeconds = 40
-        tts.extendSleepTimer()
-        assertEquals("not playing", 40, tts.sleepTimerRemainingSeconds)
-        tts.ttsIsPlaying = true
-        tts.extendSleepTimer()
-        assertEquals(940, tts.sleepTimerRemainingSeconds)
+        fun tick(left: Int): Boolean { tts.sleepTimerRemainingSeconds = left; return tts.extendIfVolumeChanged(left) }
+        volume(5)
+        tts.startSleepTimer(30); tts.ttsIsPlaying = true
+        tick(300); volume(6)
+        assertFalse("too early", tick(200))
+        assertFalse("changed before the last minute", tick(60))
+        volume(5); assertTrue(tick(40))
+        assertEquals(40 + 15 * 60, tts.sleepTimerRemainingSeconds)
         assertEquals("the chosen time stays", 30, tts.sleepTimerMinutes)
-        tts.ttsIsPlaying = false
-        tts.startSleepTimer(0)
+        volume(4); assertFalse("only once", tts.extendIfVolumeChanged(930)); tts.onVolumeKey()
+        assertEquals(940, tts.sleepTimerRemainingSeconds)
+
+        // The next last minute works again, with the time that was chosen in the settings.
+        tts.updateVolumeKeyExtraMinutes(25)
+        assertFalse(tick(59)); tts.onVolumeKey()
+        assertEquals(59 + 25 * 60, tts.sleepTimerRemainingSeconds)
+        tts.updateVolumeKeyExtraMinutes(500); assertEquals(60, tts.volumeKeyExtraMinutes)
+        tts.updateVolumeKeyExtendsTimer(false); tick(50); volume(9); assertFalse(tick(49))
+        tts.updateVolumeKeyExtendsTimer(true); tts.updateVolumeKeyExtraMinutes(15)
+        tts.ttsIsPlaying = false; tts.startSleepTimer(0)
     }
 
     @Test fun aNovelsOwnLook_staysWithIt_andTravelsInABackup() {

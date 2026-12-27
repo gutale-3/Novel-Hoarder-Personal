@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
             val container = com.example.NovelHoarderApp.getContainer(application)
             // While TTS is speaking the volume keys must still change the volume.
             val ttsSpeaking = container.tts.ttsIsPlaying
+            if (ttsSpeaking && event.action == android.view.KeyEvent.ACTION_DOWN) container.tts.onVolumeKey()
             if (com.example.ui.components.ReaderPaging.readerVisible &&
                 container.settings.enableVolumeKeysNavigation && !ttsSpeaking
             ) {

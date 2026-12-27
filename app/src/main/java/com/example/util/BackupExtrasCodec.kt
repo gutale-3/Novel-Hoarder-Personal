@@ -285,7 +285,7 @@ internal object BackupExtrasCodec {
         "update_check_interval_hours", "reader_extra_dim_percent",
         "keep_last_read_chapters_count", "default_toc_batch_size",
         "request_delay_ms", "chapter_timeout_seconds", "batch_size",
-        "tts_sleep_timer_minutes"
+        "tts_sleep_timer_minutes", "tts_volume_extra_minutes"
     )
     private val BACKUP_BOOL_SETTING_KEYS = setOf(
         "auto_download_next", "source_fallback_enabled", "auto_fetch_while_reading",
@@ -298,7 +298,7 @@ internal object BackupExtrasCodec {
         "update_check_wifi_only", "enable_auto_apply_text_rules", "reader_extra_dim_enabled",
         "watermark_removal_enabled", "auto_prune_read_chapters_enabled",
         "tts_speech_cleaner_enabled", "tts_skip_stat_boxes",
-        "tts_sleep_timer_fade_out", "tts_shake_extends", "tts_skip_by_paragraph", "focus_mode", "tts_auto_scroll"
+        "tts_sleep_timer_fade_out", "tts_volume_extends", "tts_skip_by_paragraph", "focus_mode", "tts_auto_scroll"
     )
     private val BACKUP_STRING_SETTING_KEYS = setOf(
         "selected_theme", "reader_theme", "reader_font_family", "reader_paging_mode",

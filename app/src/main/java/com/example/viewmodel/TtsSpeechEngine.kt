@@ -125,7 +125,11 @@ internal fun TtsPlaybackManager.queueNextUnits() {
     if (!ttsIsPlaying || ttsIsPaused) {
         return
     }
-    val end = minOf(nextUnitToQueue + TtsPlaybackManager.QUEUE_WINDOW_SIZE, speechUnits.size)
+    // A paragraph keeps the volume it was queued with, so near the end of the sleep timer they are queued
+    // one at a time: that way the fade is heard when it should be.
+    val fadeIsNear = sleepTimerFadeOutEnabled && sleepTimerMinutes > 0 && (sleepTimerRemainingSeconds ?: Int.MAX_VALUE) <= 180
+    val window = if (fadeIsNear) 1 else TtsPlaybackManager.QUEUE_WINDOW_SIZE
+    val end = minOf(nextUnitToQueue + window, speechUnits.size)
     while (nextUnitToQueue < end) {
         if (!ttsIsPlaying || ttsIsPaused) {
             return

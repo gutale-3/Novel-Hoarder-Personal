@@ -28,6 +28,7 @@ class FlakyEngine : org.robolectric.shadows.ShadowTextToSpeech() {
         var engines = 0
         var refuseUntilEngine = 0
         val accepted = mutableListOf<String>()
+        val volumes = mutableListOf<Float>()
     }
 
     private val number = ++engines
@@ -36,6 +37,7 @@ class FlakyEngine : org.robolectric.shadows.ShadowTextToSpeech() {
     override fun speak(text: CharSequence?, queueMode: Int, params: Bundle?, id: String?): Int {
         if (number < refuseUntilEngine) return TextToSpeech.ERROR
         accepted += id.orEmpty()
+        if (id.orEmpty().startsWith("unit_")) volumes += params!!.getFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME)
         return TextToSpeech.SUCCESS
     }
 }
@@ -94,5 +96,27 @@ class SpeechRecoveryTest {
         assertFalse(it.ttsIsPlaying)
         assertTrue(it.ttsIsPaused)
         assertTrue("${FlakyEngine.engines} engines", FlakyEngine.engines <= 2)
+    }
+
+    @Test fun volumeButtonDuringTheFade_bringsTheVoiceBackAtFullVolume() = play(0) {
+        it.startSleepTimer(30)
+        it.sleepTimerRemainingSeconds = 40
+        it.startSleepTimerCountdown()
+        idle()
+        FlakyEngine.volumes.clear()
+        it.refreshCurrentPlayback(); idle()
+        assertEquals("one paragraph at a time while it fades", 1, FlakyEngine.volumes.size)
+        assertTrue("${FlakyEngine.volumes}", FlakyEngine.volumes.single() in 0.3f..0.7f)
+
+        FlakyEngine.volumes.clear()
+        app.getSystemService(android.media.AudioManager::class.java).run {
+            val v = getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+            setStreamVolume(android.media.AudioManager.STREAM_MUSIC, if (v > 3) v - 1 else v + 1, 0)
+        }
+        // The countdown notices by itself, a second later.
+        repeat(4) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300)); idle() }
+        assertTrue("${it.sleepTimerRemainingSeconds}", it.sleepTimerRemainingSeconds!! in 900..945)
+        assertEquals("both paragraphs again, at full volume", listOf(1f, 1f), FlakyEngine.volumes)
+        it.startSleepTimer(0)
     }
 }

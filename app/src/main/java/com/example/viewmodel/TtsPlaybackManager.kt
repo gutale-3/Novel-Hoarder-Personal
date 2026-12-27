@@ -104,24 +104,56 @@ class TtsPlaybackManager(
     internal var sleepTimerJob: Job? = null
     internal var sleepTimerTargetElapsedRealtime: Long? = null
 
-    /** Shaking the phone in the last minute of the sleep timer adds [SHAKE_EXTRA_MINUTES] minutes. */
-    var shakeExtendsTimer by mutableStateOf(prefs.getBoolean("tts_shake_extends", true))
+    /**
+     * A press of a volume button in the last minute of the sleep timer, while the voice fades, adds
+     * [volumeKeyExtraMinutes]. More presses do nothing until the last minute comes round again.
+     */
+    var volumeKeyExtendsTimer by mutableStateOf(prefs.getBoolean("tts_volume_extends", true))
         private set
-    internal val shakeDetector = com.example.util.ShakeDetector(application) { extendSleepTimer() }
+    var volumeKeyExtraMinutes by mutableStateOf(prefs.getInt("tts_volume_extra_minutes", 15).coerceIn(EXTRA_MINUTES))
+        private set
 
-    fun updateShakeExtendsTimer(enabled: Boolean) {
-        shakeExtendsTimer = enabled
-        prefs.edit().putBoolean("tts_shake_extends", enabled).apply()
-        if (!enabled) shakeDetector.stop()
+    /** The phone's volume when the last minute began; null outside it. */
+    private var volumeBeforeFade: Int? = null
+
+    fun updateVolumeKeyExtendsTimer(enabled: Boolean) {
+        volumeKeyExtendsTimer = enabled
+        prefs.edit().putBoolean("tts_volume_extends", enabled).apply()
     }
 
-    internal fun extendSleepTimer() {
-        val left = sleepTimerRemainingSeconds ?: return
-        if (!ttsIsPlaying || sleepTimerMinutes <= 0) return
-        addLog("Shaken: $SHAKE_EXTRA_MINUTES more minutes.")
+    fun updateVolumeKeyExtraMinutes(minutes: Int) {
+        volumeKeyExtraMinutes = minutes.coerceIn(EXTRA_MINUTES)
+        prefs.edit().putInt("tts_volume_extra_minutes", volumeKeyExtraMinutes).apply()
+    }
+
+    /** Called every second of the countdown; works with the screen off too. True if time was added. */
+    internal fun extendIfVolumeChanged(remainingSec: Int): Boolean {
+        if (remainingSec > FADE_SECONDS) {
+            volumeBeforeFade = null
+            return false
+        }
+        val volume = (application.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager)
+            ?.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) ?: return false
+        val before = volumeBeforeFade ?: volume.also { volumeBeforeFade = it }
+        return volume != before && extendSleepTimer()
+    }
+
+    /** A volume button pressed with the app open, which counts even at the loudest setting. */
+    fun onVolumeKey() {
+        extendSleepTimer()
+    }
+
+    private fun extendSleepTimer(): Boolean {
+        val left = sleepTimerRemainingSeconds ?: return false
+        if (!volumeKeyExtendsTimer || !ttsIsPlaying || sleepTimerMinutes <= 0 || left > FADE_SECONDS) return false
+        addLog("Volume button: $volumeKeyExtraMinutes more minutes.")
+        volumeBeforeFade = null
+        val faded = ttsVolumeMultiplier < 1.0f
         applyTtsVolume(1.0f)
-        sleepTimerRemainingSeconds = left + SHAKE_EXTRA_MINUTES * 60
+        sleepTimerRemainingSeconds = left + volumeKeyExtraMinutes * 60
         startSleepTimerCountdown()
+        if (faded) refreshCurrentPlayback() // this paragraph again, at full volume
+        return true
     }
 
     /** What the skip buttons on earbuds and the lock screen do: a paragraph, or (as before) a chapter. */
@@ -234,7 +266,8 @@ class TtsPlaybackManager(
 
     companion object {
         const val QUEUE_WINDOW_SIZE = 5
-        const val SHAKE_EXTRA_MINUTES = 15
+        const val FADE_SECONDS = 60
+        val EXTRA_MINUTES = 5..60
         const val QUEUE_REFILL_THRESHOLD = 2
         const val PERSIST_INTERVAL_MS = 3_000L
         const val NOTIFICATION_INTERVAL_MS = 1_000L
@@ -264,7 +297,8 @@ class TtsPlaybackManager(
         ttsSpeed = prefs.getFloat("tts_speed", 1.0f)
         sleepTimerMinutes = prefs.getInt("tts_sleep_timer_minutes", 0)
         sleepTimerFadeOutEnabled = prefs.getBoolean("tts_sleep_timer_fade_out", true)
-        shakeExtendsTimer = prefs.getBoolean("tts_shake_extends", true)
+        volumeKeyExtendsTimer = prefs.getBoolean("tts_volume_extends", true)
+        volumeKeyExtraMinutes = prefs.getInt("tts_volume_extra_minutes", 15).coerceIn(EXTRA_MINUTES)
         skipByParagraph = prefs.getBoolean("tts_skip_by_paragraph", false)
         val savedVoice = prefs.getString("tts_selected_voice", "") ?: ""
         selectedVoiceId = if (savedVoice.isNotBlank() && !isLegacyRemovedVoice(savedVoice)) {
@@ -289,7 +323,6 @@ class TtsPlaybackManager(
     fun unregister() {
         unregisterTtsReceiver()
         cancelExactSleepAlarm()
-        shakeDetector.stop()
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         sleepTimerTargetElapsedRealtime = null

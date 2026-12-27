@@ -79,7 +79,6 @@ internal fun TtsPlaybackManager.scheduleExactSleepAlarm(triggerElapsedRealtime: 
 }
 
 internal fun TtsPlaybackManager.cancelExactSleepAlarm() {
-    shakeDetector.stop() // every way the countdown ends or restarts comes through here
     val context = application.applicationContext
     val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
     val intent = Intent(TtsPlaybackManager.ACTION_SLEEP_TIMER_EXPIRED).apply { setPackage(context.packageName) }
@@ -155,7 +154,7 @@ internal fun TtsPlaybackManager.startSleepTimerCountdownImpl() {
 
             withContext(Dispatchers.Main) {
                 sleepTimerRemainingSeconds = remainingSec
-                if (shakeExtendsTimer && remainingSec <= 60) shakeDetector.start()
+                if (extendIfVolumeChanged(remainingSec)) return@withContext // a new countdown has started
                 if (sleepTimerFadeOutEnabled && remainingSec in 1..60) {
                     val fadeFactor = (remainingSec.toFloat() / 60.0f).coerceIn(0.02f, 1.0f)
                     applyTtsVolume(fadeFactor)

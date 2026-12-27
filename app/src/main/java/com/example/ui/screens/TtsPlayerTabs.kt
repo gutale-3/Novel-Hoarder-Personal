@@ -308,11 +308,23 @@ internal fun SpeedAndSleepTab(
             }
         }
 
+        val extra = viewModel.tts.volumeKeyExtraMinutes
         ListeningSwitch(
-            "Shake for 15 More Minutes",
-            "Shake the phone during the last minute of the sleep timer to keep listening",
-            viewModel.tts.shakeExtendsTimer
-        ) { viewModel.tts.updateShakeExtendsTimer(it) }
+            "Volume Button Adds $extra Minutes",
+            "Press volume up or down in the last minute of the sleep timer, while the voice fades. Works once each time the timer runs down",
+            viewModel.tts.volumeKeyExtendsTimer
+        ) { viewModel.tts.updateVolumeKeyExtendsTimer(it) }
+        if (viewModel.tts.volumeKeyExtendsTimer) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(onClick = { viewModel.tts.updateVolumeKeyExtraMinutes(extra - 5) }, enabled = extra > 5) { Text("− 5") }
+                Text("$extra minutes", fontWeight = FontWeight.Bold)
+                OutlinedButton(onClick = { viewModel.tts.updateVolumeKeyExtraMinutes(extra + 5) }, enabled = extra < 60) { Text("+ 5") }
+            }
+        }
 
         ListeningSwitch(
             "Skip Buttons Move by Paragraph",
