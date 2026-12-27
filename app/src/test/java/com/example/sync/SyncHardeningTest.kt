@@ -288,6 +288,21 @@ class SyncHardeningTest {
         assertEquals("Phone A must still receive x_7 despite concurrent sync + Space Saver", "text 7", a.text("x_7"))
     }
 
+    @Test fun spaceSaver_keepsEditedChapters() = runBlocking {
+        a.addNovel("x", 4)
+        (1..4).forEach { a.repo.updateChapterReadStatus("x_$it", true) }
+        a.repo.updateChapterContent("x_1", "my edit")
+
+        assertEquals(1, a.repo.pruneOldReadChapters(2))
+        assertEquals("my edit", a.text("x_1"))
+        assertEquals("", a.text("x_2"))
+        assertEquals("text 3", a.text("x_3"))
+        assertEquals(2, a.repo.clearAllReadChaptersContent())
+        assertEquals("my edit", a.text("x_1"))
+        assertEquals("", a.text("x_4"))
+        assertEquals(0, a.repo.clearReadChaptersContent("x"))
+    }
+
     @Test fun droppedNovelFromTextManifest_receiverFindsExistingIndexWhileSenderClosed() = runBlocking {
         a.addNovel("x", 3)
         a.join(server.url); a.fullSync()

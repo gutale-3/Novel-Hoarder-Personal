@@ -493,14 +493,6 @@ interface BookDao {
     suspend fun searchAllChapters(query: String, limit: Int = 100): List<ChapterEntity>
 
     // --- Storage Maintenance / Space Reclamation ---
-    // Never clear text of imported local:// EPUB/TXT books or hand-added chapters inside online novels
-    // because they cannot be re-downloaded.
-    @Query("UPDATE chapters SET content = '', contentLength = 0 WHERE bookId = :bookId AND isRead = 1 AND url NOT LIKE 'local://%' AND TRIM(url) != '' AND bookId IN (SELECT id FROM books WHERE url NOT LIKE 'local://%' AND url != '')")
-    suspend fun clearReadChaptersContent(bookId: String): Int
-
-    @Query("UPDATE chapters SET content = '', contentLength = 0 WHERE isRead = 1 AND url NOT LIKE 'local://%' AND TRIM(url) != '' AND bookId IN (SELECT id FROM books WHERE url NOT LIKE 'local://%' AND url != '')")
-    suspend fun clearAllReadChaptersContent(): Int
-
     @Query("SELECT COUNT(*) FROM chapters WHERE contentLength > 0 AND isDeleted = 0")
     suspend fun getTotalDownloadedChapterCount(): Int
 

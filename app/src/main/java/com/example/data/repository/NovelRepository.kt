@@ -37,6 +37,7 @@ class NovelRepository(private val bookDao: BookDao) {
         fun onChapterTitleChanged(chapterId: String)
         fun onChaptersTextUpdated(chapterIds: Collection<String>)
         fun onChapterContentEdited(chapterId: String, editedAt: Long) {}
+        fun isChapterEdited(): (String) -> Boolean = { false }
         fun onChaptersSpaceSaved(chapterIds: Collection<String>)
         fun onGlossariesUpserted(glossaries: Collection<GlossaryEntity>)
         fun onGlossariesDeleted(glossaries: Collection<GlossaryEntity>)
@@ -599,34 +600,32 @@ class NovelRepository(private val bookDao: BookDao) {
     suspend fun searchAllChapters(query: String, limit: Int = 100): List<ChapterEntity> = bookDao.searchAllChapters(query, limit)
 
     // --- Storage Space Reclamation ---
-    suspend fun clearReadChaptersContent(bookId: String): Int {
-        val tracker = activeTracker()
-        val book = if (tracker != null) bookDao.getBookById(bookId) else null
-        val clearedIds = if (tracker != null && book != null && book.url.isNotBlank() && !book.url.startsWith("local://", ignoreCase = true)) {
-            bookDao.getChapterSyncRows(bookId).filter {
-                it.isRead && it.contentLength > 0 && it.url.isNotBlank() && !it.url.startsWith("local://", ignoreCase = true)
-            }.map { it.id }
-        } else emptyList()
-        val count = bookDao.clearReadChaptersContent(bookId)
-        if (tracker != null && clearedIds.isNotEmpty()) tracker.onChaptersSpaceSaved(clearedIds)
+    /**
+     * Read chapters whose text can be downloaded again. Imported ones can't, and neither can ones edited by
+     * hand: the site only has the original, and the edit may not have reached the other phones yet.
+     */
+    private suspend fun clearableChapters(book: BookEntity): List<ChapterEntity> {
+        fun isOnline(url: String) = url.isNotBlank() && !url.startsWith("local://", ignoreCase = true)
+        if (!isOnline(book.url)) return emptyList()
+        val isEdited = syncTracker?.isChapterEdited() ?: { false }
+        return bookDao.getChapterSyncRows(book.id).filter {
+            it.isRead && it.contentLength > 0 && isOnline(it.url) && !isEdited(it.id)
+        }
+    }
+
+    private suspend fun clearText(ids: List<String>): Int {
+        if (ids.isEmpty()) return 0
+        val count = ids.chunked(500).sumOf { bookDao.clearChapterContents(it) }
+        activeTracker()?.onChaptersSpaceSaved(ids)
         return count
     }
 
-    suspend fun clearAllReadChaptersContent(): Int {
-        val tracker = activeTracker()
-        val clearedIds = if (tracker != null) {
-            getAllBooks()
-                .filter { it.url.isNotBlank() && !it.url.startsWith("local://", ignoreCase = true) }
-                .flatMap { b ->
-                    bookDao.getChapterSyncRows(b.id).filter {
-                        it.isRead && it.contentLength > 0 && it.url.isNotBlank() && !it.url.startsWith("local://", ignoreCase = true)
-                    }.map { it.id }
-                }
-        } else emptyList()
-        val count = bookDao.clearAllReadChaptersContent()
-        if (tracker != null && clearedIds.isNotEmpty()) tracker.onChaptersSpaceSaved(clearedIds)
-        return count
-    }
+    suspend fun clearReadChaptersContent(bookId: String): Int =
+        clearText(bookDao.getBookById(bookId)?.let { clearableChapters(it) }.orEmpty().map { it.id })
+
+    suspend fun clearAllReadChaptersContent(): Int =
+        clearText(getAllBooks().flatMap { clearableChapters(it) }.map { it.id })
+
     suspend fun getTotalDownloadedChapterCount(): Int = bookDao.getTotalDownloadedChapterCount()
     fun getTotalDownloadedChapterCountFlow(): Flow<Int> = bookDao.getTotalDownloadedChapterCountFlow()
     suspend fun deleteOtherAutoSaveBookmarks(bookId: String, keepId: String) = bookDao.deleteOtherAutoSaveBookmarks(bookId, keepId)
@@ -664,37 +663,14 @@ class NovelRepository(private val bookDao: BookDao) {
     /**
      * Smart Space Saver:
      * Prunes text content from read chapters older than the latest [keepLastCount] read chapters for each book.
-     * Skips imported local:// EPUB/TXT books and hand-added chapters (local:// or blank URL) because
-     * they cannot be re-downloaded.
+     * Skips what cannot be downloaded again: imported books, hand-added chapters and edited chapters.
      * All metadata, chapter numbers, read flags, and bookmarks are preserved.
      * Returns the total count of chapters whose text was cleared to free device storage.
      */
     suspend fun pruneOldReadChapters(keepLastCount: Int): Int = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val tracker = activeTracker()
-        val books = getAllBooks()
-        var totalPruned = 0
-        for (book in books) {
-            if (book.url.startsWith("local://", ignoreCase = true) || book.url.isBlank()) continue
-            val chapters = bookDao.getChapterSyncRows(book.id)
-            val readWithContent = chapters
-                .filter {
-                    it.isRead &&
-                        it.contentLength > 0 &&
-                        it.url.isNotBlank() &&
-                        !it.url.startsWith("local://", ignoreCase = true)
-                }
-                .sortedBy { it.chapterNumber }
-
-            if (readWithContent.size > keepLastCount) {
-                val toPrune = readWithContent.take(readWithContent.size - keepLastCount)
-                val ids = toPrune.map { it.id }
-                for (chunk in ids.chunked(500)) {
-                    totalPruned += bookDao.clearChapterContents(chunk)
-                }
-                tracker?.onChaptersSpaceSaved(ids)
-            }
+        getAllBooks().sumOf { book ->
+            clearText(clearableChapters(book).sortedBy { it.chapterNumber }.dropLast(keepLastCount).map { it.id })
         }
-        totalPruned
     }
 
     // --- Chapter Revision History & Undo/Redo ---

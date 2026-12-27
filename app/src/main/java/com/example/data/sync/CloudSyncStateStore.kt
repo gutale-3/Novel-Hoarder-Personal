@@ -71,6 +71,8 @@ internal class CloudSyncStateStore(context: Context) {
         override fun onChapterContentEdited(chapterId: String, editedAt: Long) =
             recordChapterContentEdited(chapterId, editedAt)
 
+        override fun isChapterEdited(): (String) -> Boolean = readEditedChaptersMap()::has
+
         override fun onChaptersSpaceSaved(chapterIds: Collection<String>) = recordLocalSpaceSaved(chapterIds)
 
         override fun onGlossariesUpserted(glossaries: Collection<com.example.data.local.GlossaryEntity>) =
