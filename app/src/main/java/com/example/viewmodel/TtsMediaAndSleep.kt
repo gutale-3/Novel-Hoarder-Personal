@@ -421,10 +421,9 @@ internal fun TtsPlaybackManager.registerTtsReceiverImpl() {
                 filter,
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
-        } catch (_: Exception) {
-            try {
-                context.registerReceiver(ttsReceiver, filter)
-            } catch (e: Exception) { android.util.Log.w("TtsPlaybackManager", "Failed to register TTS broadcast receiver", e) }
+        } catch (e: Exception) {
+            android.util.Log.w("TtsPlaybackManager", "Failed to register private TTS receiver", e)
+            return
         }
 
         try {

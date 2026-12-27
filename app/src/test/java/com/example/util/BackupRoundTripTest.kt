@@ -63,6 +63,31 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun unexpectedJsonCannotReplaceMetadataOrCovers(): Unit = runBlocking {
+        val target = NovelRepository(targetDb.bookDao())
+        val cover = File(context.filesDir, "covers/test.jpg").apply { parentFile!!.mkdirs(); writeText("old") }
+        val zip = File.createTempFile("duplicate", ".zip", context.cacheDir)
+        java.util.zip.ZipOutputStream(zip.outputStream()).use { out ->
+            for ((name, data) in listOf("covers/test.jpg" to "new", "backup_metadata.json" to
+                """{"version":2,"books":[]}""", "unrelated.json" to """{"books":[]}""")) {
+                out.putNextEntry(java.util.zip.ZipEntry(name))
+                out.write(data.toByteArray())
+            }
+        }
+        assertTrue(BackupRestoreManager.restoreLocalBackup(context, target, zip).isFailure)
+        assertEquals("old", cover.readText())
+        assertTrue(target.getAllBooks().isEmpty())
+    }
+
+    @Test
+    fun blankChapterDoesNotReplaceAnExistingExport() {
+        val dest = File.createTempFile("book", ".epub", context.cacheDir)
+        dest.writeText("original")
+        assertTrue(!NovelCompiler.compileEpub(context, book("a"), listOf(ch("a", 1).copy(content = "")), dest))
+        assertEquals("original", dest.readText())
+    }
+
+    @Test
     fun failedTransactionRollsBackBook(): Unit = runBlocking {
         val target = NovelRepository(targetDb.bookDao())
         val result = runCatching {

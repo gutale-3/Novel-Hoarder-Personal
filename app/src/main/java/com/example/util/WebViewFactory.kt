@@ -38,7 +38,7 @@ object WebViewFactory {
         private var lastUpgradedFromHttp: String? = null
 
         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-            val crashed = detail?.didCrash() == true
+            val crashed = android.os.Build.VERSION.SDK_INT >= 26 && detail?.didCrash() == true
             Log.w(TAG, "WebView render process exited (crashed=$crashed). Handled cleanly to prevent host app crash.")
             try {
                 (view?.parent as? android.view.ViewGroup)?.removeView(view)
