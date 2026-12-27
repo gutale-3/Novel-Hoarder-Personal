@@ -264,6 +264,21 @@ for (const [key, body] of [["text_a.json","123456"], ["text_b.json","漢字"]]) 
   assert.equal(await (await get(one.slice(0, 40))).text(), two);
 }
 
+// 4aa. How full the space is
+{
+  const env = { SYNC: makeKv(), MAX_SPACE_BYTES: "5000" };
+  const [space, tok] = ["7c".repeat(16), "9".repeat(32)];
+  await call(env, "PUT", `/v1/${space}/manifest.json`, tok, "x".repeat(700));
+  const r = await call(env, "GET", `/v1/${space}?usage=1`, tok);
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { bytes: 700, limit: 5000 });
+  assert.equal((await call(env, "GET", `/v1/${space}?usage=1`, "8".repeat(32))).status, 403);
+  env.SYNC.list = () => { throw new Error("daily limit"); };
+  const other = "7d".repeat(16);
+  await call(env, "PUT", `/v1/${other}/manifest.json`, tok, "x");
+  assert.equal((await call(env, "GET", `/v1/${other}?usage=1`, tok)).status, 204, "can't tell, but the sign-in is right");
+}
+
 // 4b. Accounts: create, sign in, wrong password, taken username, and only a few on a locked server.
 {
   const env = { SYNC: makeKv(), ALLOWED_SPACES: "c".repeat(32) };

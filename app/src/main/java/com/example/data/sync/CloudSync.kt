@@ -49,6 +49,32 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
     private val serializer = CloudSyncSerializer(context, repository, state)
     private val syncPrefs get() = state.syncPrefs
 
+    private val devices = SyncDevices(context, syncPrefs)
+    private val log = SyncHistory(syncPrefs)
+
+    /** Every device on this account as of the last sync, this one first. */
+    fun devices(): List<SyncDevice> = devices.known()
+    internal fun history(): List<SyncHistory.Entry> = log.all()
+
+    /** How full the cloud space is; null when it can't be told (offline, or an older server). */
+    suspend fun storageUsed(): CloudStore.Usage? = withContext(Dispatchers.IO) {
+        runCatching { cloudCrypto()?.let { CloudStore(serviceUrl(), it).usage() } }.getOrNull()
+    }
+
+    /** Chapter text is large, so it can be kept to Wi-Fi; the novel list and reading places always sync. */
+    val textOnWifiOnly: Boolean get() = syncPrefs.getBoolean(KEY_TEXT_WIFI_ONLY, false)
+    fun setTextOnWifiOnly(on: Boolean) {
+        syncPrefs.edit().putBoolean(KEY_TEXT_WIFI_ONLY, on).apply()
+        runCatching {
+            com.example.background.TextSyncWorker.cancelNow(context)
+            if (isEnabled) com.example.background.TextSyncWorker.runNow(context, textOnWifiOnly)
+        }
+    }
+    internal var isMeteredNetwork: () -> Boolean = {
+        (context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager)?.isActiveNetworkMetered ?: false
+    }
+    private fun textWaitsForWifi() = textOnWifiOnly && isMeteredNetwork()
+
     /** Replaced in tests so they don't have to wait out [ChapterTextSync.SETTLE_DELAY_MS]. */
     internal var textSyncClock: () -> Long = System::currentTimeMillis
 
@@ -242,6 +268,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                         .apply()
                 }
                 var total = Summary(0, 0, 0, 0)
+                val novelsBefore = repository.getAllBooks().mapTo(HashSet()) { it.id }
 
                 if (dir.id == "folder" && !syncPrefs.getBoolean(KEY_LEGACY_DONE, false)) {
                     dir.legacy()?.let { total += merge(it) }
@@ -367,13 +394,23 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                     }
                     dir.write(MANIFEST, JSONObject(newManifest.toString()).put("savedAt", System.currentTimeMillis()).toString())
                 }
+                val novelsNow = repository.getAllBooks()
+                val got = novelsNow.filter { it.id !in novelsBefore }.map { it.title }
+                SyncHistory.describe(got, novelsNow.filter { it.id in written }.map { it.title }, total)?.let { log.add(it) }
+                if (dir.id == "cloud") {
+                    // Only informs: a problem with it must not make the sync fail.
+                    runCatching {
+                        devices.update({ dir.readRaw(SyncDevices.FILE) }, { dir.write(SyncDevices.FILE, it) }, novelsNow.map { it.id })
+                    }
+                }
                 syncPrefs.edit()
                     .putString(pulledKey, pulled.toString())
                     .putString(localStampsKey, lastLocalStamps.toString())
                     .putString(KEY_BOOK_WAITS, waits.toString())
                     .putBoolean(KEY_META_RECHECK, metaRecheckNeeded)
                     .putLong(KEY_LAST, System.currentTimeMillis()).remove(KEY_ERROR).apply()
-                runCatching { com.example.background.TextSyncWorker.runNow(context) }
+                runCatching { com.example.background.TextSyncWorker.runNow(context, textOnWifiOnly) }
+                if (textWaitsForWifi()) setTextStatus(false, TEXT_WAITS_MESSAGE)
                 if (metaRecheckNeeded) runCatching { com.example.background.TextSyncWorker.runAgainSoon(context) }
                 total
             }.onFailure { e ->
@@ -381,6 +418,7 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                 // A mistake in the app itself says more by its kind: its message can be just a class name.
                 val reason = if (e is Error) "app error ${e::class.simpleName} (${e.message})" else e.message ?: e::class.simpleName
                 syncPrefs.edit().putString(KEY_ERROR, reason).apply()
+                log.add("Sync failed: $reason", failed = true)
             }
         }
     }
@@ -402,6 +440,10 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
      */
     suspend fun syncText(): Result<Int> = withContext(Dispatchers.IO) {
         if (!isEnabled || cancelTextSync) return@withContext Result.success(0)
+        if (textWaitsForWifi()) {
+            setTextStatus(false, TEXT_WAITS_MESSAGE)
+            return@withContext Result.success(0)
+        }
         textMutex.withLock {
             if (!isEnabled || cancelTextSync) return@withLock Result.success(0)
             runCatching {
@@ -427,12 +469,17 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
                         state.recordChapterContentEdited(cid, at)
                     },
                     setStatus = { running, msg -> setTextStatus(running, msg) },
-                    isCancelled = { cancelTextSync || !isEnabled },
+                    isCancelled = { cancelTextSync || !isEnabled || textWaitsForWifi() },
                     now = textSyncClock
                 )
                 val filled = engine.syncAll(textStore, repository.getAllBooks())
                 if (engine.recheckNeeded) runCatching { com.example.background.TextSyncWorker.runAgainSoon(context) }
-                setTextStatus(false, "All chapters copied" + if (filled > 0) " (received $filled)" else "")
+                setTextStatus(
+                    false,
+                    if (textWaitsForWifi()) TEXT_WAITS_MESSAGE
+                    else "All chapters copied" + if (filled > 0) " (received $filled)" else ""
+                )
+                if (filled > 0) log.add("Got the text of $filled chapter${if (filled == 1) "" else "s"} from another device")
                 syncPrefs.edit().remove(KEY_TEXT_ERROR).putLong(KEY_TEXT_LAST, System.currentTimeMillis()).apply()
                 filled
             }.onFailure { e ->
@@ -681,6 +728,8 @@ class CloudSync(private val context: Context, private val repository: NovelRepos
             "$bookId|${originalText.trim().lowercase()}"
         fun bookFieldKey(bookId: String, field: String): String = "$bookId|$field"
 
+        private const val KEY_TEXT_WIFI_ONLY = "text_wifi_only"
+        private const val TEXT_WAITS_MESSAGE = "Chapter text is waiting for Wi-Fi"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_LAST = "last_sync"
         private const val KEY_ERROR = "last_error"

@@ -47,6 +47,11 @@ const val READER_HEADER_ITEMS = 3 // Title (0), fix-it banner (1), Divider (2)
 fun ReaderContent(
     bookState: BookEntity?,
     activeChapter: ChapterEntity?,
+    /** With continuous scrolling: the next chapter, shown below this one. */
+    followingChapter: ChapterEntity?,
+    /** The next chapter now fills the screen; its item and offset at the top of the screen. */
+    onScrollIntoNext: (from: ChapterEntity, next: ChapterEntity, item: Int, offset: Int) -> Unit,
+    onSelectParagraph: (chapterId: String, paragraph: Int) -> Unit,
     chapters: List<ChapterEntity>,
     bookmarks: List<BookmarkEntity>,
     glossaries: List<GlossaryEntity>,
@@ -81,18 +86,8 @@ fun ReaderContent(
         }
     }
 
-    val chapterParagraphs = remember(
-        activeChapter?.content,
-        viewModel.settings.watermarkRemovalEnabled,
-        viewModel.settings.customWatermarkPhrases
-    ) {
-        val raw = activeChapter?.content?.split("\n\n", "\n")?.filter { it.isNotBlank() } ?: emptyList()
-        WatermarkCleaner.cleanParagraphs(
-            paragraphs = raw,
-            enabled = viewModel.settings.watermarkRemovalEnabled,
-            customPhrases = viewModel.settings.getCustomWatermarkPhrasesList()
-        )
-    }
+    val chapterParagraphs = rememberParagraphs(activeChapter, viewModel)
+    val followingParagraphs = rememberParagraphs(followingChapter, viewModel)
 
     val latestParagraphIndex by rememberUpdatedState(currentParagraphIndex)
     val latestChapter by rememberUpdatedState(activeChapter)
@@ -178,6 +173,20 @@ fun ReaderContent(
                 val nextChapter = if (hasNext) chapters[currentIdx + 1] else null
                 val prevChapter = if (hasPrev) chapters[currentIdx - 1] else null
 
+                // Once the scrolling rests inside the next chapter, that chapter becomes the open one.
+                if (followingChapter != null) {
+                    val followingStart = READER_HEADER_ITEMS + chapterParagraphs.size + 1
+                    LaunchedEffect(activeChapter.id, followingChapter, followingStart) {
+                        snapshotFlow { !lazyListState.isScrollInProgress && lazyListState.firstVisibleItemIndex >= followingStart }
+                            .collect { inside ->
+                                if (inside) onScrollIntoNext(
+                                    activeChapter, followingChapter,
+                                    lazyListState.firstVisibleItemIndex - followingStart, lazyListState.firstVisibleItemScrollOffset
+                                )
+                            }
+                    }
+                }
+
                 LazyColumn(
                     state = lazyListState,
                     modifier = Modifier
@@ -191,6 +200,7 @@ fun ReaderContent(
                     // Title, Reading Time Estimate & Milestone Tags
                     item {
                         ChapterHeading(activeChapter, chapterParagraphs, currentParagraphIndex, viewModel, selectedFontFamily, onOpenTags)
+                        if (viewModel.settings.readerPagingMode == "continuous" && prevChapter != null) PreviousChapterLink(prevChapter, onSelectChapter)
                     }
 
                     // Fix-it banner for a chapter that saved a bot-check page. Always one item (empty when
@@ -221,8 +231,41 @@ fun ReaderContent(
                     }
 
                     // Chapter End Actions / Next Chapter transition card
-                    item {
-                        EndOfChapter(nextChapter, prevChapter, onSelectChapter)
+                    if (followingChapter == null) {
+                        item { EndOfChapter(nextChapter, prevChapter, onSelectChapter) }
+                    } else {
+                        item { Spacer(Modifier.height(48.dp)) }
+                        // The same rows as above, so that nothing moves when this becomes the open chapter.
+                        item {
+                            ChapterHeading(followingChapter, followingParagraphs, 0, viewModel, selectedFontFamily) {
+                                onSelectChapter(followingChapter.id)
+                            }
+                            PreviousChapterLink(activeChapter, onSelectChapter)
+                        }
+                        item { SecurityCheckChapterBanner(followingChapter, viewModel) }
+                        item { HorizontalDivider() }
+                        items(followingParagraphs.size) { idx ->
+                            ReaderParagraph(
+                                idx = idx,
+                                rawPara = followingParagraphs[idx],
+                                bookState = bookState,
+                                activeChapter = followingChapter,
+                                isBookmarked = bookmarks.any { it.chapterId == followingChapter.id && it.paragraphIndex == idx },
+                                glossaries = glossaries,
+                                textReplacementRules = textReplacementRules,
+                                viewModel = viewModel,
+                                selectedFontFamily = selectedFontFamily,
+                                readerTextColor = readerTextColor,
+                                onToggleControls = onToggleControls,
+                                onParagraphLongClick = { para, text ->
+                                    // The menu works on the open chapter, so open this one first.
+                                    onSelectParagraph(followingChapter.id, para)
+                                    onParagraphLongClick(para, text)
+                                }
+                            )
+                        }
+                        // Room for even a very short chapter to reach the top, which opens it.
+                        item { Spacer(Modifier.fillParentMaxHeight()) }
                     }
                 }
 
@@ -244,6 +287,27 @@ fun ReaderContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun rememberParagraphs(chapter: ChapterEntity?, viewModel: MainViewModel): List<String> = remember(
+    chapter?.content,
+    viewModel.settings.watermarkRemovalEnabled,
+    viewModel.settings.customWatermarkPhrases
+) {
+    WatermarkCleaner.cleanParagraphs(
+        paragraphs = chapter?.content?.split("\n\n", "\n")?.filter { it.isNotBlank() } ?: emptyList(),
+        enabled = viewModel.settings.watermarkRemovalEnabled,
+        customPhrases = viewModel.settings.getCustomWatermarkPhrasesList()
+    )
+}
+
+/** In continuous scrolling the card at the end of a chapter is gone, so the way back is up here. */
+@Composable
+private fun PreviousChapterLink(previous: ChapterEntity, onSelectChapter: (String) -> Unit) {
+    TextButton(onClick = { onSelectChapter(previous.id) }, contentPadding = PaddingValues(0.dp)) {
+        Text("↑ ${previous.title}", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
 

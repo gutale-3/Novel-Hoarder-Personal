@@ -42,6 +42,7 @@ fun ParagraphBookmarkActionDialog(
 ) {
     val scope = rememberCoroutineScope()
     var bookmarkNoteText by remember { mutableStateOf(existingBookmark?.note ?: "") }
+    var showWordLookup by remember { mutableStateOf(false) }
     var showDeleteLikeThis by remember { mutableStateOf(false) }
     val candidateTerms = remember(paragraphText) {
         com.example.util.CharacterTermTracker.extractCandidateTerms(paragraphText)
@@ -52,6 +53,8 @@ fun ParagraphBookmarkActionDialog(
             if (it) onDismiss()
         }
     }
+
+    if (showWordLookup) WordLookupDialog(paragraphText) { showWordLookup = false }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -133,6 +136,15 @@ fun ParagraphBookmarkActionDialog(
                             onDismiss()
                         }
                     }
+
+                    ActionRow(
+                        icon = Icons.Default.Search,
+                        title = "Look Up a Word",
+                        description = "In your dictionary or translation app, or on the web",
+                        iconColor = MaterialTheme.colorScheme.primary,
+                        textColor = MaterialTheme.colorScheme.onSurface,
+                        background = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                    ) { showWordLookup = true }
 
                     // Action 3: Who Is This Again? (Offline Character & Term Tracker)
                     WhoIsThisAction(candidateTerms) { term ->

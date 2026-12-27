@@ -166,6 +166,23 @@ internal fun AndroidVoicesTab(
 }
 
 @Composable
+private fun ListeningSwitch(title: String, details: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
+            Text(details, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
 internal fun SpeedAndSleepTab(
     viewModel: MainViewModel,
     modifier: Modifier = Modifier
@@ -290,6 +307,18 @@ internal fun SpeedAndSleepTab(
                 )
             }
         }
+
+        ListeningSwitch(
+            "Shake for 15 More Minutes",
+            "Shake the phone during the last minute of the sleep timer to keep listening",
+            viewModel.tts.shakeExtendsTimer
+        ) { viewModel.tts.updateShakeExtendsTimer(it) }
+
+        ListeningSwitch(
+            "Skip Buttons Move by Paragraph",
+            "On earbuds, the lock screen and the notification. Off: they move by chapter",
+            viewModel.tts.skipByParagraph
+        ) { viewModel.tts.updateSkipByParagraph(it) }
 
         HorizontalDivider()
 

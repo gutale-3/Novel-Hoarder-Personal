@@ -35,10 +35,40 @@ internal class ReaderState(
         get() = viewModel.ttsPlayingBook?.id == bookId && viewModel.ttsPlayingChapter != null &&
             (viewModel.ttsIsPlaying || viewModel.ttsIsPaused)
 
+    // ---------------- Continuous scrolling ----------------
+
+    /** The chapter scrolled into, shown from memory until the database has loaded it: no loading flash. */
+    var scrolledInto by mutableStateOf<ChapterEntity?>(null)
+        private set
+
+    /** The chapter scrolled out of, and how far it was read; the list already shows the next one by then. */
+    private var scrolledOutOf: Pair<String, Int>? = null
+    private var keepScrollFor: String? = null
+
+    /**
+     * The reader scrolled past the end of [from] into [next], which was shown below it. The list now starts
+     * with [next], so the same line keeps its place on the screen at [item] and [offset].
+     */
+    fun scrollInto(from: ChapterEntity, next: ChapterEntity, item: Int, offset: Int) {
+        val paragraph = (item - READER_HEADER_ITEMS).coerceAtLeast(0)
+        scrolledOutOf = from.id to (from.content.split("\n\n", "\n").count { it.isNotBlank() } - 1).coerceAtLeast(0)
+        keepScrollFor = next.id
+        scrolledInto = next
+        viewModel.progress.saveReadingProgress(bookId, next.id, paragraph)
+        viewModel.progress.setActiveReaderSession(bookId, next.id, paragraph)
+        currentChapterId = next.id
+        lazyListState.requestScrollToItem(item, offset)
+    }
+
+    /** True once after [scrollInto]: the list is already in the right place. */
+    fun takeKeepScroll(chapterId: String): Boolean = (keepScrollFor == chapterId).also { keepScrollFor = null }
+
     // In page-turn mode there is no scrolling list; PagedReader saves the paragraph on each page
     // turn, so that is the position to keep (the list's index is stale there).
     fun currentReadingParagraph(ch: ChapterEntity?): Int =
-        if (viewModel.settings.readerPageTurnMode && ch != null) {
+        if (ch != null && scrolledOutOf?.first == ch.id && currentChapterId != ch.id) {
+            scrolledOutOf!!.second
+        } else if (viewModel.settings.readerPageTurnMode && ch != null) {
             viewModel.progress.getSavedParagraphIndex(bookId, ch.id).coerceAtLeast(0)
         } else {
             (lazyListState.firstVisibleItemIndex - READER_HEADER_ITEMS).coerceAtLeast(0)
@@ -47,6 +77,8 @@ internal class ReaderState(
     // Centralized chapter switch: updates UI immediately and persists progress so nothing can revert it.
     fun navigateToChapter(targetChapterId: String, targetParagraph: Int? = null) {
         if (targetChapterId.isBlank()) return
+        scrolledOutOf = null
+        keepScrollFor = null
         val effectivePara = targetParagraph?.coerceAtLeast(0)
             ?: viewModel.progress.getSavedParagraphIndex(bookId, targetChapterId).coerceAtLeast(0)
         if (targetParagraph != null) {
@@ -163,6 +195,7 @@ internal fun RestoreScrollPosition(
     val chapterTextLoaded = activeChapter != null
     LaunchedEffect(currentChapterId, chapterTextLoaded, pendingJumpParagraph) {
         if (!chapterTextLoaded) return@LaunchedEffect // wait for the text, or the jump lands on an empty list
+        if (takeKeepScroll(currentChapterId) && pendingJumpParagraph == null) return@LaunchedEffect
         val explicitPara = pendingJumpParagraph
         if (explicitPara != null) {
             pendingJumpParagraph = null

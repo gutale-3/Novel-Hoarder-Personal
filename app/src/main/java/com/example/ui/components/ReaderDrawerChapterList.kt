@@ -79,7 +79,17 @@ internal fun ChapterList(
             )
         }
     } else {
-        LazyColumn(
+        val numbers = remember(activeListForTOC) { activeListForTOC.associate { it.id to it.chapterNumber } }
+        FastScrollBox(
+            listState = chapterListState,
+            label = { key -> numbers[key]?.let { "Ch. $it" } },
+            backLabel = currentChapterObj?.takeIf { it.id in numbers }?.let { "Back to Ch. ${it.chapterNumber}" },
+            backKey = currentChapterId,
+            onBack = {
+                val row = revealCurrent(subdivisionMode)
+                if (row >= 0) scope.launch { chapterListState.scrollToItem((row - 2).coerceAtLeast(0)) }
+            }
+        ) { LazyColumn(
             state = chapterListState,
             modifier = Modifier
                 .fillMaxSize()
@@ -161,7 +171,7 @@ internal fun ChapterList(
                     }
                 }
             }
-        }
+        } }
     }
 } }
 

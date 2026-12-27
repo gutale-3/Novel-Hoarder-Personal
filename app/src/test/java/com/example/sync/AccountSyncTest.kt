@@ -13,6 +13,7 @@ import com.example.data.repository.NovelRepository
 import com.example.data.sync.CloudStore
 import com.example.data.sync.CloudSync
 import com.example.data.sync.SyncCrypto
+import com.example.data.sync.SyncDevices
 import com.example.util.ContentHash
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -129,6 +130,33 @@ class AccountSyncTest {
         assertEquals(listOf("x", "y"), b.novels())
         b.sync.signOut()
         assertNull(b.savedList)
+    }
+
+    @Test fun devicesShowWhetherTheyMatch_andWhatCameFromWhere(): Unit = runBlocking {
+        val a = Phone("j"); val b = Phone("k")
+        a.add("x"); a.sync.signIn("counting", "my secret 1", create = true).getOrThrow()
+        b.add("y"); b.sync.signIn("counting", "my secret 1", create = false).getOrThrow()
+        assertEquals(listOf(true to 2, false to 1), b.sync.devices().map { it.isThis to it.novels })
+        assertTrue(b.sync.history().first().text.contains("Got “Novel x” from another device"))
+        a.sync.syncNow().getOrThrow(); b.sync.syncNow().getOrThrow()
+        for (p in listOf(a, b)) assertEquals("Both devices have the same 2 novels.", SyncDevices.summary(p.sync.devices()))
+        val listed = a.sync.history().size
+        a.sync.syncNow().getOrThrow()
+        assertEquals("a sync with nothing new isn't listed", listed, a.sync.history().size)
+        assertTrue(a.sync.storageUsed()!!.let { it.bytes in 1 until it.limit })
+        b.sync.signOut(); assertTrue(b.sync.devices().isEmpty())
+    }
+
+    @Test fun chapterTextCanWaitForWifi_whileTheListStillSyncs(): Unit = runBlocking {
+        val a = Phone("l"); val b = Phone("m")
+        a.add("x"); a.sync.signIn("wifi", "my secret 1", create = true).getOrThrow(); a.full()
+        b.sync.isMeteredNetwork = { true }; b.sync.setTextOnWifiOnly(true)
+        b.sync.signIn("wifi", "my secret 1", create = false).getOrThrow(); b.full()
+        assertEquals(listOf("x"), b.novels())
+        assertEquals("", b.repo.getChapter("x_1")!!.content)
+        assertTrue(b.sync.textStatus().message.contains("waiting for Wi-Fi"))
+        b.sync.isMeteredNetwork = { false }; b.full()
+        assertEquals("text of x", b.repo.getChapter("x_1")!!.content)
     }
 
     /** Versions before 132 stored files uncompressed. */

@@ -104,6 +104,43 @@ class TtsPlaybackManager(
     internal var sleepTimerJob: Job? = null
     internal var sleepTimerTargetElapsedRealtime: Long? = null
 
+    /** Shaking the phone in the last minute of the sleep timer adds [SHAKE_EXTRA_MINUTES] minutes. */
+    var shakeExtendsTimer by mutableStateOf(prefs.getBoolean("tts_shake_extends", true))
+        private set
+    internal val shakeDetector = com.example.util.ShakeDetector(application) { extendSleepTimer() }
+
+    fun updateShakeExtendsTimer(enabled: Boolean) {
+        shakeExtendsTimer = enabled
+        prefs.edit().putBoolean("tts_shake_extends", enabled).apply()
+        if (!enabled) shakeDetector.stop()
+    }
+
+    internal fun extendSleepTimer() {
+        val left = sleepTimerRemainingSeconds ?: return
+        if (!ttsIsPlaying || sleepTimerMinutes <= 0) return
+        addLog("Shaken: $SHAKE_EXTRA_MINUTES more minutes.")
+        applyTtsVolume(1.0f)
+        sleepTimerRemainingSeconds = left + SHAKE_EXTRA_MINUTES * 60
+        startSleepTimerCountdown()
+    }
+
+    /** What the skip buttons on earbuds and the lock screen do: a paragraph, or (as before) a chapter. */
+    var skipByParagraph by mutableStateOf(prefs.getBoolean("tts_skip_by_paragraph", false))
+        private set
+
+    fun updateSkipByParagraph(enabled: Boolean) {
+        skipByParagraph = enabled
+        prefs.edit().putBoolean("tts_skip_by_paragraph", enabled).apply()
+    }
+
+    internal fun onSkipButton(direction: Int) {
+        when {
+            skipByParagraph -> skipParagraph(direction)
+            direction > 0 -> playNextChapterTts()
+            else -> playPreviousChapterTts()
+        }
+    }
+
     fun setSleepTimerFadeOut(enabled: Boolean) {
         sleepTimerFadeOutEnabled = enabled
         prefs.edit().putBoolean("tts_sleep_timer_fade_out", enabled).apply()
@@ -160,8 +197,8 @@ class TtsPlaybackManager(
                 "com.example.ACTION_PLAY_PAUSE" -> {
                     if (ttsIsPlaying) pauseTts() else resumeTts()
                 }
-                "com.example.ACTION_PREV_CHAPTER" -> playPreviousChapterTts()
-                "com.example.ACTION_NEXT_CHAPTER" -> playNextChapterTts()
+                "com.example.ACTION_PREV_CHAPTER" -> onSkipButton(-1)
+                "com.example.ACTION_NEXT_CHAPTER" -> onSkipButton(1)
                 "com.example.ACTION_STOP_TTS" -> stopTts()
                 ACTION_SLEEP_TIMER_EXPIRED -> onSleepTimerFinished()
             }
@@ -197,6 +234,7 @@ class TtsPlaybackManager(
 
     companion object {
         const val QUEUE_WINDOW_SIZE = 5
+        const val SHAKE_EXTRA_MINUTES = 15
         const val QUEUE_REFILL_THRESHOLD = 2
         const val PERSIST_INTERVAL_MS = 3_000L
         const val NOTIFICATION_INTERVAL_MS = 1_000L
@@ -226,6 +264,8 @@ class TtsPlaybackManager(
         ttsSpeed = prefs.getFloat("tts_speed", 1.0f)
         sleepTimerMinutes = prefs.getInt("tts_sleep_timer_minutes", 0)
         sleepTimerFadeOutEnabled = prefs.getBoolean("tts_sleep_timer_fade_out", true)
+        shakeExtendsTimer = prefs.getBoolean("tts_shake_extends", true)
+        skipByParagraph = prefs.getBoolean("tts_skip_by_paragraph", false)
         val savedVoice = prefs.getString("tts_selected_voice", "") ?: ""
         selectedVoiceId = if (savedVoice.isNotBlank() && !isLegacyRemovedVoice(savedVoice)) {
             savedVoice
@@ -249,6 +289,7 @@ class TtsPlaybackManager(
     fun unregister() {
         unregisterTtsReceiver()
         cancelExactSleepAlarm()
+        shakeDetector.stop()
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         sleepTimerTargetElapsedRealtime = null

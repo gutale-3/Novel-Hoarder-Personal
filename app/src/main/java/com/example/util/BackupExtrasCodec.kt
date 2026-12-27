@@ -22,6 +22,7 @@ internal object BackupExtrasCodec {
         // Exact reading positions & active reading session
         val readingProgress = JSONObject()
         val ttsPresets = JSONObject()
+        val novelLooks = JSONObject()
         for ((k, v) in allPrefs) {
             when {
                 k.startsWith("progress_chapter_") || k.startsWith("progress_para_") || k.startsWith("progress_at_") ||
@@ -38,10 +39,12 @@ internal object BackupExtrasCodec {
                         is Float -> ttsPresets.put(k, v.toDouble())
                     }
                 }
+                k.startsWith(LOOK_PREFIX) -> novelLooks.put(k, if (v is Float) v.toDouble() else v)
             }
         }
         root.put("readingProgress", readingProgress)
         root.put("ttsPresets", ttsPresets)
+        root.put("novelLooks", novelLooks)
 
         // Spoken pronunciation rules (global + per-book)
         val pronObj = JSONObject()
@@ -149,6 +152,21 @@ internal object BackupExtrasCodec {
             }
         }
 
+        // Per-novel reading looks
+        root.optJSONObject("novelLooks")?.let { looks ->
+            for (k in looks.keys()) {
+                if (!k.startsWith(LOOK_PREFIX)) continue
+                val v = looks.opt(k)
+                when {
+                    BACKUP_FLOAT_SETTING_KEYS.any { k.endsWith("_$it") } -> if (v is Number) editor.putFloat(k, v.toFloat())
+                    v is Boolean -> editor.putBoolean(k, v)
+                    v is Number -> editor.putInt(k, v.toInt())
+                    // A font file stays on the phone it was added to.
+                    v is String -> if (!k.endsWith("_reader_custom_font_path")) editor.putString(k, v)
+                }
+            }
+        }
+
         // Key App & Reader Settings (with backwards-compatible fallback for Build 111 key aliases)
         root.optJSONObject("appSettings")?.let { s ->
             if (!s.has("auto_download_next") && s.has("auto_download_next_enabled")) {
@@ -252,7 +270,10 @@ internal object BackupExtrasCodec {
     /** True for the saved values a backup carries: reading places, voices per novel and settings. */
     fun isBackedUp(key: String): Boolean = key in BACKUP_SETTING_KEYS || key.startsWith("active_reading_") ||
         key.startsWith("progress_chapter_") || key.startsWith("progress_para_") || key.startsWith("progress_at_") ||
-        key.startsWith("tts_speed_") || key.startsWith("tts_pitch_") || key.startsWith("tts_voice_")
+        key.startsWith("tts_speed_") || key.startsWith("tts_pitch_") || key.startsWith("tts_voice_") || key.startsWith(LOOK_PREFIX)
+
+    /** Starts the saved font, size and colours of one novel ("look_<novel>_<setting>"). */
+    const val LOOK_PREFIX = "look_"
 
     private val BACKUP_FLOAT_SETTING_KEYS = setOf(
         "reader_line_height", "reader_letter_spacing", "reader_word_spacing",
@@ -277,7 +298,7 @@ internal object BackupExtrasCodec {
         "update_check_wifi_only", "enable_auto_apply_text_rules", "reader_extra_dim_enabled",
         "watermark_removal_enabled", "auto_prune_read_chapters_enabled",
         "tts_speech_cleaner_enabled", "tts_skip_stat_boxes",
-        "tts_sleep_timer_fade_out", "focus_mode", "tts_auto_scroll"
+        "tts_sleep_timer_fade_out", "tts_shake_extends", "tts_skip_by_paragraph", "focus_mode", "tts_auto_scroll"
     )
     private val BACKUP_STRING_SETTING_KEYS = setOf(
         "selected_theme", "reader_theme", "reader_font_family", "reader_paging_mode",

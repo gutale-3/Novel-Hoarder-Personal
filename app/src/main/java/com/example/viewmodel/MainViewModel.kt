@@ -119,9 +119,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val deletedChapters get() = repository.deletedChapters
 
     // --- Scraper State Delegations ---
-    var failedChaptersList: List<MissingChapter>
-        get() = scraping.failedChaptersList
-        set(value) { scraping.failedChaptersList = value }
 
     var scrapeUrl: String
         get() = scraping.scrapeUrl

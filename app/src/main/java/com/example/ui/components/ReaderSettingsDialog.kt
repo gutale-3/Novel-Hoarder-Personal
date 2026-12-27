@@ -28,6 +28,7 @@ import com.example.viewmodel.MainViewModel
 @Composable
 fun ReaderSettingsDialog(
     viewModel: MainViewModel,
+    bookId: String,
     context: Context,
     onDismiss: () -> Unit,
     onOpenTextRules: () -> Unit,
@@ -45,6 +46,8 @@ fun ReaderSettingsDialog(
             ) {
                 // 0. Book-style page turning instead of scrolling
                 SwitchRow("Turn pages like a book", "Swipe or tap the edges to turn; tap the middle for controls", viewModel.settings.readerPageTurnMode) { viewModel.settings.updateReaderPageTurnMode(it) }
+
+                OwnLookSwitch(viewModel, bookId)
 
                 NavigationModeChooser(viewModel)
                 ContentsGroupingChooser(viewModel)
@@ -134,6 +137,15 @@ fun ReaderSettingsDialog(
 }
 
 @Composable
+private fun OwnLookSwitch(viewModel: MainViewModel, bookId: String) {
+    SwitchRow(
+        "Own look for this novel",
+        "Font, size, spacing and colours you change here then stay with this novel only",
+        viewModel.settings.lookBookId == bookId
+    ) { viewModel.settings.setOwnLook(bookId, it) }
+}
+
+@Composable
 private fun NavigationModeChooser(viewModel: MainViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
@@ -176,7 +188,7 @@ private fun NavigationModeChooser(viewModel: MainViewModel) {
                         color = if (isContinuous) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Seamless scroll",
+                        text = "Next chapter follows",
                         fontSize = 14.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

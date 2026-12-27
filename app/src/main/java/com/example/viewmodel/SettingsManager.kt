@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.example.data.repository.NovelRepository
 import com.example.ui.theme.AppTheme
+import com.example.util.BackupExtrasCodec.LOOK_PREFIX
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -141,17 +142,45 @@ class SettingsManager(val application: Application) {
     var enableFullBackupRestore by mutableStateOf(true)
     var enableSourceMigration by mutableStateOf(true)
 
+    /** The open novel, if it has its own font, size and colours; changes then go to it alone. Declared before init, which reads it. */
+    var lookBookId by mutableStateOf<String?>(null)
+        private set
+
     init {
         prefs.edit().remove("active_ai_provider").apply()
         reloadFromPrefs()
+    }
+
+    // ---------------- A novel's own look ----------------
+
+    private fun lookKey(key: String) = lookBookId?.let { "$LOOK_PREFIX${it}_$key" } ?: key
+    private fun readLookKey(key: String) = lookKey(key).takeIf { prefs.contains(it) } ?: key
+
+    /** Shows [bookId] in its own look if it has one; null goes back to the look of all novels. */
+    fun useLookOf(bookId: String?) {
+        val next = bookId?.takeIf { prefs.getBoolean("$LOOK_PREFIX${it}_on", false) }
+        if (next == lookBookId) return
+        lookBookId = next
+        reloadFromPrefs()
+    }
+
+    fun setOwnLook(bookId: String, on: Boolean) {
+        val prefix = "$LOOK_PREFIX${bookId}_"
+        prefs.edit().apply {
+            if (on) putBoolean(prefix + "on", true)
+            else prefs.all.keys.filter { it.startsWith(prefix) }.forEach { remove(it) }
+        }.apply()
+        lookBookId = null
+        reloadFromPrefs()
+        useLookOf(bookId)
     }
 
     fun reloadFromPrefs() {
         val themeName = prefs.getString("selected_theme", AppTheme.CLASSIC_LIGHT.name)
         currentTheme = runCatching { AppTheme.valueOf(themeName ?: AppTheme.CLASSIC_LIGHT.name) }
             .getOrDefault(AppTheme.CLASSIC_LIGHT)
-        readerFontSize = prefs.getInt("reader_font_size", 18)
-        readerFontFamily = prefs.getString("reader_font_family", "serif") ?: "serif"
+        readerFontSize = prefs.getInt(readLookKey("reader_font_size"), 18)
+        readerFontFamily = prefs.getString(readLookKey("reader_font_family"), "serif") ?: "serif"
         defaultUserAgent = prefs.getString("user_agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36") ?: ""
 
         autoDownloadNextEnabled = prefs.getBoolean("auto_download_next", true)
@@ -161,19 +190,19 @@ class SettingsManager(val application: Application) {
         com.example.util.ScrapeTimeouts.chapterSeconds = chapterTimeoutSeconds
         batchSize = prefs.getInt("batch_size", 10)
         autoFetchWhileReading = prefs.getBoolean("auto_fetch_while_reading", true)
-        readerTheme = prefs.getString("reader_theme", "follow_app") ?: "follow_app"
+        readerTheme = prefs.getString(readLookKey("reader_theme"), "follow_app") ?: "follow_app"
         readerPagingMode = prefs.getString("reader_paging_mode", "paged") ?: "paged"
         readerPageTurnMode = prefs.getBoolean("reader_page_turn_mode", false)
-        readerLineHeight = prefs.getFloat("reader_line_height", 1.4f)
-        readerParagraphSpacing = prefs.getInt("reader_paragraph_spacing", 12)
-        readerFirstLineIndentEnabled = prefs.getBoolean("reader_first_line_indent_enabled", false)
-        readerMargin = prefs.getInt("reader_margin", 16)
-        readerLetterSpacing = prefs.getFloat("reader_letter_spacing", 0.0f)
-        readerWordSpacing = prefs.getFloat("reader_word_spacing", 0.0f)
-        readerCustomFontPath = prefs.getString("reader_custom_font_path", "") ?: ""
-        readerCustomFontName = prefs.getString("reader_custom_font_name", "") ?: ""
-        readerJustificationEnabled = prefs.getBoolean("reader_justification_enabled", false)
-        readerHyphenationEnabled = prefs.getBoolean("reader_hyphenation_enabled", false)
+        readerLineHeight = prefs.getFloat(readLookKey("reader_line_height"), 1.4f)
+        readerParagraphSpacing = prefs.getInt(readLookKey("reader_paragraph_spacing"), 12)
+        readerFirstLineIndentEnabled = prefs.getBoolean(readLookKey("reader_first_line_indent_enabled"), false)
+        readerMargin = prefs.getInt(readLookKey("reader_margin"), 16)
+        readerLetterSpacing = prefs.getFloat(readLookKey("reader_letter_spacing"), 0.0f)
+        readerWordSpacing = prefs.getFloat(readLookKey("reader_word_spacing"), 0.0f)
+        readerCustomFontPath = prefs.getString(readLookKey("reader_custom_font_path"), "") ?: ""
+        readerCustomFontName = prefs.getString(readLookKey("reader_custom_font_name"), "") ?: ""
+        readerJustificationEnabled = prefs.getBoolean(readLookKey("reader_justification_enabled"), false)
+        readerHyphenationEnabled = prefs.getBoolean(readLookKey("reader_hyphenation_enabled"), false)
         readerAmbientSyncEnabled = prefs.getBoolean("reader_ambient_sync_enabled", false)
         readerTapZonesEnabled = prefs.getBoolean("reader_tap_zones_enabled", true)
         readerKeepScreenOnEnabled = prefs.getBoolean("reader_keep_screen_on_enabled", false)
@@ -247,17 +276,17 @@ class SettingsManager(val application: Application) {
 
     fun updateFontSize(size: Int) {
         readerFontSize = size.coerceIn(12, 32)
-        prefs.edit().putInt("reader_font_size", readerFontSize).apply()
+        prefs.edit().putInt(lookKey("reader_font_size"), readerFontSize).apply()
     }
 
     fun updateFontFamily(family: String) {
         readerFontFamily = family
-        prefs.edit().putString("reader_font_family", family).apply()
+        prefs.edit().putString(lookKey("reader_font_family"), family).apply()
     }
 
     fun updateReaderTheme(theme: String) {
         readerTheme = theme
-        prefs.edit().putString("reader_theme", theme).apply()
+        prefs.edit().putString(lookKey("reader_theme"), theme).apply()
     }
 
     fun updateReaderPageTurnMode(on: Boolean) {
@@ -272,7 +301,7 @@ class SettingsManager(val application: Application) {
 
     fun updateReaderWordSpacing(spacing: Float) {
         readerWordSpacing = spacing.coerceIn(-0.1f, 0.5f)
-        prefs.edit().putFloat("reader_word_spacing", readerWordSpacing).apply()
+        prefs.edit().putFloat(lookKey("reader_word_spacing"), readerWordSpacing).apply()
     }
 
     fun updateActiveLibraryCategory(category: String) {
@@ -282,46 +311,46 @@ class SettingsManager(val application: Application) {
 
     fun updateReaderLineHeight(height: Float) {
         readerLineHeight = height
-        prefs.edit().putFloat("reader_line_height", height).apply()
+        prefs.edit().putFloat(lookKey("reader_line_height"), height).apply()
     }
 
     fun updateReaderParagraphSpacing(spacing: Int) {
         readerParagraphSpacing = spacing.coerceIn(0, 24)
-        prefs.edit().putInt("reader_paragraph_spacing", readerParagraphSpacing).apply()
+        prefs.edit().putInt(lookKey("reader_paragraph_spacing"), readerParagraphSpacing).apply()
     }
 
     fun updateReaderFirstLineIndentEnabled(enabled: Boolean) {
         readerFirstLineIndentEnabled = enabled
-        prefs.edit().putBoolean("reader_first_line_indent_enabled", enabled).apply()
+        prefs.edit().putBoolean(lookKey("reader_first_line_indent_enabled"), enabled).apply()
     }
 
     fun updateReaderMargin(margin: Int) {
         readerMargin = margin
-        prefs.edit().putInt("reader_margin", margin).apply()
+        prefs.edit().putInt(lookKey("reader_margin"), margin).apply()
     }
 
     fun updateReaderLetterSpacing(spacing: Float) {
         readerLetterSpacing = spacing.coerceIn(-0.05f, 0.25f)
-        prefs.edit().putFloat("reader_letter_spacing", readerLetterSpacing).apply()
+        prefs.edit().putFloat(lookKey("reader_letter_spacing"), readerLetterSpacing).apply()
     }
 
     fun updateCustomFont(path: String, name: String) {
         readerCustomFontPath = path
         readerCustomFontName = name
         prefs.edit()
-            .putString("reader_custom_font_path", path)
-            .putString("reader_custom_font_name", name)
+            .putString(lookKey("reader_custom_font_path"), path)
+            .putString(lookKey("reader_custom_font_name"), name)
             .apply()
     }
 
     fun updateJustificationEnabled(enabled: Boolean) {
         readerJustificationEnabled = enabled
-        prefs.edit().putBoolean("reader_justification_enabled", enabled).apply()
+        prefs.edit().putBoolean(lookKey("reader_justification_enabled"), enabled).apply()
     }
 
     fun updateHyphenationEnabled(enabled: Boolean) {
         readerHyphenationEnabled = enabled
-        prefs.edit().putBoolean("reader_hyphenation_enabled", enabled).apply()
+        prefs.edit().putBoolean(lookKey("reader_hyphenation_enabled"), enabled).apply()
     }
 
     fun updateAmbientSyncEnabled(enabled: Boolean) {

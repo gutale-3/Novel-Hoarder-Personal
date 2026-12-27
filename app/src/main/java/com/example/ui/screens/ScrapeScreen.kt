@@ -62,16 +62,38 @@ fun ScrapeScreen(
         item { QuickActionsRow(viewModel, onNavigateToSearch) }
         item { DownloadSettingsCard(viewModel) }
         item { DownloadControls(viewModel) }
-        if (viewModel.failedChaptersList.isNotEmpty() && !viewModel.scraping.isScraping) {
-            item {
-                TextButton(onClick = { viewModel.scraping.retryLastFailures() }) {
-                    Text("Retry ${viewModel.failedChaptersList.size} failed chapters from last download")
-                }
-            }
+        if (viewModel.scraping.failedDownloads.isNotEmpty() && !viewModel.scraping.isScraping) {
+            item { FailedDownloadsCard(viewModel) }
         }
         item { DownloadProgressCard(viewModel) }
         item { SmartSyncCard(viewModel) }
         item { LiveLog(viewModel) }
+    }
+}
+
+@Composable
+private fun FailedDownloadsCard(viewModel: MainViewModel) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text("Chapters that didn't download", fontWeight = FontWeight.Bold)
+            viewModel.scraping.failedDownloads.forEach { novel ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(novel.title.ifBlank { novel.url }, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Text(
+                            if (novel.chapters.size == 1) "Chapter ${novel.chapters.first().chapterNumber}"
+                            else "${novel.chapters.size} chapters, from ${novel.chapters.first().chapterNumber} to ${novel.chapters.last().chapterNumber}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = { viewModel.scraping.retryFailed(novel) }) { Text("Retry") }
+                    IconButton(onClick = { viewModel.scraping.forgetFailed(novel) }) {
+                        Icon(androidx.compose.material.icons.Icons.Default.Close, contentDescription = "Remove from this list")
+                    }
+                }
+            }
+        }
     }
 }
 

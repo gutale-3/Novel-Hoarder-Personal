@@ -91,6 +91,7 @@ private fun ReadingDialogs(
     if (showSettingsDialog) {
         ReaderSettingsDialog(
             viewModel = viewModel,
+            bookId = reader.bookId,
             context = context,
             onDismiss = { showSettingsDialog = false },
             onOpenTextRules = { showTextRulesDialog = true },

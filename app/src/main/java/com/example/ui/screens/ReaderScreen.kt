@@ -49,6 +49,10 @@ fun ReaderScreen(
         ReaderPaging.readerShown()
         onDispose { ReaderPaging.readerHidden() }
     }
+    DisposableEffect(bookId) {
+        viewModel.settings.useLookOf(bookId)
+        onDispose { viewModel.settings.useLookOf(null) }
+    }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -86,7 +90,22 @@ fun ReaderScreen(
         outlineActive?.let { viewModel.novels.chapter(it.id) } ?: kotlinx.coroutines.flow.flowOf(null)
     }.collectAsState(null)
     // The full chapter (with text); null for the moment it takes to load.
-    val activeChapter = fullActive?.takeIf { it.id == outlineActive?.id && !it.isDeleted }
+    val activeChapter = (fullActive?.takeIf { it.id == outlineActive?.id }
+        ?: reader.scrolledInto?.takeIf { it.id == outlineActive?.id })?.takeIf { !it.isDeleted }
+
+    // Continuous scrolling shows the next chapter below this one. While the voice reads this novel it
+    // decides which chapter is shown, so then the chapters stay apart.
+    val nextOutline = if (viewModel.settings.readerPagingMode == "continuous" && !viewModel.settings.readerPageTurnMode &&
+        !(viewModel.ttsPlayingBook?.id == bookId && viewModel.ttsIsPlaying)
+    ) {
+        remember(chapters, outlineActive?.id) {
+            chapters.indexOfFirst { it.id == outlineActive?.id }.takeIf { it >= 0 }?.let { chapters.getOrNull(it + 1) }
+        }
+    } else null
+    val fullNext by remember(nextOutline?.id) {
+        nextOutline?.let { viewModel.novels.chapter(it.id) } ?: kotlinx.coroutines.flow.flowOf(null)
+    }.collectAsState(null)
+    val followingChapter = fullNext?.takeIf { it.id == nextOutline?.id && it.content.isNotBlank() }
 
     ThemeFollowsRoomLight(viewModel, context)
     FollowReadingPosition(reader, bookState, chapters, activeChapter)
@@ -182,6 +201,9 @@ fun ReaderScreen(
                     ReaderContent(
                         bookState = bookState,
                         activeChapter = activeChapter,
+                        followingChapter = followingChapter,
+                        onScrollIntoNext = { from, next, item, offset -> reader.scrollInto(from, next, item, offset) },
+                        onSelectParagraph = { chId, para -> reader.navigateToChapter(chId, para) },
                         chapters = chapters,
                         bookmarks = bookmarks,
                         glossaries = glossaries,

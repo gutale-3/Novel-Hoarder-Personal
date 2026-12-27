@@ -9,7 +9,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -29,6 +32,7 @@ import com.example.ui.theme.NovelHoarderTheme
 import com.example.viewmodel.MainViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -46,6 +50,11 @@ class ScreensTest {
     private val app: Application = ApplicationProvider.getApplicationContext()
     private val viewModel by lazy { MainViewModel(app) }
     private val repo get() = NovelHoarderApp.getContainer(app).repository
+
+    @org.junit.After fun tidy() = runBlocking {
+        repo.deleteChapters((5..400).map { "bk_$it" })
+        viewModel.settings.updateReaderPagingMode("paged")
+    }
 
     @Before fun addNovel() = runBlocking {
         runCatching { androidx.work.WorkManager.initialize(app, androidx.work.Configuration.Builder().build()) }
@@ -165,5 +174,69 @@ class ScreensTest {
         waitFor("The Quiet Mountain 4")
         ui.onNode(hasText("The Quiet Mountain 4", substring = true)).performClick()
         waitFor("Opening line of 4.")
+    }
+
+    @Test fun continuousScrolling_opensTheNextChapter_withoutMovingTheText() {
+        val long = { n: Int -> (1..40).joinToString("\n\n") { "Row $it of part $n has some words that fill the screen." } }
+        runBlocking { repo.insertChapters((2..3).map { repo.getChapter("bk_$it")!!.copy(content = long(it)) }) }
+        viewModel.settings.updateReaderPagingMode("continuous")
+        openReaderAt("bk_2", "Row 1 of part 2")
+        val list = ui.onNode(
+            androidx.compose.ui.test.hasScrollToIndexAction().and(androidx.compose.ui.test.hasAnyDescendant(hasText("of part", substring = true)))
+        )
+        val place = { viewModel.progress.getSavedChapterId("bk") }
+        // Below the end of chapter 2 comes chapter 3, but it isn't open until it reaches the top.
+        var seenBelow = false
+        fun rows() = ui.onAllNodesWithText("of part 3", substring = true).fetchSemanticsNodes()
+            .associate { it.config[androidx.compose.ui.semantics.SemanticsProperties.Text].first().text.trim() to it.positionInRoot.y }
+        var before = emptyMap<String, Float>(); var drags = 0
+        while (place() == "bk_2" && drags++ < 40) {
+            list.performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(0f, -500f)); advanceEventTime(300) }
+            ui.waitForIdle()
+            before = rows()
+            if (before.isNotEmpty()) seenBelow = true
+            list.performTouchInput { up() }
+            ui.waitForIdle()
+        }
+        assertEquals("bk_3", place())
+        assertTrue("chapter 3 was visible below chapter 2 first", seenBelow && drags > 5)
+        Thread.sleep(500); ui.waitForIdle() // the database version of the chapter has replaced the one in memory
+        assertTrue(before.size > 3)
+        assertEquals("the text stays where it was", before, rows())
+        // The very short last chapter opens too, and then the end card is back.
+        repeat(40) { if (place() == "bk_3") { list.performTouchInput { swipeUp() }; ui.waitForIdle() } }
+        assertEquals("bk_4", place())
+        waitFor("You've reached the latest chapter!")
+    }
+
+    @Test fun longChapterList_hasAHandle_andAWayBackToTheOpenChapter() {
+        runBlocking {
+            repo.insertChapters((5..400).map { n -> ChapterEntity("bk_$n", "bk", "$n", n, "Number $n", "https://site/bk/$n", "Text.", hash = "$n") })
+        }
+        openReaderAt("bk_2", "Middle line.")
+        ui.onNode(hasText("Middle line.", substring = true)).performTouchInput { click() }
+        ui.onNodeWithContentDescription("Chapter Index").performClick()
+        waitFor("The Quiet Mountain 4")
+        assertCount(0, "Back to Ch. 2")
+        ui.onNodeWithTag("fast_scroll").performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(0f, 5000f)); }
+        waitFor("Number 400")
+        ui.onNodeWithTag("fast_scroll").performTouchInput { up() }
+        waitFor("Back to Ch. 2")
+        ui.onNodeWithText("Back to Ch. 2").performClick()
+        waitFor("The Quiet Mountain 4")
+        assertCount(0, "Number 400")
+    }
+
+    @Test fun wordLookup_picksTheTappedWord() {
+        ui.setContent { NovelHoarderTheme { com.example.ui.components.WordLookupDialog("Serendipity") {} } }
+        ui.onNodeWithText("Dictionary app").assertIsNotEnabled()
+        ui.onNodeWithTag("lookup_text").performTouchInput { click(androidx.compose.ui.geometry.Offset(40f, centerY)) }
+        waitFor("“Serendipity”")
+        ui.onNodeWithText("Dictionary app").assertIsEnabled()
+    }
+
+    private fun openReaderAt(chapter: String, text: String) {
+        ui.setContent { NovelHoarderTheme { ReaderScreen("bk", viewModel, initialChapterId = chapter, onBack = {}) } }
+        waitFor(text)
     }
 }

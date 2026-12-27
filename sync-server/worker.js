@@ -10,6 +10,7 @@
  *                                  an existing novel, one cached scan for the rest)
  *                                  (GET with X-Sync-Have: <first 40 characters> -> 304 if unchanged)
  *   GET    /v1/<space>          -> signs in: 204, 404 (no such account) or 403 (wrong password)
+ *                                  (with ?usage=1: 200 {"bytes":N,"limit":N}, how full the space is)
  *   PUT    /v1/<space>          -> creates an account: 201, 409 (username taken) or 507 (no room for more)
  *   DELETE /v1/<space>          -> paginated delete (<=40 keys/req to stay under CF's 50-subrequest
  *                                  Free-plan cap). Deletes all data blobs FIRST, then __auth LAST.
@@ -236,7 +237,16 @@ export default {
       const stored = await env.SYNC.get(authKey);
       if (request.method === "GET") {
         if (!stored) return new Response("no such account", { status: 404 });
-        return stored === tokenHash ? new Response(null, { status: 204 }) : wrongPassword(request);
+        if (stored !== tokenHash) return wrongPassword(request);
+        if (url.searchParams.get("usage") === "1") {
+          try {
+            const usage = await loadSpaceUsage(env, space);
+            return Response.json({ bytes: usage.totalBytes, limit: Number(env.MAX_SPACE_BYTES) || DEFAULT_MAX_SPACE_BYTES });
+          } catch {
+            return new Response(null, { status: 204 }); // the daily list() allowance has run out
+          }
+        }
+        return new Response(null, { status: 204 });
       }
       if (request.method === "PUT") {
         if (!stored) return createAccount(env, space, tokenHash);

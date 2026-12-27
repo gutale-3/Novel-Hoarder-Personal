@@ -62,6 +62,22 @@ class CloudStore(private val baseUrl: String, private val crypto: SyncCrypto, pr
         } finally { c.disconnect() }
     }
 
+    data class Usage(val bytes: Long, val limit: Long)
+
+    /** Null from a server that doesn't tell yet (it answers 204, like a sign-in). */
+    fun usage(): Usage? {
+        val c = (URL("${baseUrl.trimEnd('/')}/v1/${crypto.space}?usage=1").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            setRequestProperty("X-Sync-Token", crypto.token)
+        }
+        try {
+            if (c.responseCode != 200) return null
+            val o = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+            return Usage(o.getLong("bytes"), o.getLong("limit"))
+        } finally { c.disconnect() }
+    }
+
     // The shared list is kept on the phone exactly as the server has it (encrypted), so that a sync with
     // nothing new doesn't download it again. The start of a file is random, so it tells two versions apart.
     private fun savedCopy(name: String): File? =

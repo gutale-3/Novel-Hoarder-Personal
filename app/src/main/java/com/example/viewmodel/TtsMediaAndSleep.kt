@@ -79,6 +79,7 @@ internal fun TtsPlaybackManager.scheduleExactSleepAlarm(triggerElapsedRealtime: 
 }
 
 internal fun TtsPlaybackManager.cancelExactSleepAlarm() {
+    shakeDetector.stop() // every way the countdown ends or restarts comes through here
     val context = application.applicationContext
     val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
     val intent = Intent(TtsPlaybackManager.ACTION_SLEEP_TIMER_EXPIRED).apply { setPackage(context.packageName) }
@@ -154,6 +155,7 @@ internal fun TtsPlaybackManager.startSleepTimerCountdownImpl() {
 
             withContext(Dispatchers.Main) {
                 sleepTimerRemainingSeconds = remainingSec
+                if (shakeExtendsTimer && remainingSec <= 60) shakeDetector.start()
                 if (sleepTimerFadeOutEnabled && remainingSec in 1..60) {
                     val fadeFactor = (remainingSec.toFloat() / 60.0f).coerceIn(0.02f, 1.0f)
                     applyTtsVolume(fadeFactor)
@@ -221,8 +223,8 @@ internal fun TtsPlaybackManager.initMediaSessionImpl() {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() { coroutineScope.launch(Dispatchers.Main) { resumeTts() } }
                 override fun onPause() { coroutineScope.launch(Dispatchers.Main) { pauseTts() } }
-                override fun onSkipToNext() { coroutineScope.launch(Dispatchers.Main) { playNextChapterTts() } }
-                override fun onSkipToPrevious() { coroutineScope.launch(Dispatchers.Main) { playPreviousChapterTts() } }
+                override fun onSkipToNext() { coroutineScope.launch(Dispatchers.Main) { onSkipButton(1) } }
+                override fun onSkipToPrevious() { coroutineScope.launch(Dispatchers.Main) { onSkipButton(-1) } }
                 override fun onStop() { coroutineScope.launch(Dispatchers.Main) { stopTts() } }
                 override fun onSeekTo(pos: Long) {
                     coroutineScope.launch(Dispatchers.Main) {

@@ -180,6 +180,7 @@ internal suspend fun ScrapingManager.runScraperLoop(
         CookieManager.getInstance().getCookie(bookUrl) ?: ""
     }
     val session = ScrapeSessionHolder(createFreshWebView(), initialCookies)
+    val prefetcher = createPrefetcher(scraper, bookUrl)
 
     try {
         var currentBookState = fetchAndSaveBookMetadata(session, scraper, bookUrl, bookName, wasLegacyHttp)
@@ -215,6 +216,15 @@ internal suspend fun ScrapingManager.runScraperLoop(
         val deletedUrls = com.example.util.ChapterUrls.deletedFor(application, currentBookState.id)
         val glossaries = repository.getGlossary(currentBookState.id)
         val sourceKey = com.example.data.scraper.SourceKeys.keyFor(bookUrl)
+        val attempted = HashSet<String>()
+        fun saveFailures() = saveRetry(bookUrl, currentBookState.title, failures, attempted)
+        suspend fun stillNeeded(item: MissingChapter): Boolean {
+            val key = com.example.util.ChapterUrls.normalize(item.url)
+            val known = knownByUrl[key]
+            if (known?.isDeleted == true || key in deletedUrls) return false
+            val id = known?.id ?: "${currentBookState.id}_${scraper.parseChapterId(item.url) ?: "ch_${item.chapterNumber}"}"
+            return repository.getChapter(id)?.let { usableChapter(it.content) } != true
+        }
 
         for ((index, item) in chaptersToProcess.withIndex()) {
             if (!isScraping) break
@@ -255,13 +265,20 @@ internal suspend fun ScrapingManager.runScraperLoop(
 
             if (!awaitQuota(sourceKey, chapterUrl)) {
                 failures.addAll(chaptersToProcess.drop(index))
-                saveRetry(url, bookName, failures)
+                saveFailures()
                 break
+            }
+            attempted += chapterUrl
+            if (prefetcher?.isWorking == true) {
+                // Never more than the site's own limit still allows.
+                val room = quota.remaining(sourceKey).coerceIn(1, 3)
+                prefetcher.prepare(chaptersToProcess.subList(index, minOf(index + room, chaptersToProcess.size)).filter { stillNeeded(it) }.map { it.url })
             }
 
             var downloadSuccess = downloadChapterWithRetries(
                 session, scraper, bookUrl, chapterUrl, currentBookState,
-                fullChapId, chapId, slotNumber, absoluteChapterNum, sourceKey, glossaries
+                fullChapId, chapId, slotNumber, absoluteChapterNum, sourceKey, glossaries,
+                ready = prefetcher?.take(chapterUrl)
             )
 
             if (downloadSuccess) {
@@ -281,9 +298,10 @@ internal suspend fun ScrapingManager.runScraperLoop(
             }
 
             if (downloadSuccess) savedIds += fullChapId
+            if (downloadSuccess && com.example.data.scraper.HumanPacing.slowdownFactor(application, sourceKey) <= 1f) prefetcher?.savedNormally()
             if (!downloadSuccess && !shouldSkipCurrentChapter) {
                 failures.add(item)
-                saveRetry(url, bookName, failures)
+                saveFailures()
             }
             complete(index)
             if (shouldSkipCurrentChapter && !downloadSuccess) {
@@ -294,21 +312,38 @@ internal suspend fun ScrapingManager.runScraperLoop(
             }
 
             if (isScraping && index < chaptersToProcess.size - 1) {
-                paceBetweenChapters(chapterUrl, sourceKey, index)
+                // While chapters are prepared ahead, their requests are already spaced out.
+                if (prefetcher?.isWorking != true) paceBetweenChapters(chapterUrl, sourceKey, index)
             }
         }
 
         if (!isScraping) return
-        saveRetry(url, bookName, failures)
+        saveFailures()
         val export = finalizeAndCompileOutputs(currentBookState, savedIds, chapterUrls.isNotEmpty())
         val available = sessionDownloadedCount + existingCount
         scrapingStatus = "$available/$totalChaptersToScrape available · $sessionDownloadedCount saved · " +
             "$existingCount existing · $skipped skipped · ${failures.size} failed$export"
         addLog(scrapingStatus)
     } finally {
+        prefetcher?.close()
         withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
             com.example.util.WebViewFactory.destroySafely(session.webView)
         }
+    }
+}
+
+/** Null for sites that need the browser, that recently showed a security check, or with fast downloads off. */
+private suspend fun ScrapingManager.createPrefetcher(
+    scraper: com.example.data.scraper.NovelSource,
+    bookUrl: String
+): com.example.data.scraper.ChapterPrefetcher? {
+    val config = (scraper as? com.example.data.plugin.PluginExecutionEngine)?.config ?: return null
+    val fast = com.example.util.FastHttpScraper
+    val sourceKey = com.example.data.scraper.SourceKeys.keyFor(bookUrl)
+    if (!fast.isEnabled(application) || !fast.canTryPlugin(bookUrl, config)) return null
+    if (com.example.data.scraper.HumanPacing.slowdownFactor(application, sourceKey) > 1f) return null
+    return com.example.data.scraper.ChapterPrefetcher(kotlinx.coroutines.currentCoroutineContext()) { url ->
+        fast.fetchPluginChapter(application, url, config)
     }
 }
 
@@ -428,7 +463,8 @@ private suspend fun ScrapingManager.downloadChapterWithRetries(
     slotNumber: Int,
     absoluteChapterNum: Int,
     sourceKey: String,
-    glossaries: List<com.example.data.local.GlossaryEntity>
+    glossaries: List<com.example.data.local.GlossaryEntity>,
+    ready: Pair<String, String>?
 ): Boolean {
     var tries = 0
     while (tries < 3 && isScraping) {
@@ -436,7 +472,7 @@ private suspend fun ScrapingManager.downloadChapterWithRetries(
         try {
             val limitMs = if (scraper === com.example.util.TomatoScraper) 45_000L
             else com.example.util.ScrapeTimeouts.chapterMs + 15_000L
-            val rawContent = withTimeoutOrNull(limitMs) {
+            val rawContent = ready?.takeIf { tries == 0 } ?: withTimeoutOrNull(limitMs) {
                 scraper.scrapeChapterContent(session.webView, chapterUrl) { shouldSkipCurrentChapter }
             } ?: throw IOException("Chapter download timed out (Limbo detected)")
 

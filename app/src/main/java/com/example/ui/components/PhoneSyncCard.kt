@@ -182,6 +182,7 @@ fun PhoneSyncCard() {
                         }
                     }
                 }
+                SyncDetails(sync, refresh)
                 // Chapter text copying runs on its own in the background; show where it is.
                 var textStatus by remember { mutableStateOf(sync.textStatus()) }
                 LaunchedEffect(Unit) {

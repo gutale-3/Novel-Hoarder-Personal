@@ -38,9 +38,10 @@ class TextSyncWorker(context: Context, params: WorkerParameters) : CoroutineWork
         private const val PERIODIC = "text_sync_periodic"
         private val online = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
-        fun runNow(context: Context) {
+        fun runNow(context: Context, wifiOnly: Boolean) {
+            val network = if (wifiOnly) Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build() else online
             val req = OneTimeWorkRequestBuilder<TextSyncWorker>()
-                .setConstraints(online)
+                .setConstraints(network)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
                 .build()
             // APPEND_OR_REPLACE: a run already going finishes, then one more picks up new changes.

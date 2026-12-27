@@ -145,6 +145,7 @@ internal class CloudSyncStateStore(context: Context) {
             .remove(CloudSync.KEY_TEXT_MSG)
             .remove(CloudSync.KEY_TEXT_ERROR)
             .remove(CloudSync.KEY_TEXT_LAST)
+            .remove(SyncDevices.KEY_SEEN)
         for (key in syncPrefs.all.keys) {
             if (key.startsWith("tpush_cloud_") ||
                 key.startsWith("tpull_cloud_") ||

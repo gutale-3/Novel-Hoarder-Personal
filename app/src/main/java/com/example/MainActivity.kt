@@ -105,6 +105,21 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val link = com.example.util.SharedLink.find(intent.getStringExtra(Intent.EXTRA_TEXT))
+            val scraping = NovelHoarderApp.getContainer(application).scraping
+            when {
+                link == null -> Toast.makeText(this, "No web link in what was shared", Toast.LENGTH_LONG).show()
+                scraping.isScraping -> Toast.makeText(this, "A download is running. Share the novel again when it's done.", Toast.LENGTH_LONG).show()
+                else -> {
+                    scraping.scrapeUrl = link
+                    scraping.scrapeBookName = ""
+                    pendingRoute.value = "scrape"
+                }
+            }
+            return
+        }
+
         val epubUri: Uri? = when (intent.action) {
             Intent.ACTION_VIEW -> intent.data
             Intent.ACTION_SEND -> {

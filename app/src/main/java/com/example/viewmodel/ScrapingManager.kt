@@ -32,6 +32,9 @@ import java.io.IOException
 import kotlin.coroutines.resume
 import com.example.service.ScrapeService
 
+/** The chapters of one novel that couldn't be downloaded. */
+data class FailedDownload(val url: String, val title: String, val chapters: List<MissingChapter>)
+
 data class MissingChapter(
     val url: String,
     val chapterNumber: Int
@@ -118,29 +121,59 @@ class ScrapingManager(
         startScraping()
     }
 
-    var failedChaptersList by mutableStateOf(runCatching {
-        val array = org.json.JSONArray(retryStore.getString("items", "[]") ?: "[]")
-        List(array.length()) { i ->
-            val item = array.getJSONObject(i)
-            MissingChapter(item.getString("url"), item.getInt("number"))
-        }
-    }.getOrDefault(emptyList()))
+    /** Chapters that couldn't be downloaded, one entry per novel; they stay until they are saved or dismissed. */
+    var failedDownloads by mutableStateOf(loadFailedDownloads())
+        private set
 
-    internal fun saveRetry(url: String, title: String, items: List<MissingChapter>) {
-        if (items.isEmpty() && retryStore.getString("url", "") != url) return
-        failedChaptersList = items.toList()
+    private fun loadFailedDownloads(): List<FailedDownload> = runCatching {
+        fun chapters(array: org.json.JSONArray) = List(array.length()) { i ->
+            array.getJSONObject(i).let { MissingChapter(it.getString("url"), it.getInt("number")) }
+        }
+        val saved = retryStore.getString("novels", null)
+        if (saved == null) {
+            // Builds before 133 remembered only the last download.
+            val items = chapters(org.json.JSONArray(retryStore.getString("items", "[]")))
+            if (items.isEmpty()) emptyList()
+            else listOf(FailedDownload(retryStore.getString("url", "").orEmpty(), retryStore.getString("title", "").orEmpty(), items))
+        } else {
+            val array = org.json.JSONArray(saved)
+            List(array.length()) { i ->
+                array.getJSONObject(i).let { FailedDownload(it.getString("url"), it.getString("title"), chapters(it.getJSONArray("items"))) }
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    private fun storeFailedDownloads(all: List<FailedDownload>) {
+        failedDownloads = all
         val array = org.json.JSONArray()
-        items.forEach { array.put(org.json.JSONObject().put("url", it.url).put("number", it.chapterNumber)) }
-        retryStore.edit().putString("url", url).putString("title", title).putString("items", array.toString()).apply()
+        all.forEach { novel ->
+            val items = org.json.JSONArray()
+            novel.chapters.forEach { items.put(org.json.JSONObject().put("url", it.url).put("number", it.chapterNumber)) }
+            array.put(org.json.JSONObject().put("url", novel.url).put("title", novel.title).put("items", items))
+        }
+        retryStore.edit().putString("novels", array.toString()).apply()
     }
 
-    fun retryLastFailures() {
-        if (isScraping || failedChaptersList.isEmpty()) return
-        scrapeUrl = retryStore.getString("url", "").orEmpty()
-        scrapeBookName = retryStore.getString("title", "").orEmpty()
-        missingChaptersToScrape = failedChaptersList
+    /** [attempted] are the links this download tried: earlier failures it didn't get to are kept. */
+    internal fun saveRetry(url: String, title: String, items: List<MissingChapter>, attempted: Set<String>) {
+        val before = failedDownloads.firstOrNull { it.url == url }
+        val now = items.mapTo(HashSet()) { it.url }
+        val kept = before?.chapters.orEmpty().filter { it.url !in attempted && it.url !in now }
+        val chapters = (kept + items).sortedBy { it.chapterNumber }
+        if (chapters == before?.chapters.orEmpty()) return
+        val others = failedDownloads.filter { it.url != url }
+        storeFailedDownloads(if (chapters.isEmpty()) others else listOf(FailedDownload(url, title, chapters)) + others)
+    }
+
+    fun retryFailed(novel: FailedDownload) {
+        if (isScraping || novel.chapters.isEmpty()) return
+        scrapeUrl = novel.url
+        scrapeBookName = novel.title
+        missingChaptersToScrape = novel.chapters
         startScrapingMissing()
     }
+
+    fun forgetFailed(novel: FailedDownload) = storeFailedDownloads(failedDownloads.filter { it.url != novel.url })
 
     // Live terminal log output (just like the desktop version!)
     internal val _scrapeLogs = MutableStateFlow<List<String>>(emptyList())
